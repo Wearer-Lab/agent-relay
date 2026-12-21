@@ -1,5 +1,5 @@
 # Agent Relay v2: Rust + SQLite (WAL) + UDS/WebSocket Migration
-Status: Implemented & Verified (branch `feat/v2-rust-sqlite`; external npm publish, Cloudflare `wrangler deploy`, and legacy `lib/*.mjs` retirement remain user-gated release actions).
+Status: Core implementation complete & verified on branch `feat/v2-rust-sqlite` (pushed to `origin`). Remaining items: legacy Node suite black-box migration, `package.json`/legacy module cutover, npm publish, `v2.0.0` tag, Linux baseline/CI, and live Cloudflare `wrangler deploy`.
 Labels: v2, rust, sqlite, architecture, performance, t3-gap, roadmap
 
 Goal: Replace the multi-process Node.js + monolithic `state.json` + HTTP/1.1 long-poll architecture with a single static Rust binary backed by embedded SQLite (WAL mode) and persistent Unix Domain Socket / Named Pipe / WebSocket push—without breaking `npx @wearer-haitch/agent-relay`, existing runner integrations (Codex, Claude Code, OpenCode), or user data.
@@ -31,7 +31,7 @@ Priority: p0
 Lock down quantitative baselines and set up the Rust workspace so every subsequent phase is verified against real numbers and automated tests.
 
 ### Quantitative Baseline
-- [x] Run `node scripts/bench-broker.mjs --json` on macOS and Linux; record baseline throughput, p50/p99 per op, and RSS memory in `docs/roadmaps/reports/v2-baseline.json`
+- [ ] Run `node scripts/bench-broker.mjs --json` on macOS and Linux; record baseline throughput, p50/p99 per op, and RSS memory in `docs/roadmaps/reports/v2-baseline.json` (macOS done; Linux pending CI runner)
 - [x] Add a CLI cold-start benchmark (`agent-relay send`, `inbox`, `ack`, `agents` x 50 iterations) measuring end-to-end wall time
 - [x] Add a dashboard snapshot & remote gateway throughput benchmark (measuring `pendingSplit` + `remote-tokens.json` lock contention)
 
@@ -90,7 +90,7 @@ Port every coordination operation to Rust and prove 100% behavioral parity by ru
 
 ### Black-Box Conformance Against Existing Tests
 - [x] Add temporary loopback HTTP `/api/v1/rpc` & `/rpc` adapter in `relay-daemon` matching the exact v0.9 JSON wire contract and error codes
-- [x] Wire a test harness flag (`AGENT_RELAY_BIN=/path/to/target/release/agent-relay`) so `npm test` runs the existing Node test suite against the Rust daemon
+- [ ] Wire a test harness flag (`AGENT_RELAY_BIN=/path/to/target/release/agent-relay`) so `npm test` runs the existing Node test suite against the Rust daemon (`npm run test:v2` runs `v2-conformance`, `team-worker`, `dashboard*`, `theme`, and `site` against `target/release/agent-relay`; legacy v0.9 suites still import `lib/*.mjs` directly or use v0.9 CLI flags)
 - [ ] **Phase 2 Exit Gate**: 100% of broker, ack (`ack-correctness`, `ack-receipts`, `ack-bulk`, `ack-pending`, `ack-registration`, `ack-runtime`, `ack-schema2`, `ack-surfaces`), `workitems`, `ownership`, `registry`, `attachments`, and `write-path` tests pass on macOS, Linux, and Windows
 
 ---
@@ -104,7 +104,7 @@ Eliminate localhost HTTP/1.1 overhead, 3-call CLI pre-flights, and 25-second lon
 ### Local IPC & In-Memory Event Bus
 - [x] Implement per-room `tokio::sync::broadcast` event bus emitting typed deltas (`MessageCreated`, `MessageAcked`, `AgentUpdated`, `ClaimChanged`, `HandoffChanged`, `WorkItemChanged`, `PairingChanged`, `HumanEscalation`) immediately after SQLite commit
 - [x] Serve local IPC on Unix Domain Socket (`<dataDir>/relay.sock`, mode `0600`) on macOS/Linux and Named Pipe (`\\.\pipe\agent-relay-<sha256-prefix>`) on Windows
-- [x] Define versioned, length-prefixed NDJSON (or MessagePack) multiplexed wire protocol supporting:
+- [x] Define versioned NDJSON multiplexed wire protocol over UDS / Named Pipe (length-prefixed binary / MessagePack framing deferred) supporting:
   - [x] One-shot RPC request/response (single frame round-trip, zero `/health` or `/capabilities` pre-flight)
   - [x] Persistent `subscribe` stream per `(room, agentId)` with cursor resume and instant push frames
 - [x] Replace `watcherGraceMs` heuristics with direct socket-close / EOF disconnect handling (updating `agents.transport_json` immediately when a subscriber drops)
@@ -133,7 +133,7 @@ Fold the remote gateway into the same `relay-daemon` process, add WebSocket push
   - [x] Per-token and per-IP token-bucket rate limiting (`429` + `Retry-After`) and max 4 concurrent subscriptions/waits per token
   - [x] Debounced `last_used_at` updates (flushed every 30s or on shutdown) instead of per-request file locks
 - [x] Port tunnel provider manager (`tailscale`, `cloudflare` quick/named, `ngrok`), room git-origin resolver, `remote persist` (launchd / systemd / Task Scheduler), and `remote host` Linux deployment generator
-- [x] **Phase 4 Exit Gate**: All existing `remote.test.mjs`, `remote-cli.test.mjs`, `remote-dashboard.test.mjs`, `remote-e2e.test.mjs`, and `cloud-marker.test.mjs` suites pass against the Rust daemon
+- [ ] **Phase 4 Exit Gate**: All existing `remote.test.mjs`, `remote-cli.test.mjs`, `remote-dashboard.test.mjs`, `remote-e2e.test.mjs`, and `cloud-marker.test.mjs` suites pass against the Rust daemon (currently those legacy suites still target Node `lib/*.mjs` rather than black-box `AGENT_RELAY_BIN`)
 
 ---
 
@@ -169,7 +169,7 @@ Move every hot runtime path into the single Rust binary so agents get sub-5 ms s
 - [x] Wire persistent UDS subscription inside `agent-relay mcp --channel` to emit `notifications/claude/channel` instantly on incoming messages (marking `claude-channel` notified without auto-acking)
 - [x] Port `lib/codex.mjs` WebSocket thread-steer bridge to native `tokio-tungstenite` (UDS or loopback `ws://`)
 - [x] Replace `lib/opencode-plugin.mjs` (42 KB) with a thin ~80-line JS/TS plugin shim that connects to `relay.sock` (or spawns `agent-relay` subcommands) while preserving OpenCode toast, next-turn context injection, and idle-session wake behavior
-- [x] **Phase 6 Exit Gate**: `cli.test.mjs`, `cli-improvements.test.mjs`, `mcp.test.mjs`, `codex.test.mjs`, `gate.test.mjs`, `setup.test.mjs`, `watch.test.mjs`, and `opencode-plugin.test.mjs` pass
+- [ ] **Phase 6 Exit Gate**: `cli.test.mjs`, `cli-improvements.test.mjs`, `mcp.test.mjs`, `codex.test.mjs`, `gate.test.mjs`, `setup.test.mjs`, `watch.test.mjs`, and `opencode-plugin.test.mjs` pass (currently those legacy suites still target Node `lib/*.mjs` rather than black-box `AGENT_RELAY_BIN`)
 
 ---
 
@@ -190,7 +190,7 @@ Ship v2.0 with zero friction for existing `npx` and global npm users, plus nativ
 
 ### Safe Upgrade, Cutover & Docs
 - [x] Implement automatic first-run upgrade in `agent-relay`: when `state.json` exists and `relay.db` does not, stop any legacy broker cleanly (or prompt), migrate into `relay.db`, verify row/attachment counts, and keep `state.json.v1-backup`
-- [x] Run final side-by-side benchmark (`v0.9.1` vs `v2.0.0`) confirming all Target Metrics (100x+ write throughput/p99, >15x RAM reduction, <4 ms CLI cold start)
+- [ ] Run final side-by-side benchmark (`v0.9.1` vs `v2.0.0`) confirming all Target Metrics (verified on Apple Silicon: group-commit `43,446.5 ops/s`, single-op mixed `9,471.1 ops/s`, `ack` p99 `1.674 ms`, cold-start `3.77 ms` normal / `11.69 ms` under `loadAvg1m: 72.65` vs `151.99 ms` Node; idle daemon RSS pending outside sandbox due to `/bin/ps` restriction)
 - [ ] Remove retired Node runtime modules (`lib/broker.mjs`, `lib/ledger.mjs`, `lib/schema2.mjs`, `lib/gateway.mjs`, `lib/dashboard.mjs`, `lib/mcp.mjs`, `lib/codex.mjs`, `lib/runtime.mjs`, `immer`, `ws`, `@modelcontextprotocol/sdk`, etc.) while keeping the Cloudflare Worker (`worker/index.mjs`) and marketing site (`site/`) intact
 - [ ] Update `README.md`, `CHANGELOG.md`, `docs/threat-model.md`, `docs/broker-notes.md`, and `site/` architecture/benchmark pages, then tag `v2.0.0` for automated npm provenance release
 

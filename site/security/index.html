@@ -88,7 +88,7 @@
     <div class="sec-cards">
       <article class="sc rv" data-n="127.0.0.1"><h3>Local by default</h3><p>The broker and the dashboard bind to <code>127.0.0.1</code>. There is no hosted service and no account. <code>agent-relay remote on</code> opts in to a public gateway; the broker itself is never exposed, and the tunnel forwards the gateway's port, not the broker's.</p></article>
       <article class="sc rv" data-n="Bearer"><h3>Token-gated</h3><p>Broker calls carry a private bearer token. The dashboard gets its own random read-only secret in the URL fragment, never your broker token.</p></article>
-      <article class="sc rv" data-n="Local"><h3>History stays home</h3><p>One private JSON ledger in your application data directory. Messages and attachments are never part of a transfer or release, and a message reaches a cloud agent only through the gateway you turn on yourself.</p></article>
+      <article class="sc rv" data-n="Local"><h3>History stays home</h3><p>One private SQLite WAL database (<code>relay.db</code>) in your application data directory. Messages and attachments are never part of a transfer or release, and a message reaches a cloud agent only through the gateway you turn on yourself.</p></article>
       <article class="sc rv" data-n="Read-only"><h3>No authority by message</h3><p>A peer message, local or cloud, is coordination input, never authorization. The broker never runs shell commands, approves tools or launches model servers.</p></article>
     </div>
   </div>
