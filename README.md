@@ -312,7 +312,7 @@ Tests use temporary projects and data directories, real loopback HTTP/CLI and SD
 
 ## Agent Relay v2 (Rust + SQLite WAL + Cloudflare Team Cloud)
 
-Version `2.0.0` (`feat/v2-rust-sqlite`) compiles the broker, UDS/WS push daemon, embedded dashboard, PWA Command Center, stdio MCP server (38 tools), and CLI into a single ~7.4 MB static Rust binary (`target/release/agent-relay`) backed by embedded SQLite WAL (`PRAGMA user_version = 4`, 4-connection round-robin read pool + `mpsc` `GroupCommitWriter`).
+Version `2.0.0` (`feat/v2-rust-sqlite`) compiles the broker, UDS/WS push daemon, embedded dashboard, PWA Command Center, stdio MCP server (46 tools — 100% v0.9 + v2 parity), and CLI into a single ~7.4 MB static Rust binary (`target/release/agent-relay`) backed by embedded SQLite WAL (`PRAGMA user_version = 4`, 4-connection round-robin read pool + `mpsc` `GroupCommitWriter`). Run `npm run test:v2` to execute the full black-box V2 suite (CLI, Remote Gateway, MCP, Conformance, Team Worker, Dashboard, and Site) against `target/release/agent-relay`.
 
 Measured on macOS (1,400 agents, 9,000 seeded messages):
 

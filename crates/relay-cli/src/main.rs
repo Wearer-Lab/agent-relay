@@ -81,7 +81,8 @@ enum Commands {
         #[arg(long)]
         from: PathBuf,
     },
-    /// Register an agent in the room
+    /// Register an agent in the room (alias: join)
+    #[command(alias = "join")]
     Register {
         agent_id: String,
         #[arg(long, default_value = "worker")]
@@ -103,7 +104,7 @@ enum Commands {
     },
     /// Prune retired/ephemeral agents holding no claims or open work
     Prune,
-    /// Send a durable message (supports optional --attach <file>)
+    /// Send a durable message (supports optional --attach <file>, --summary, --message-id)
     Send {
         #[arg(long)]
         from: String,
@@ -112,6 +113,10 @@ enum Commands {
         body: String,
         #[arg(long)]
         attach: Option<PathBuf>,
+        #[arg(long)]
+        summary: Option<String>,
+        #[arg(long, alias = "id")]
+        message_id: Option<String>,
     },
     /// Fetch a content-addressed attachment by SHA-256
     Fetch {
@@ -176,7 +181,8 @@ enum Commands {
     WorkImport {
         file: PathBuf,
     },
-    /// List work items and recursive CTE progress rollup
+    /// List work items and recursive CTE progress rollup (alias: work)
+    #[command(alias = "work")]
     Tasks,
     /// Compact old acked messages to JSONL and vacuum SQLite
     Compact {
@@ -316,6 +322,123 @@ enum Commands {
         /// Target in `docker:<container>` or `ssh:<user@host>` format
         target: String,
         command: String,
+    },
+    /// Update agent status, role, or parent link
+    Status {
+        agent_id: String,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value = "worker")]
+        role: String,
+        #[arg(long)]
+        parent: Option<String>,
+    },
+    /// Permanently retire an agent from the room
+    Retire {
+        agent_id: String,
+    },
+    /// Show open blockers and pending handoffs
+    Blocked,
+    /// Claim or list branch ownership (alias: branch)
+    #[command(alias = "branch")]
+    Branches {
+        #[arg(long)]
+        claim: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Detect git repository common-dir group_id for worktree coordination
+    DetectGroup,
+    /// List all agents across rooms sharing a git group_id
+    GroupAgents {
+        #[arg(long)]
+        group_id: Option<String>,
+    },
+    /// Request a follow-up on a delivered/unacked message cursor
+    Followup {
+        #[arg(long)]
+        cursor: i64,
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// List all handoffs in the room
+    Handoffs,
+    /// Request a direction-locked claim handoff
+    HandoffRequest {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        reason: Option<String>,
+        resources: Vec<String>,
+    },
+    /// Respond to a pending claim handoff
+    HandoffRespond {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        responder: String,
+        #[arg(long, default_value_t = true)]
+        accept: bool,
+    },
+    /// Cancel pending handoffs whose sender is no longer live
+    HandoffCancelOrphan,
+    /// Register or list local agent PIDs with native OS liveness
+    Processes {
+        #[arg(long, default_value_t = false)]
+        register: bool,
+        #[arg(long)]
+        pid: Option<i64>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        command: Option<String>,
+    },
+    /// Create or update a work item
+    TaskUpsert {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        parent_id: Option<String>,
+        #[arg(long, default_value = "task")]
+        kind: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "open")]
+        state: String,
+        #[arg(long)]
+        owner: Option<String>,
+        #[arg(long)]
+        branch: Option<String>,
+    },
+    /// Mark a work item complete
+    TaskComplete {
+        #[arg(long)]
+        id: String,
+    },
+    /// Reconcile/mark a message cursor as notified
+    Reconcile {
+        #[arg(long)]
+        cursor: i64,
+        #[arg(long)]
+        agent: String,
+        #[arg(long, default_value = "codex-reconciled")]
+        adapter: String,
+    },
+    /// Print version (pass --detail for structured JSON)
+    Version {
+        #[arg(long, default_value_t = false)]
+        detail: bool,
+    },
+    /// Diagnose a Codex App Server socket or WebSocket endpoint without launching anything
+    DiagnoseCodex {
+        #[arg(long)]
+        socket: Option<PathBuf>,
     },
     /// Start stdio MCP server (pass --channel for Claude Channel push)
     Mcp {
@@ -556,7 +679,7 @@ async fn main() -> anyhow::Result<()> {
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", json!({ "pruned": store.prune_safe(&room.id)? }));
         }
-        Commands::Send { from, to, body, attach } => {
+        Commands::Send { from, to, body, attach, summary, message_id } => {
             let mut attachment_meta = None;
             if let Some(ref file_path) = attach {
                 let bytes = std::fs::read(file_path)?;
@@ -568,7 +691,7 @@ async fn main() -> anyhow::Result<()> {
             }
 
             // Phase 3: Fast UDS single-frame path (with optional auto-spawn); direct WAL fallback otherwise
-            let payload = json!({ "op": "send", "project": cli.project, "params": { "from": from, "to": to, "body": body } });
+            let payload = json!({ "op": "send", "project": cli.project, "params": { "from": from, "to": to, "body": body, "summary": summary, "messageId": message_id } });
             if cli.auto_spawn {
                 if let Ok(resp) = relay_daemon::uds_client::uds_rpc_or_spawn(&cli.uds, &cli.db, &payload).await {
                     println!("{}", serde_json::to_string_pretty(&json!({ "rpc": resp, "attachment": attachment_meta }))?);
@@ -583,7 +706,7 @@ async fn main() -> anyhow::Result<()> {
 
             let store = RelayStore::open(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
-            let msg = store.send_message(&room.id, &from, &to, &body, None, None, None, None)?;
+            let msg = store.send_message(&room.id, &from, &to, &body, summary.as_deref(), message_id.as_deref(), None, None)?;
             if let Some(att) = attachment_meta {
                 println!("{}", serde_json::to_string_pretty(&json!({ "message": msg, "attachment": att }))?);
             } else {
@@ -956,6 +1079,125 @@ async fn main() -> anyhow::Result<()> {
         Commands::SandboxExec { target, command } => {
             let res = relay_daemon::sandbox::exec_in_docker_or_ssh(&target, &command)?;
             println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::Status { agent_id, status, role, parent } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let agent = store.register_agent_checked(
+                &room.id, &agent_id, None, None, AgentRole::parse(&role), parent.as_deref(), None, false, status.as_deref(), true,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&agent)?);
+        }
+        Commands::Retire { agent_id } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let ok = store.leave_or_retire(&room.id, &agent_id, true)?;
+            println!("{}", json!({ "ok": ok, "retired": agent_id }));
+        }
+        Commands::Blocked => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&store.blocked_summary(&room.id)?)?);
+        }
+        Commands::Branches { claim, agent, note } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            if let Some(branch) = claim {
+                let aid = agent.as_deref().unwrap_or("agent");
+                let c = store.claim_branch(&room.id, &branch, aid, note.as_deref())?;
+                println!("{}", serde_json::to_string_pretty(&c)?);
+            } else {
+                let rows = store.branch_ownership(&room.id, std::path::Path::new(&cli.project))?;
+                println!("{}", serde_json::to_string_pretty(&json!({ "branches": rows }))?);
+            }
+        }
+        Commands::DetectGroup => {
+            let gid = RelayStore::detect_group(std::path::Path::new(&cli.project));
+            println!("{}", json!({ "git": gid.is_some(), "groupId": gid }));
+        }
+        Commands::GroupAgents { group_id } => {
+            let store = RelayStore::open(&cli.db)?;
+            let gid = group_id.or_else(|| RelayStore::detect_group(std::path::Path::new(&cli.project))).unwrap_or_default();
+            let agents = store.group_agents(&gid)?;
+            println!("{}", serde_json::to_string_pretty(&json!({ "groupId": gid, "agents": agents }))?);
+        }
+        Commands::Followup { cursor, agent, note } => {
+            let store = RelayStore::open(&cli.db)?;
+            let id = store.request_followup(cursor, &agent, note.as_deref())?;
+            println!("{}", json!({ "ok": true, "followupId": id, "cursor": cursor }));
+        }
+        Commands::Handoffs => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&json!({ "handoffs": store.list_handoffs(&room.id)? }))?);
+        }
+        Commands::HandoffRequest { from, to, reason, resources } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let h = store.request_handoff(&room.id, &from, &to, &resources, reason.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&h)?);
+        }
+        Commands::HandoffRespond { id, responder, accept } => {
+            let store = RelayStore::open(&cli.db)?;
+            let h = store.respond_handoff(&id, &responder, accept)?;
+            println!("{}", serde_json::to_string_pretty(&h)?);
+        }
+        Commands::HandoffCancelOrphan => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let n = store.cancel_orphan_handoffs(&room.id)?;
+            println!("{}", json!({ "cancelled": n }));
+        }
+        Commands::Processes { register, pid, agent, command } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            if register {
+                let p = pid.ok_or_else(|| anyhow::anyhow!("--pid required with --register"))?;
+                let a = agent.as_deref().unwrap_or("agent");
+                store.register_process(&room.id, p, a, command.as_deref())?;
+                println!("{}", json!({ "ok": true, "pid": p, "agentId": a }));
+            } else {
+                println!("{}", serde_json::to_string_pretty(&json!({ "processes": store.list_processes_with_liveness(&room.id)? }))?);
+            }
+        }
+        Commands::TaskUpsert { id, parent_id, kind, title, state, owner, branch } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let wid = store.upsert_work_item(&room.id, id.as_deref(), parent_id.as_deref(), &kind, &title, &state, owner.as_deref(), branch.as_deref())?;
+            println!("{}", json!({ "ok": true, "id": wid }));
+        }
+        Commands::TaskComplete { id } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let done = store.complete_work_item(&room.id, &id)?;
+            println!("{}", json!({ "ok": true, "completed": done, "id": id }));
+        }
+        Commands::Reconcile { cursor, agent, adapter } => {
+            let store = RelayStore::open(&cli.db)?;
+            store.mark_notified(cursor, &agent, &adapter)?;
+            println!("{}", json!({ "ok": true, "cursor": cursor, "marker": adapter }));
+        }
+        Commands::Version { detail } => {
+            if detail {
+                println!("{}", serde_json::to_string_pretty(&json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "engine": "agent-relay-v2-rust",
+                    "storage": "sqlite-wal",
+                    "udsExists": cli.uds.exists()
+                }))?);
+            } else {
+                println!("{}", env!("CARGO_PKG_VERSION"));
+            }
+        }
+        Commands::DiagnoseCodex { socket } => {
+            let target = socket.unwrap_or_else(|| cli.uds.clone());
+            let exists = target.exists();
+            println!("{}", serde_json::to_string_pretty(&json!({
+                "ok": exists,
+                "socket": target.display().to_string(),
+                "errorCategory": if exists { Value::Null } else { json!("ENOENT") },
+                "nextSteps": ["Start Codex App Server or pass ws://127.0.0.1:PORT to relay_attach_codex"]
+            }))?);
         }
         Commands::Mcp { channel, agent } => {
             relay_mcp::run_stdio_mcp(cli.db, cli.project, Some(cli.uds), cli.url, cli.token, channel, agent).await?;

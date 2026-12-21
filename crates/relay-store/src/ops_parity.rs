@@ -275,6 +275,36 @@ impl RelayStore {
         }))
     }
 
+    /// List all handoffs in a room (pending, accepted, rejected, cancelled).
+    pub fn list_handoffs(&self, room_id: &str) -> Result<Vec<Value>> {
+        let conn = self.reader();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, from_agent, to_agent, resources_json, reason, state, responded_by, responded_at, requested_at
+                 FROM handoffs WHERE room_id = ?1 ORDER BY requested_at DESC",
+            )
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
+        let rows: Vec<Value> = stmt
+            .query_map(params![room_id], |r| {
+                let res_str: String = r.get(3)?;
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "from": r.get::<_, String>(1)?,
+                    "to": r.get::<_, String>(2)?,
+                    "resources": serde_json::from_str::<Value>(&res_str).unwrap_or_else(|_| json!([])),
+                    "reason": r.get::<_, Option<String>>(4)?,
+                    "state": r.get::<_, String>(5)?,
+                    "respondedBy": r.get::<_, Option<String>>(6)?,
+                    "respondedAt": r.get::<_, Option<String>>(7)?,
+                    "requestedAt": r.get::<_, String>(8)?
+                }))
+            })
+            .map_err(|e| RelayError::Storage(e.to_string()))?
+            .filter_map(|r| r.ok())
+            .collect();
+        Ok(rows)
+    }
+
     pub fn move_work_item(&self, room_id: &str, id: &str, new_parent_id: Option<&str>, sort_order: i64) -> Result<bool> {
         let conn = self.writer.lock();
         let now_str = Utc::now().to_rfc3339();
@@ -730,13 +760,42 @@ impl RelayStore {
             backup_path: Some(backup_path.display().to_string()),
         };
 
+        let mut room_entries: Vec<(String, &Value)> = Vec::new();
         if let Some(projects) = parsed.get("projects").and_then(Value::as_object) {
             for (proj_path, proj_val) in projects {
-                let room = self.ensure_room(proj_path, None)?;
-                report.rooms += 1;
+                room_entries.push((proj_path.clone(), proj_val));
+            }
+        }
+        if let Some(rooms) = parsed.get("rooms").and_then(Value::as_array) {
+            for room_val in rooms {
+                if let Some(proj_path) = room_val.get("project").and_then(Value::as_str) {
+                    room_entries.push((proj_path.to_string(), room_val));
+                }
+            }
+        }
 
-                if let Some(agents) = proj_val.get("agents").and_then(Value::as_object) {
-                    for (agent_id, agent_val) in agents {
+        for (proj_path, proj_val) in room_entries {
+            let room = self.ensure_room(&proj_path, None)?;
+            report.rooms += 1;
+
+            if let Some(agents) = proj_val.get("agents").and_then(Value::as_object) {
+                for (agent_id, agent_val) in agents {
+                    let _ = self.register_agent(
+                        &room.id,
+                        agent_id,
+                        agent_val.get("runner").and_then(Value::as_str),
+                        agent_val.get("sessionId").and_then(Value::as_str),
+                        AgentRole::parse(agent_val.get("role").and_then(Value::as_str).unwrap_or("worker")),
+                        agent_val.get("parentAgentId").and_then(Value::as_str),
+                        None,
+                        agent_val.get("ephemeral").and_then(Value::as_bool).unwrap_or(false),
+                        agent_val.get("status").and_then(Value::as_str),
+                    );
+                    report.agents += 1;
+                }
+            } else if let Some(agents) = proj_val.get("agents").and_then(Value::as_array) {
+                for agent_val in agents {
+                    if let Some(agent_id) = agent_val.get("agentId").or_else(|| agent_val.get("id")).and_then(Value::as_str) {
                         let _ = self.register_agent(
                             &room.id,
                             agent_id,
@@ -751,6 +810,7 @@ impl RelayStore {
                         report.agents += 1;
                     }
                 }
+            }
                 if let Some(messages) = proj_val.get("messages").and_then(Value::as_array) {
                     for msg in messages {
                         let from = msg.get("from").and_then(Value::as_str).unwrap_or("unknown");
@@ -817,7 +877,6 @@ impl RelayStore {
                         let _ = self.set_bulletin(&room.id, author, body);
                     }
                 }
-            }
         }
 
         // Import sibling remote-tokens.json if present

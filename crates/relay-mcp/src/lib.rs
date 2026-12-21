@@ -89,14 +89,22 @@ pub fn all_tool_definitions() -> Value {
         { "name": "relay_release", "description": "Release a held claim (supports audited force release)" },
         { "name": "relay_stale_claims", "description": "List claims held by dormant/retired agents or older than threshold" },
         { "name": "relay_blocked", "description": "List open blockers and pending handoffs in the room" },
+        { "name": "relay_fetch", "description": "Fetch a content-addressed attachment by SHA-256" },
+        { "name": "relay_group_agents", "description": "List agents across all rooms sharing a git group_id" },
         { "name": "relay_handoff_request", "description": "Request a direction-locked claim handoff to another agent" },
         { "name": "relay_handoff_respond", "description": "Accept or reject a pending handoff (recipient only)" },
+        { "name": "relay_handoffs", "description": "List all claim handoffs in the room" },
         { "name": "relay_handoff_cancel_orphan", "description": "Cancel pending handoffs whose sender is no longer live" },
+        { "name": "relay_branch", "description": "Claim or inspect branch ownership (v0.9 alias for relay_branches)" },
         { "name": "relay_branches", "description": "Claim or inspect branch ownership" },
         { "name": "relay_ownership", "description": "Join local git worktrees with branch claims (zero GitHub API calls)" },
         { "name": "relay_tasks", "description": "Upsert, list, complete, move, remove, or import Markdown roadmap work items" },
+        { "name": "relay_roadmap", "description": "Return work items and recursive CTE roadmap progress" },
         { "name": "relay_bulletin", "description": "Get, set, or ack the room-wide policy bulletin" },
+        { "name": "relay_bulletin_get", "description": "Read the current room-wide policy bulletin" },
+        { "name": "relay_bulletin_ack", "description": "Acknowledge a revision of the room-wide policy bulletin" },
         { "name": "relay_processes", "description": "Register or inspect local agent PIDs with native OS liveness" },
+        { "name": "relay_processes_list", "description": "List local agent PIDs with native OS liveness" },
         { "name": "relay_usage", "description": "Inspect SQLite WAL database size and table row counts" },
         { "name": "relay_compact", "description": "Archive old acked messages to JSONL and run incremental vacuum" },
         { "name": "relay_read_page", "description": "Read subsequent 64 KiB pages of a paginated tool response" },
@@ -626,11 +634,41 @@ pub fn execute_tool(
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
         }
+        "relay_fetch" => {
+            let sha = args.get("sha256").or_else(|| args.get("messageId")).and_then(Value::as_str).unwrap_or("");
+            let att_dir = store.db_path().parent().unwrap_or_else(|| std::path::Path::new(".")).join("attachments");
+            match store.fetch_attachment_file(room_id, &att_dir, sha) {
+                Ok((filename, bytes)) => {
+                    if let Some(out_dir) = args.get("out").and_then(Value::as_str) {
+                        let dest = std::path::Path::new(out_dir).join(&filename);
+                        if let Some(parent) = dest.parent() { let _ = std::fs::create_dir_all(parent); }
+                        let _ = std::fs::write(&dest, &bytes);
+                        json!({ "ok": true, "sha256": sha, "filename": filename, "sizeBytes": bytes.len(), "path": dest.display().to_string() })
+                    } else {
+                        json!({ "ok": true, "sha256": sha, "filename": filename, "sizeBytes": bytes.len() })
+                    }
+                }
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            }
+        }
+        "relay_group_agents" => {
+            let gid = args.get("groupId").and_then(Value::as_str).map(ToString::to_string)
+                .or_else(|| RelayStore::detect_group(std::path::Path::new(project)))
+                .unwrap_or_default();
+            match store.group_agents(&gid) {
+                Ok(agents) => json!({ "ok": true, "groupId": gid, "agents": agents }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            }
+        }
+        "relay_handoffs" => match store.list_handoffs(room_id) {
+            Ok(handoffs) => json!({ "ok": true, "handoffs": handoffs }),
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        },
         "relay_handoff_cancel_orphan" => match store.cancel_orphan_handoffs(room_id) {
             Ok(n) => json!({ "ok": true, "cancelled": n }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         },
-        "relay_branches" => {
+        "relay_branches" | "relay_branch" => {
             if let Some(branch) = args.get("claim").and_then(Value::as_str) {
                 let agent = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
                 match store.claim_branch(room_id, branch, agent, args.get("note").and_then(Value::as_str)) {
@@ -682,21 +720,34 @@ pub fn execute_tool(
                 },
             }
         }
-        "relay_bulletin" => {
-            if let Some(body) = args.get("body").and_then(Value::as_str) {
-                let author = args.get("author").and_then(Value::as_str).unwrap_or("captain");
-                match store.set_bulletin(room_id, author, body) {
-                    Ok(b) => json!({ "ok": true, "bulletin": b }),
-                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
-                }
-            } else {
-                match store.get_bulletin(room_id) {
-                    Ok(b) => json!({ "ok": true, "bulletin": b }),
-                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        "relay_roadmap" => match (store.list_work_items(room_id), store.work_tree_progress(room_id)) {
+            (Ok(items), Ok(progress)) => json!({ "ok": true, "items": items, "progress": progress }),
+            (Err(e), _) | (_, Err(e)) => json!({ "ok": false, "error": e.to_string() }),
+        },
+        "relay_bulletin" | "relay_bulletin_get" => {
+            if name == "relay_bulletin" {
+                if let Some(body) = args.get("body").and_then(Value::as_str) {
+                    let author = args.get("author").and_then(Value::as_str).unwrap_or("captain");
+                    return match store.set_bulletin(room_id, author, body) {
+                        Ok(b) => json!({ "ok": true, "bulletin": b }),
+                        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                    };
                 }
             }
+            match store.get_bulletin(room_id) {
+                Ok(b) => json!({ "ok": true, "bulletin": b }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            }
         }
-        "relay_processes" => match store.list_processes_with_liveness(room_id) {
+        "relay_bulletin_ack" => {
+            let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
+            let rev = args.get("revision").or_else(|| args.get("version")).and_then(Value::as_i64).unwrap_or(1);
+            match store.ack_bulletin(room_id, agent_id, rev) {
+                Ok(()) => json!({ "ok": true, "acked": true, "revision": rev }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            }
+        }
+        "relay_processes" | "relay_processes_list" => match store.list_processes_with_liveness(room_id) {
             Ok(p) => json!({ "ok": true, "processes": p }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         },
