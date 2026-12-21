@@ -15,15 +15,20 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
+aes-gcm = "0.10"
 anyhow = "1"
 axum = { version = "0.7", features = ["ws", "macros"] }
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dashmap = "6"
 futures-util = "0.3"
 hex = "0.4"
+hkdf = "0.12"
 mime_guess = "2"
+p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
 parking_lot = "0.12"
+rand = "0.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json"] }
 rust-embed = "8"

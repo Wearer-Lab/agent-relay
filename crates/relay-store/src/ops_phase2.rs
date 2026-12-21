@@ -556,22 +556,40 @@ impl RelayStore {
             .collect()
     }
 
-    /// Generate or retrieve persistent VAPID keypair material for PWA Web Push.
+    /// Generate or retrieve persistent P-256 VAPID keypair (RFC 8292) for PWA Web Push.
+    /// Returns `(public_key_b64url_uncompressed_65B, private_key_b64url_32B)`.
     pub fn ensure_vapid_keys(&self) -> Result<(String, String)> {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use p256::ecdsa::SigningKey;
+        use rand::rngs::OsRng;
+
         let conn = self.writer.lock();
-        if let Some(pair) = conn
+        if let Some((pub_k, priv_k)) = conn
             .query_row("SELECT public_key, private_key FROM vapid_keys WHERE id = 1", [], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
             })
             .optional()
             .map_err(|e| RelayError::Storage(e.to_string()))?
         {
-            return Ok(pair);
+            // Validate existing key is a real P-256 keypair (auto-upgrade legacy UUID placeholders)
+            if let (Ok(pub_bytes), Ok(priv_bytes)) = (
+                URL_SAFE_NO_PAD.decode(&pub_k),
+                URL_SAFE_NO_PAD.decode(&priv_k),
+            ) {
+                if pub_bytes.len() == 65 && priv_bytes.len() == 32 {
+                    return Ok((pub_k, priv_k));
+                }
+            }
         }
-        let pub_k = format!("B{}", Uuid::new_v4().simple());
-        let priv_k = format!("P{}", Uuid::new_v4().simple());
+
+        let signing_key = SigningKey::random(&mut OsRng);
+        let verify_key = signing_key.verifying_key();
+        let pub_uncompressed = verify_key.to_encoded_point(false);
+        let pub_k = URL_SAFE_NO_PAD.encode(pub_uncompressed.as_bytes());
+        let priv_k = URL_SAFE_NO_PAD.encode(signing_key.to_bytes());
         conn.execute(
-            "INSERT INTO vapid_keys (id, public_key, private_key, created_at) VALUES (1, ?1, ?2, ?3)",
+            "INSERT INTO vapid_keys (id, public_key, private_key, created_at) VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET public_key = excluded.public_key, private_key = excluded.private_key, created_at = excluded.created_at",
             params![pub_k, priv_k, Utc::now().to_rfc3339()],
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;

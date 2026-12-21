@@ -247,11 +247,13 @@ pub async fn run_stdio_mcp(
             let proj_clone = project.clone();
             let aid = agent_id_hint.clone().unwrap_or_else(|| "claude-agent".into());
             tokio::spawn(async move {
+                let sub = json!({ "op": "subscribe", "project": proj_clone, "params": { "agentId": aid } });
+                let sub_line = format!("{sub}\n");
+
                 #[cfg(unix)]
                 if let Ok(stream) = tokio::net::UnixStream::connect(&sock_clone).await {
                     let (r, mut w) = stream.into_split();
-                    let sub = json!({ "op": "subscribe", "project": proj_clone, "params": { "agentId": aid } });
-                    let _ = w.write_all(format!("{sub}\n").as_bytes()).await;
+                    let _ = w.write_all(sub_line.as_bytes()).await;
                     let mut lines = BufReader::new(r).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
                         if let Ok(evt) = serde_json::from_str::<Value>(&line) {
@@ -269,6 +271,37 @@ pub async fn run_stdio_mcp(
                                     let mut guard = out_clone.lock().await;
                                     let _ = guard.write_all(format!("{notif}\n").as_bytes()).await;
                                     let _ = guard.flush().await;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                #[cfg(windows)]
+                {
+                    use tokio::net::windows::named_pipe::ClientOptions;
+                    let pipe_name = sock_clone.to_string_lossy();
+                    if let Ok(client) = ClientOptions::new().open(pipe_name.as_ref()) {
+                        let (r, mut w) = tokio::io::split(client);
+                        let _ = w.write_all(sub_line.as_bytes()).await;
+                        let mut lines = BufReader::new(r).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            if let Ok(evt) = serde_json::from_str::<Value>(&line) {
+                                if matches!(evt.get("type").and_then(Value::as_str), Some("message_created" | "MessageCreated")) {
+                                    let to = evt.get("to").and_then(Value::as_str).unwrap_or("");
+                                    if to == aid || to == "*" || to == "*all" {
+                                        if let Some(cursor) = evt.get("cursor").and_then(Value::as_i64) {
+                                            let _ = store_clone.mark_notified(cursor, &aid, "claude-channel");
+                                        }
+                                        let notif = json!({
+                                            "jsonrpc": "2.0",
+                                            "method": "notifications/claude/channel",
+                                            "params": { "event": evt, "adapter": "claude-channel", "acked": false }
+                                        });
+                                        let mut guard = out_clone.lock().await;
+                                        let _ = guard.write_all(format!("{notif}\n").as_bytes()).await;
+                                        let _ = guard.flush().await;
+                                    }
                                 }
                             }
                         }

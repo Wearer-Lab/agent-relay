@@ -820,7 +820,6 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&esc)?);
         }
         Commands::Watch { agent } => {
-            #[cfg(unix)]
             relay_daemon::uds_client::uds_subscribe(&cli.uds, &cli.project, &agent, 0, |evt| {
                 println!("{evt}");
             })
