@@ -511,12 +511,15 @@ async fn remote_ws_watch(base_url: &str, token: Option<&str>) -> anyhow::Result<
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .init();
-
     let cli = Cli::parse();
+    if std::env::var_os("RUST_LOG").is_some()
+        || matches!(cli.command, Commands::Daemon { .. } | Commands::Dashboard { .. })
+    {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
     auto_migrate_if_needed(&cli.db);
 
     // Seamless endpoint switching when AGENT_RELAY_URL is set (Phase 10: RPC, Watch WS, and MCP)
@@ -634,7 +637,7 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
         Commands::Doctor => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let usage = store.usage_stats(&room.id)?;
             let uds_live = cli.uds.exists();
@@ -650,12 +653,12 @@ async fn main() -> anyhow::Result<()> {
             );
         }
         Commands::Migrate { from } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let rep = store.migrate_from_v1_full(&from)?;
             println!("{}", serde_json::to_string_pretty(&rep)?);
         }
         Commands::Register { agent_id, role, parent, runner, session_id } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let agent = store.register_agent_checked(
                 &room.id, &agent_id, runner.as_deref(), session_id.as_deref(),
@@ -664,18 +667,18 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&agent)?);
         }
         Commands::Agents => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", serde_json::to_string_pretty(&store.list_agents(&room.id)?)?);
         }
         Commands::Leave { agent_id, retire } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let ok = store.leave_or_retire(&room.id, &agent_id, retire)?;
             println!("{}", json!({ "ok": ok, "retired": retire }));
         }
         Commands::Prune => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", json!({ "pruned": store.prune_safe(&room.id)? }));
         }
@@ -684,7 +687,7 @@ async fn main() -> anyhow::Result<()> {
             if let Some(ref file_path) = attach {
                 let bytes = std::fs::read(file_path)?;
                 let filename = file_path.file_name().and_then(|n| n.to_str()).unwrap_or("attachment.bin");
-                let store = RelayStore::open(&cli.db)?;
+                let store = RelayStore::open_cli(&cli.db)?;
                 let room = store.ensure_room(&cli.project, None)?;
                 let att_dir = cli.db.parent().unwrap_or_else(|| std::path::Path::new(".")).join("attachments");
                 attachment_meta = Some(store.store_attachment_file(&room.id, &att_dir, filename, &bytes, None)?);
@@ -704,7 +707,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
 
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let msg = store.send_message(&room.id, &from, &to, &body, summary.as_deref(), message_id.as_deref(), None, None)?;
             if let Some(att) = attachment_meta {
@@ -714,7 +717,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Commands::Fetch { sha256, out } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let att_dir = cli.db.parent().unwrap_or_else(|| std::path::Path::new(".")).join("attachments");
             let (filename, bytes) = store.fetch_attachment_file(&room.id, &att_dir, &sha256)?;
@@ -728,41 +731,41 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Commands::AuditAttachments => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let att_dir = cli.db.parent().unwrap_or_else(|| std::path::Path::new(".")).join("attachments");
             println!("{}", serde_json::to_string_pretty(&store.audit_attachments(&room.id, &att_dir)?)?);
         }
         Commands::Inbox { agent_id, limit } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", serde_json::to_string_pretty(&store.fetch_inbox(&room.id, &agent_id, limit)?)?);
         }
         Commands::Ack { agent_id, through, nonce } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let n = store.ack_with_nonce(&room.id, &agent_id, through, nonce.as_deref())?;
             println!("{}", json!({ "acked": n }));
         }
         Commands::Pending => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", serde_json::to_string_pretty(&store.pending_split(&room.id)?)?);
         }
         Commands::Claim { agent, scope, resource } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let claim = store.claim_resource(&room.id, ClaimScope::parse(&scope), &resource, &agent, None)?;
             println!("{}", serde_json::to_string_pretty(&claim)?);
         }
         Commands::Release { agent, scope, resource, force } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let released = store.release_resource(&room.id, ClaimScope::parse(&scope), &resource, &agent, force)?;
             println!("{}", json!({ "released": released }));
         }
         Commands::Handoff { from, to, resource, respond_id, responder, accept } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             if let Some(id) = respond_id {
                 let h = store.respond_handoff(&id, responder.as_deref().unwrap_or(""), accept)?;
@@ -774,44 +777,44 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Commands::Ownership => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let rows = store.branch_ownership(&room.id, std::path::Path::new(&cli.project))?;
             println!("{}", serde_json::to_string_pretty(&rows)?);
         }
         Commands::WorkImport { file } => {
             let md = std::fs::read_to_string(&file)?;
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let count = store.import_markdown_roadmap(&room.id, &md)?;
             println!("{}", json!({ "ok": true, "imported": count, "file": file }));
         }
         Commands::Tasks => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let items = store.list_work_items(&room.id)?;
             let prog = store.work_tree_progress(&room.id)?;
             println!("{}", serde_json::to_string_pretty(&json!({ "progress": prog, "items": items }))?);
         }
         Commands::Compact { days } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let rep = store.compact_room(&room.id, days, cli.db.parent())?;
             println!("{}", serde_json::to_string_pretty(&rep)?);
         }
         Commands::Export => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", serde_json::to_string_pretty(&store.export_room(&room.id)?)?);
         }
         Commands::TokenIssue { role, label } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let token = store.issue_remote_token(&room.id, &role, label.as_deref())?;
             println!("{}", json!({ "ok": true, "token": token, "role": role, "roomId": room.id }));
         }
         Commands::AskHuman { from, urgency, title, body } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let esc = store.ask_human(&room.id, &from, Urgency::parse(&urgency), &title, &body, &[])?;
             println!("{}", serde_json::to_string_pretty(&esc)?);
@@ -824,7 +827,7 @@ async fn main() -> anyhow::Result<()> {
             .await?;
         }
         Commands::NodeJoin { leader_ws_url, node_id, once } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let host = System::host_name().unwrap_or_else(|| "unknown".into());
             let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
             relay_daemon::fleet::run_fleet_node(
@@ -849,7 +852,7 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 false
             };
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let agent = store.register_agent_checked(
                 &room.id, &agent_id, runner.as_deref(), None, AgentRole::parse(&role), None, None, false, Some("launched"), false,
@@ -881,7 +884,7 @@ async fn main() -> anyhow::Result<()> {
             relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
         }
         Commands::Bulletin { set, author, ack_agent, revision } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             if let Some(body) = set {
                 let b = store.set_bulletin(&room.id, &author, &body)?;
@@ -895,41 +898,41 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Commands::Outbox { agent_id, limit } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", serde_json::to_string_pretty(&store.fetch_outbox(&room.id, &agent_id, limit)?)?);
         }
         Commands::Receipt { cursor } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", serde_json::to_string_pretty(&store.get_receipt(&room.id, cursor)?)?);
         }
         Commands::History { limit } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", serde_json::to_string_pretty(&store.message_history(&room.id, limit)?)?);
         }
         Commands::Restore { file } => {
             let raw = std::fs::read_to_string(&file)?;
             let snap: Value = serde_json::from_str(&raw)?;
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let rep = store.restore_room(&cli.project, &snap)?;
             println!("{}", serde_json::to_string_pretty(&rep)?);
         }
         Commands::Usage => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", serde_json::to_string_pretty(&store.usage_stats(&room.id)?)?);
         }
         Commands::ClaimNarrow { agent, scope, parent, child } => {
-            let store = RelayStore::open(&cli.db)?;
+            let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let claim = store.claim_narrow(&room.id, ClaimScope::parse(&scope), &parent, &child, &agent)?;
             println!("{}", serde_json::to_string_pretty(&claim)?);
         }
         Commands::Remote { action, hostname, provider, port, id, prefix, role, alias, path } => match action.as_str() {
             "status" => {
-                let store = RelayStore::open(&cli.db)?;
+                let store = RelayStore::open_cli(&cli.db)?;
                 let room = store.ensure_room(&cli.project, None)?;
                 let pairings = store.list_pairings(&room.id)?;
                 let tokens = store.list_remote_tokens(&room.id)?;
@@ -943,7 +946,7 @@ async fn main() -> anyhow::Result<()> {
                 }))?);
             }
             "on" => {
-                let store = RelayStore::open(&cli.db)?;
+                let store = RelayStore::open_cli(&cli.db)?;
                 store.set_fleet_setting("remote_enabled", &json!(true))?;
                 store.set_fleet_setting("remote_hostname", &json!(hostname))?;
                 println!("{}", serde_json::to_string_pretty(&json!({
@@ -955,12 +958,12 @@ async fn main() -> anyhow::Result<()> {
                 }))?);
             }
             "off" => {
-                let store = RelayStore::open(&cli.db)?;
+                let store = RelayStore::open_cli(&cli.db)?;
                 store.set_fleet_setting("remote_enabled", &json!(false))?;
                 println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "remoteEnabled": false }))?);
             }
             "add" | "room-add" => {
-                let store = RelayStore::open(&cli.db)?;
+                let store = RelayStore::open_cli(&cli.db)?;
                 let target_path = path.unwrap_or_else(|| PathBuf::from(&cli.project));
                 let target_str = target_path.display().to_string();
                 let room_alias = alias.unwrap_or_else(|| {
@@ -1021,25 +1024,25 @@ async fn main() -> anyhow::Result<()> {
                 }))?);
             }
             "tokens" => {
-                let store = RelayStore::open(&cli.db)?;
+                let store = RelayStore::open_cli(&cli.db)?;
                 let room = store.ensure_room(&cli.project, None)?;
                 println!("{}", serde_json::to_string_pretty(&store.list_remote_tokens(&room.id)?)?);
             }
             "approve" => {
                 let pid = id.ok_or_else(|| anyhow::anyhow!("--id <pairingId> required"))?;
-                let store = RelayStore::open(&cli.db)?;
+                let store = RelayStore::open_cli(&cli.db)?;
                 let token = store.approve_pairing(&pid, &role)?;
                 println!("{}", serde_json::to_string_pretty(&json!({ "approved": true, "pairingId": pid, "token": token }))?);
             }
             "deny" => {
                 let pid = id.ok_or_else(|| anyhow::anyhow!("--id <pairingId> required"))?;
-                let store = RelayStore::open(&cli.db)?;
+                let store = RelayStore::open_cli(&cli.db)?;
                 let denied = store.deny_pairing(&pid)?;
                 println!("{}", serde_json::to_string_pretty(&json!({ "denied": denied, "pairingId": pid }))?);
             }
             "revoke" => {
                 let pfx = prefix.ok_or_else(|| anyhow::anyhow!("--prefix <tokenHashPrefix> required"))?;
-                let store = RelayStore::open(&cli.db)?;
+                let store = RelayStore::open_cli(&cli.db)?;
                 let room = store.ensure_room(&cli.project, None)?;
                 let n = store.revoke_remote_token(&room.id, &pfx)?;
                 println!("{}", serde_json::to_string_pretty(&json!({ "revoked": n }))?);

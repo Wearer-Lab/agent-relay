@@ -231,6 +231,8 @@ struct TokenBucket {
 pub struct DaemonState {
     pub store: RelayStore,
     pub group_commit: Option<GroupCommitWriter>,
+    /// In-memory cache of `project -> Room` so RPCs skip repeated `git rev-parse` + `INSERT OR IGNORE`.
+    pub room_cache: Arc<DashMap<String, relay_core::Room>>,
     pub buses: Arc<DashMap<String, broadcast::Sender<RoomEvent>>>,
     /// Fleet-wide multiplexed event channel (Phase 9: secondary nodes -> Leader `/api/v1/ws`).
     pub fleet_bus: broadcast::Sender<Value>,
@@ -256,6 +258,7 @@ impl DaemonState {
         Self {
             store,
             group_commit: None,
+            room_cache: Arc::new(DashMap::new()),
             buses: Arc::new(DashMap::new()),
             fleet_bus: fleet_tx,
             fleet_snapshots: Arc::new(DashMap::new()),
@@ -278,6 +281,17 @@ impl DaemonState {
     pub fn with_control_mode(mut self, enabled: bool) -> Self {
         self.control_mode = enabled;
         self
+    }
+
+    /// Resolve (or lazily initialize) a project's `Room` via lock-free `DashMap` cache.
+    pub fn resolve_room(&self, project: &str) -> relay_core::Result<relay_core::Room> {
+        if let Some(cached) = self.room_cache.get(project) {
+            return Ok(cached.value().clone());
+        }
+        let detected_group = RelayStore::detect_group(std::path::Path::new(project));
+        let room = self.store.ensure_room(project, detected_group.as_deref())?;
+        self.room_cache.insert(project.to_string(), room.clone());
+        Ok(room)
     }
 
     pub fn room_bus(&self, room_id: &str) -> broadcast::Sender<RoomEvent> {
@@ -368,43 +382,83 @@ pub struct RpcResponse {
     pub error: Option<Value>,
 }
 
-/// Async RPC dispatcher: routes direct `send` requests through `GroupCommitWriter` when active
-/// (Phase 1 coalescing WAL writer) and delegates all other ops to `dispatch_rpc`.
+/// Async RPC dispatcher: routes direct `send` and `ack` requests through the dedicated-thread
+/// `GroupCommitWriter`, serves `inbox` lock-free off the WAL reader pool with async `delivered_at`
+/// coalescing, and delegates all other ops to `dispatch_rpc`.
 pub async fn dispatch_rpc_async(state: &DaemonState, req: RpcRequest) -> RpcResponse {
-    if req.op == "send" {
-        if let Some(ref gc) = state.group_commit {
-            let to = req.params.get("to").and_then(Value::as_str).unwrap_or("*");
-            if to != "*" && to != "*all" {
-                let project = req.project.as_deref().unwrap_or(".");
-                let detected_group = RelayStore::detect_group(std::path::Path::new(project));
-                let room = match state.store.ensure_room(project, detected_group.as_deref()) {
+    if let Some(ref gc) = state.group_commit {
+        let project = req.project.as_deref().unwrap_or(".");
+        match req.op.as_str() {
+            "send" => {
+                let to = req.params.get("to").and_then(Value::as_str).unwrap_or("*");
+                if to != "*" && to != "*all" {
+                    let room = match state.resolve_room(project) {
+                        Ok(r) => r,
+                        Err(e) => return err_resp(e.code(), &e.to_string()),
+                    };
+                    let from = req.params.get("from").and_then(Value::as_str).unwrap_or("unknown").to_string();
+                    let body = req.params.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+                    let summary = req.params.get("summary").and_then(Value::as_str).map(ToString::to_string);
+                    let mid = req.params.get("messageId").and_then(Value::as_str).map(ToString::to_string);
+                    let reply_to = req.params.get("replyTo").and_then(Value::as_str).map(ToString::to_string);
+                    let cloud = req.params.get("cloud").cloned();
+
+                    return match gc
+                        .send_full(room.id.clone(), from, to.to_string(), body, summary, mid, reply_to, cloud)
+                        .await
+                    {
+                        Ok(msg) => {
+                            let mentions = RelayStore::extract_mentions(&msg.body);
+                            state.publish(&room.id, RoomEvent::MessageCreated {
+                                room_id: room.id.clone(),
+                                cursor: msg.cursor,
+                                from: msg.from_agent.clone(),
+                                to: msg.to_target.clone(),
+                            });
+                            ok_resp(json!({ "message": msg, "mentions": mentions }))
+                        }
+                        Err(e) => err_resp(e.code(), &e.to_string()),
+                    };
+                }
+            }
+            "ack" => {
+                let room = match state.resolve_room(project) {
                     Ok(r) => r,
                     Err(e) => return err_resp(e.code(), &e.to_string()),
                 };
-                let from = req.params.get("from").and_then(Value::as_str).unwrap_or("unknown").to_string();
-                let body = req.params.get("body").and_then(Value::as_str).unwrap_or("").to_string();
-                let summary = req.params.get("summary").and_then(Value::as_str).map(ToString::to_string);
-                let mid = req.params.get("messageId").and_then(Value::as_str).map(ToString::to_string);
-                let reply_to = req.params.get("replyTo").and_then(Value::as_str).map(ToString::to_string);
-                let cloud = req.params.get("cloud").cloned();
-
-                return match gc
-                    .send_full(room.id.clone(), from, to.to_string(), body, summary, mid, reply_to, cloud)
-                    .await
-                {
-                    Ok(msg) => {
-                        let mentions = RelayStore::extract_mentions(&msg.body);
-                        state.publish(&room.id, RoomEvent::MessageCreated {
+                let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("").to_string();
+                let through = req.params.get("through").and_then(Value::as_i64).unwrap_or(i64::MAX);
+                let nonce = req.params.get("sessionNonce").and_then(Value::as_str).map(ToString::to_string);
+                return match gc.ack(room.id.clone(), agent_id.clone(), through, nonce).await {
+                    Ok(count) => {
+                        state.publish(&room.id, RoomEvent::MessageAcked {
                             room_id: room.id.clone(),
-                            cursor: msg.cursor,
-                            from: msg.from_agent.clone(),
-                            to: msg.to_target.clone(),
+                            agent_id,
+                            cursor: through,
                         });
-                        ok_resp(json!({ "message": msg, "mentions": mentions }))
+                        ok_resp(json!({ "acked": count }))
                     }
                     Err(e) => err_resp(e.code(), &e.to_string()),
                 };
             }
+            "inbox" => {
+                let room = match state.resolve_room(project) {
+                    Ok(r) => r,
+                    Err(e) => return err_resp(e.code(), &e.to_string()),
+                };
+                let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
+                let limit = req.params.get("limit").and_then(Value::as_i64).unwrap_or(50);
+                return match state.store.fetch_inbox_readonly(&room.id, agent_id, limit) {
+                    Ok((msgs, max_undelivered)) => {
+                        if let Some(max_c) = max_undelivered {
+                            gc.mark_delivered_async(room.id, agent_id.to_string(), max_c);
+                        }
+                        ok_resp(json!({ "messages": msgs }))
+                    }
+                    Err(e) => err_resp(e.code(), &e.to_string()),
+                };
+            }
+            _ => {}
         }
     }
     dispatch_rpc(state, req)
@@ -412,8 +466,7 @@ pub async fn dispatch_rpc_async(state: &DaemonState, req: RpcRequest) -> RpcResp
 
 pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
     let project = req.project.as_deref().unwrap_or(".");
-    let detected_group = RelayStore::detect_group(std::path::Path::new(project));
-    let room = match state.store.ensure_room(project, detected_group.as_deref()) {
+    let room = match state.resolve_room(project) {
         Ok(r) => r,
         Err(e) => return err_resp(e.code(), &e.to_string()),
     };
@@ -1061,7 +1114,7 @@ macro_rules! require_dashboard_auth {
 async fn api_overview(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| state.store.room_overview(&r.id)) {
+    match state.resolve_room(project).and_then(|r| state.store.room_overview(&r.id)) {
         Ok(v) => (StatusCode::OK, Json(v)),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -1070,7 +1123,7 @@ async fn api_overview(State(state): State<DaemonState>, headers: HeaderMap, Quer
 async fn api_captains(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| state.store.captain_rollup(&r.id)) {
+    match state.resolve_room(project).and_then(|r| state.store.captain_rollup(&r.id)) {
         Ok(v) => (StatusCode::OK, Json(json!({ "captains": v }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -1079,7 +1132,7 @@ async fn api_captains(State(state): State<DaemonState>, headers: HeaderMap, Quer
 async fn api_roadmap(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| {
+    match state.resolve_room(project).and_then(|r| {
         let items = state.store.list_work_items(&r.id)?;
         let progress = state.store.work_tree_progress(&r.id)?;
         Ok(json!({ "items": items, "progress": progress }))
@@ -1092,7 +1145,7 @@ async fn api_roadmap(State(state): State<DaemonState>, headers: HeaderMap, Query
 async fn api_branches(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| {
+    match state.resolve_room(project).and_then(|r| {
         let rows = state.store.branch_ownership(&r.id, std::path::Path::new(project))?;
         let prs = state.store.list_pr_cache(&r.id)?;
         Ok(json!({ "branches": rows, "prs": prs }))
@@ -1105,7 +1158,7 @@ async fn api_branches(State(state): State<DaemonState>, headers: HeaderMap, Quer
 async fn api_agents(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| state.store.list_agents(&r.id)) {
+    match state.resolve_room(project).and_then(|r| state.store.list_agents(&r.id)) {
         Ok(v) => (StatusCode::OK, Json(json!({ "agents": v }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -1114,7 +1167,7 @@ async fn api_agents(State(state): State<DaemonState>, headers: HeaderMap, Query(
 async fn api_messages(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| state.store.message_history(&r.id, 200)) {
+    match state.resolve_room(project).and_then(|r| state.store.message_history(&r.id, 200)) {
         Ok(v) => (StatusCode::OK, Json(json!({ "messages": v }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -1123,7 +1176,7 @@ async fn api_messages(State(state): State<DaemonState>, headers: HeaderMap, Quer
 async fn api_claims(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| state.store.list_claims(&r.id)) {
+    match state.resolve_room(project).and_then(|r| state.store.list_claims(&r.id)) {
         Ok(v) => (StatusCode::OK, Json(json!({ "claims": v }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -1132,7 +1185,7 @@ async fn api_claims(State(state): State<DaemonState>, headers: HeaderMap, Query(
 async fn api_pairings(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| state.store.list_pairings(&r.id)) {
+    match state.resolve_room(project).and_then(|r| state.store.list_pairings(&r.id)) {
         Ok(v) => (StatusCode::OK, Json(json!({ "pairings": v }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -1160,7 +1213,7 @@ async fn api_projects(State(state): State<DaemonState>, headers: HeaderMap) -> i
 async fn api_snapshot(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| {
+    match state.resolve_room(project).and_then(|r| {
         let overview = state.store.room_overview(&r.id)?;
         let messages = state.store.message_history(&r.id, 100)?;
         let work_items = state.store.list_work_items(&r.id)?;
@@ -1182,7 +1235,7 @@ async fn api_snapshot(State(state): State<DaemonState>, headers: HeaderMap, Quer
 async fn api_usage(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| state.store.usage_stats(&r.id)) {
+    match state.resolve_room(project).and_then(|r| state.store.usage_stats(&r.id)) {
         Ok(v) => (StatusCode::OK, Json(v)),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -1196,7 +1249,7 @@ async fn api_push_subscribe(State(state): State<DaemonState>, Json(body): Json<V
     if endpoint.is_empty() {
         return (StatusCode::BAD_REQUEST, Json(err_resp("INVALID_SUBSCRIPTION", "endpoint is required")));
     }
-    match state.store.ensure_room(project, None).and_then(|r| state.store.save_push_subscription(&r.id, endpoint, p256dh, auth)) {
+    match state.resolve_room(project).and_then(|r| state.store.save_push_subscription(&r.id, endpoint, p256dh, auth)) {
         Ok(()) => (StatusCode::OK, Json(ok_resp(json!({ "subscribed": true })))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(err_resp(e.code(), &e.to_string()))),
     }
@@ -1205,7 +1258,7 @@ async fn api_push_subscribe(State(state): State<DaemonState>, Json(body): Json<V
 async fn api_push_subscriptions(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| state.store.list_push_subscriptions(&r.id)) {
+    match state.resolve_room(project).and_then(|r| state.store.list_push_subscriptions(&r.id)) {
         Ok(subs) => (StatusCode::OK, Json(json!({ "subscriptions": subs }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -1214,7 +1267,7 @@ async fn api_push_subscriptions(State(state): State<DaemonState>, headers: Heade
 async fn api_tokens(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.store.ensure_room(project, None).and_then(|r| state.store.list_remote_tokens(&r.id)) {
+    match state.resolve_room(project).and_then(|r| state.store.list_remote_tokens(&r.id)) {
         Ok(tokens) => (StatusCode::OK, Json(json!({ "tokens": tokens }))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -1223,7 +1276,7 @@ async fn api_tokens(State(state): State<DaemonState>, headers: HeaderMap, Query(
 async fn api_tokens_revoke(State(state): State<DaemonState>, Json(body): Json<Value>) -> impl IntoResponse {
     let project = body.get("project").and_then(Value::as_str).unwrap_or(".");
     let prefix = body.get("tokenHashPrefix").and_then(Value::as_str).unwrap_or("");
-    match state.store.ensure_room(project, None).and_then(|r| state.store.revoke_remote_token(&r.id, prefix)) {
+    match state.resolve_room(project).and_then(|r| state.store.revoke_remote_token(&r.id, prefix)) {
         Ok(n) => (StatusCode::OK, Json(ok_resp(json!({ "revoked": n })))),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(err_resp(e.code(), &e.to_string()))),
     }
@@ -1404,13 +1457,19 @@ async fn github_webhook(State(state): State<DaemonState>, Json(payload): Json<Va
     (StatusCode::OK, Json(ok_resp(json!({ "cached": true }))))
 }
 
-async fn ws_handler(ws: WebSocketUpgrade, State(state): State<DaemonState>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_ws(socket, state, None))
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<DaemonState>,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
+    let project = q.project.unwrap_or_else(|| ".".into());
+    ws.on_upgrade(move |socket| handle_ws(socket, state, project, None))
 }
 
 async fn remote_ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<DaemonState>,
+    Query(q): Query<ProjectQuery>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let bearer = headers
@@ -1429,12 +1488,13 @@ async fn remote_ws_handler(
     }
     *count += 1;
     drop(count);
-    ws.on_upgrade(move |socket| handle_ws(socket, state, Some(hash)))
+    let project = q.project.unwrap_or_else(|| ".".into());
+    ws.on_upgrade(move |socket| handle_ws(socket, state, project, Some(hash)))
 }
 
-async fn handle_ws(socket: WebSocket, state: DaemonState, token_hash: Option<String>) {
+async fn handle_ws(socket: WebSocket, state: DaemonState, project: String, token_hash: Option<String>) {
     let (mut sender, mut receiver) = socket.split();
-    let room = match state.store.ensure_room(".", None) {
+    let room = match state.resolve_room(&project) {
         Ok(r) => r,
         Err(_) => return,
     };

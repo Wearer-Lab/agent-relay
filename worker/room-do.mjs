@@ -106,6 +106,21 @@ export class RoomDO {
         snapshot_id TEXT,
         updated_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS lifo_vfs (
+        box_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        content TEXT NOT NULL,
+        mode INTEGER NOT NULL DEFAULT 420,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (box_id, path)
+      );
+      CREATE TABLE IF NOT EXISTS lifo_snapshots (
+        snapshot_id TEXT PRIMARY KEY,
+        box_id TEXT NOT NULL,
+        format TEXT NOT NULL DEFAULT 'tar.gz',
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS audit_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         actor TEXT NOT NULL,
@@ -521,6 +536,101 @@ export class RoomDO {
         this.audit(String(params.spawnedBy || 'captain'), 'sandbox_upsert', id, { state: params.state, snapshotId: params.snapshotId });
         this.broadcast({ type: 'sandbox_updated', sandbox_id: id, state: params.state || 'running' });
         return { ok: true, result: { id, state: params.state || 'running' } };
+      }
+
+      case 'lifo_exec': {
+        // Cloudflare DO SQLite-backed Lifo edge sandbox VFS & command bridge
+        // (mirrors SqliteMountProvider(durableObjectSql(this.ctx.storage.sql)) + createEdgeSandbox({ quickjs }))
+        const boxId = String(params.boxId || 'default');
+        const action = String(params.action || 'ls');
+        if (action === 'writeFile') {
+          const path = String(params.path || '').trim();
+          if (!path) return { ok: false, error: { code: 'INVALID_INPUT', message: 'path required' } };
+          this.sql.exec(
+            `INSERT INTO lifo_vfs (box_id, path, content, mode, updated_at) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(box_id, path) DO UPDATE SET content = excluded.content, mode = excluded.mode, updated_at = excluded.updated_at`,
+            boxId,
+            path,
+            String(params.content ?? ''),
+            Number(params.mode ?? 420),
+            now,
+          );
+          return { ok: true, result: { boxId, path, written: true } };
+        }
+        if (action === 'readFile') {
+          const path = String(params.path || '').trim();
+          const rows = this.sql.exec(`SELECT content, mode, updated_at FROM lifo_vfs WHERE box_id = ? AND path = ?`, boxId, path).toArray();
+          if (!rows.length) return { ok: false, error: { code: 'ENOENT', message: `file not found: ${path}` } };
+          return { ok: true, result: { boxId, path, content: rows[0].content, mode: rows[0].mode } };
+        }
+        if (action === 'rm') {
+          const path = String(params.path || '').trim();
+          this.sql.exec(`DELETE FROM lifo_vfs WHERE box_id = ? AND path = ?`, boxId, path);
+          return { ok: true, result: { boxId, path, removed: true } };
+        }
+        const files = this.sql.exec(`SELECT path, mode, updated_at FROM lifo_vfs WHERE box_id = ? ORDER BY path ASC`, boxId).toArray();
+        return { ok: true, result: { boxId, runtime: 'lifo-durable-object', files } };
+      }
+
+      case 'lifo_snapshot': {
+        const boxId = String(params.boxId || 'default');
+        const files = this.sql.exec(`SELECT path, content, mode FROM lifo_vfs WHERE box_id = ? ORDER BY path ASC`, boxId).toArray();
+        const snapshotId = String(params.snapshotId || `lifo-do-snap-${crypto.randomUUID().slice(0, 8)}`);
+        const payload = JSON.stringify({ format: 'tar.gz', boxId, files });
+        this.sql.exec(
+          `INSERT INTO lifo_snapshots (snapshot_id, box_id, format, payload_json, created_at) VALUES (?, ?, 'tar.gz', ?, ?)`,
+          snapshotId,
+          boxId,
+          payload,
+          now,
+        );
+        this.audit(String(params.actor || 'captain'), 'lifo_snapshot', snapshotId, { boxId, fileCount: files.length });
+        return { ok: true, result: { snapshotId, boxId, format: 'tar.gz', fileCount: files.length, portableAcross: ['browser', 'node', 'durable-object'] } };
+      }
+
+      case 'lifo_restore': {
+        const snapshotId = String(params.snapshotId || '');
+        const targetBoxId = String(params.targetBoxId || params.boxId || 'default');
+        const rows = this.sql.exec(`SELECT payload_json FROM lifo_snapshots WHERE snapshot_id = ?`, snapshotId).toArray();
+        if (!rows.length) return { ok: false, error: { code: 'NOT_FOUND', message: `snapshot not found: ${snapshotId}` } };
+        const parsed = JSON.parse(rows[0].payload_json || '{"files":[]}');
+        for (const f of parsed.files || []) {
+          this.sql.exec(
+            `INSERT INTO lifo_vfs (box_id, path, content, mode, updated_at) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(box_id, path) DO UPDATE SET content = excluded.content, mode = excluded.mode, updated_at = excluded.updated_at`,
+            targetBoxId,
+            f.path,
+            f.content,
+            Number(f.mode ?? 420),
+            now,
+          );
+        }
+        return { ok: true, result: { snapshotId, targetBoxId, restoredFiles: (parsed.files || []).length } };
+      }
+
+      case 'sandbox_fork': {
+        const parentSnapshotId = String(params.snapshotId || '');
+        const childIds = Array.isArray(params.childSandboxIds) ? params.childSandboxIds.map(String) : [];
+        const tier = String(params.tier || 'unkernel-wasm');
+        const spawnedBy = String(params.spawnedBy || 'captain');
+        if (!parentSnapshotId || !childIds.length) {
+          return { ok: false, error: { code: 'INVALID_INPUT', message: 'snapshotId and childSandboxIds required' } };
+        }
+        for (const cid of childIds) {
+          this.sql.exec(
+            `INSERT INTO sandboxes (id, spawned_by, tier, instance_type, state, snapshot_id, updated_at)
+             VALUES (?, ?, ?, 'cow-fork', 'running', ?, ?)
+             ON CONFLICT(id) DO UPDATE SET state = 'running', snapshot_id = excluded.snapshot_id, updated_at = excluded.updated_at`,
+            cid,
+            spawnedBy,
+            tier,
+            parentSnapshotId,
+            now,
+          );
+        }
+        this.audit(spawnedBy, 'sandbox_fork', parentSnapshotId, { tier, childIds });
+        this.broadcast({ type: 'sandbox_forked', snapshot_id: parentSnapshotId, tier, children: childIds });
+        return { ok: true, result: { snapshotId: parentSnapshotId, tier, forkedCount: childIds.length, children: childIds } };
       }
 
       default:

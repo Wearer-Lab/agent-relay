@@ -1,4 +1,25 @@
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
+
+/// Fast connection-level PRAGMAs applied on every writer open (takes <0.2ms, skips DDL when schema is current).
+pub const WRITER_PRAGMA_SQL: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+PRAGMA temp_store = MEMORY;
+PRAGMA mmap_size = 268435456;
+PRAGMA cache_size = -65536;
+PRAGMA wal_autocheckpoint = 4000;
+"#;
+
+/// Fast connection-level PRAGMAs applied on read-only WAL pool connections.
+pub const READER_PRAGMA_SQL: &str = r#"
+PRAGMA busy_timeout = 5000;
+PRAGMA temp_store = MEMORY;
+PRAGMA mmap_size = 268435456;
+PRAGMA cache_size = -16384;
+PRAGMA query_only = ON;
+"#;
 
 pub const INIT_SQL: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -7,6 +28,8 @@ PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 PRAGMA temp_store = MEMORY;
 PRAGMA mmap_size = 268435456;
+PRAGMA cache_size = -65536;
+PRAGMA wal_autocheckpoint = 4000;
 
 CREATE TABLE IF NOT EXISTS rooms (
     id TEXT PRIMARY KEY,
@@ -42,7 +65,7 @@ CREATE TABLE IF NOT EXISTS agents (
     status_at TEXT,
     PRIMARY KEY (room_id, agent_id),
     FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
-);
+) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS idx_agents_room_state ON agents(room_id, state);
 CREATE INDEX IF NOT EXISTS idx_agents_parent ON agents(room_id, parent_agent_id);
@@ -80,10 +103,14 @@ CREATE TABLE IF NOT EXISTS deliveries (
     PRIMARY KEY (cursor, agent_id),
     FOREIGN KEY (cursor) REFERENCES messages(cursor) ON DELETE CASCADE,
     FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
-);
+) WITHOUT ROWID;
 
 CREATE INDEX IF NOT EXISTS idx_deliveries_inbox
     ON deliveries(room_id, agent_id, acked_at, cursor);
+
+CREATE INDEX IF NOT EXISTS idx_deliveries_pending
+    ON deliveries(room_id, agent_id, cursor)
+    WHERE acked_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS notified_markers (
     cursor INTEGER NOT NULL,
@@ -92,7 +119,7 @@ CREATE TABLE IF NOT EXISTS notified_markers (
     at TEXT NOT NULL,
     cloud_json TEXT,
     PRIMARY KEY (cursor, agent_id, adapter)
-);
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS followups (
     id TEXT PRIMARY KEY,
@@ -210,7 +237,7 @@ CREATE TABLE IF NOT EXISTS bulletin_acks (
     revision INTEGER NOT NULL,
     acked_at TEXT NOT NULL,
     PRIMARY KEY (room_id, agent_id)
-);
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS remote_tokens (
     token_hash TEXT PRIMARY KEY,
@@ -222,7 +249,7 @@ CREATE TABLE IF NOT EXISTS remote_tokens (
     expires_at TEXT,
     last_used_at TEXT,
     revoked_at TEXT
-);
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS remote_pairings (
     id TEXT PRIMARY KEY,
@@ -273,7 +300,7 @@ CREATE TABLE IF NOT EXISTS processes (
     started_at TEXT NOT NULL,
     PRIMARY KEY (room_id, pid),
     FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
-);
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS release_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -326,7 +353,7 @@ CREATE TABLE IF NOT EXISTS pr_cache (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (room_id, pr_number),
     FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
-);
+) WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS push_subscriptions (
     endpoint TEXT PRIMARY KEY,
@@ -337,5 +364,5 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
 );
 
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;
 "#;

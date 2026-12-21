@@ -231,7 +231,10 @@ test('Agent Relay v2 end-to-end conformance across Phases 1–10', async (t) => 
   assert.throws(() => assertToSCompliantMode({ executionMode: 'full-cloud-subagent', envVars: { CLAUDE_OAUTH_TOKEN: 'secret' } }));
   const lifo = createSandboxProvider('lifo');
   const lSpawn = await lifo.spawn({ sandboxId: 'lifo-1' });
-  assert.equal(lSpawn.tier, 'lifo-browser');
+  assert.equal(lSpawn.tier, 'lifo-durable-object');
+  const lifoBrowser = createSandboxProvider('lifo-browser');
+  const lbSpawn = await lifoBrowser.spawn({ sandboxId: 'lifo-b1' });
+  assert.equal(lbSpawn.tier, 'lifo-browser');
   const unkernel = createSandboxProvider('unkernel');
   const uSnap = await unkernel.snapshot({ sandboxId: 'unk-1', forkDisks: true });
   assert.equal(uSnap.forkDisks, true);

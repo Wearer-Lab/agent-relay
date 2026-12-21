@@ -247,3 +247,133 @@ test('Team Worker GitHub/Org OAuth flow + PWA Workers Assets serving', async () 
   assert.equal(assetsCalled, true);
   assert.equal(pwaAssets.status, 200);
 });
+
+test('LifoSandboxProvider supports browser, node, and Cloudflare DO SQLite+QuickJS modes + portable tar.gz snapshot + service swap', async () => {
+  const { createSandboxProvider } = await import('../worker/sandbox-provider.mjs');
+  let edgeArgs = null;
+  let importedBytes = null;
+  const fakeLifoRuntime = {
+    durableObjectSql: (sql) => ({ wrapped: sql }),
+    SqliteMountProvider: class SqliteMountProvider {
+      constructor(driver) {
+        this.driver = driver;
+      }
+    },
+    createEdgeSandbox: async (opts) => {
+      edgeArgs = opts;
+      return {
+        commands: { run: async (cmd) => ({ exitCode: 0, stdout: `quickjs:${cmd}`, stderr: '' }) },
+        exportSnapshot: async () => new Uint8Array([0x1f, 0x8b, 0x08, 0x00]),
+        importSnapshot: async (bytes) => {
+          importedBytes = bytes;
+        },
+        destroy: async () => {},
+      };
+    },
+  };
+
+  const doProvider = createSandboxProvider('lifo-durable-object', {
+    LIFO_RUNTIME: fakeLifoRuntime,
+    LIFO_SQL: { exec: () => {} },
+  });
+  const spawned = await doProvider.spawn({ sandboxId: 'box-edge-1' });
+  assert.equal(spawned.tier, 'lifo-durable-object');
+  assert.equal(spawned.edgeSafe.quickjsWasm, true);
+  assert.equal(spawned.edgeSafe.noEval, true);
+  assert.equal(spawned.edgeSafe.sqliteBacked, true);
+  assert.ok(edgeArgs.mountProvider);
+
+  const execRes = await doProvider.exec({ sandboxId: 'box-edge-1', command: 'node -e "1+1"' });
+  assert.equal(execRes.stdout, 'quickjs:node -e "1+1"');
+
+  const swap = await doProvider.swapService({ sandboxId: 'box-edge-1', service: 'postgres', target: 'real', endpoint: 'postgres://db' });
+  assert.equal(swap.activeImplementation, 'postgres-17');
+
+  const snap = await doProvider.snapshot({ sandboxId: 'box-edge-1' });
+  assert.equal(snap.format, 'tar.gz');
+  assert.deepEqual(snap.portableAcross, ['browser', 'node', 'durable-object']);
+
+  const resumed = await doProvider.resume({ sandboxId: 'box-edge-1', snapshotId: snap.snapshotId, targetMode: 'node' });
+  assert.equal(resumed.mode, 'node');
+  assert.equal(resumed.migratedFrom, 'durable-object');
+  assert.equal(importedBytes.byteLength, 4);
+  assert.equal((await doProvider.kill({ sandboxId: 'box-edge-1' })).state, 'killed');
+});
+
+test('UnkernelLocalProvider supports AF_VSOCK:1020 host commands, CowDisk N-way fork, net-policy, and kwshm', async () => {
+  const { createSandboxProvider } = await import('../worker/sandbox-provider.mjs');
+  const forkedIds = [];
+  const fakeUnkernelRuntime = {
+    createKernel: async (opts) => ({
+      opts,
+      exec: async (cmd) => ({ exitCode: 0, stdout: `linux7:${cmd}`, stderr: '' }),
+      snapshot: async ({ forkDisks }) => ({
+        id: 'uk-cow-snap-1',
+        forkDisks,
+        fork: async ({ id }) => {
+          forkedIds.push(id);
+          return { id };
+        },
+      }),
+      kill: async () => {},
+    }),
+  };
+
+  const uk = createSandboxProvider('unkernel', { UNKERNEL_RUNTIME: fakeUnkernelRuntime });
+  const spawned = await uk.spawn({
+    sandboxId: 'uk-base',
+    memoryMiB: 48,
+    netPolicy: { allowHosts: ['api.anthropic.com'], blockPrivateRanges: true },
+    mounts9p: [{ host: '/repo', guest: '/workspace' }],
+  });
+  assert.equal(spawned.kernelArch, 'linux-7.x-wasm');
+  assert.equal(spawned.vsockCommandPort, 1020);
+  assert.ok(spawned.hostCommands.includes('/run/kw/bin/agent-relay'));
+
+  const cmdRes = await uk.invokeHostCommand({ sandboxId: 'uk-base', name: 'agent-relay', args: ['pending'] });
+  assert.equal(cmdRes.exitCode, 0);
+  assert.match(cmdRes.stdout, /af_vsock:1020/);
+
+  const shm = await uk.attachShm({ sandboxId: 'uk-base', name: 'relay-ring', byteLength: 4096 });
+  assert.equal(shm.devicePath, '/dev/kwshm/relay-ring');
+  assert.equal(shm.byteLength, 4096);
+
+  const snap = await uk.snapshot({ sandboxId: 'uk-base', forkDisks: true });
+  assert.equal(snap.diskOverlay, 'CowDisk');
+  assert.equal(snap.memoryParked, true);
+
+  const forked = await uk.fork({ snapshotId: snap.snapshotId, childSandboxIds: ['uk-w1', 'uk-w2', 'uk-w3'] });
+  assert.equal(forked.forkedCount, 3);
+  assert.deepEqual(forkedIds, ['uk-w1', 'uk-w2', 'uk-w3']);
+  assert.equal((await uk.kill({ sandboxId: 'uk-base' })).state, 'killed');
+});
+
+test('RoomDO supports lifo_exec, lifo_snapshot, lifo_restore, and sandbox_fork backed by SQLite', () => {
+  const { room, sentEvents } = makeSqliteRoomDO();
+
+  assert.equal(
+    room.handleRpc({ op: 'lifo_exec', params: { boxId: 'b1', action: 'writeFile', path: '/workspace/app.js', content: 'console.log(42);' } }).ok,
+    true,
+  );
+  const readRes = room.handleRpc({ op: 'lifo_exec', params: { boxId: 'b1', action: 'readFile', path: '/workspace/app.js' } });
+  assert.equal(readRes.result.content, 'console.log(42);');
+
+  const snapRes = room.handleRpc({ op: 'lifo_snapshot', params: { boxId: 'b1' } });
+  assert.equal(snapRes.ok, true);
+  assert.equal(snapRes.result.fileCount, 1);
+
+  const restoreRes = room.handleRpc({ op: 'lifo_restore', params: { snapshotId: snapRes.result.snapshotId, targetBoxId: 'b2' } });
+  assert.equal(restoreRes.result.restoredFiles, 1);
+  assert.equal(
+    room.handleRpc({ op: 'lifo_exec', params: { boxId: 'b2', action: 'readFile', path: '/workspace/app.js' } }).result.content,
+    'console.log(42);',
+  );
+
+  const forkRes = room.handleRpc({
+    op: 'sandbox_fork',
+    params: { snapshotId: 'uk-cow-snap-1', tier: 'unkernel-wasm', childSandboxIds: ['w1', 'w2'] },
+  });
+  assert.equal(forkRes.ok, true);
+  assert.equal(forkRes.result.forkedCount, 2);
+  assert.ok(sentEvents.some((e) => e.type === 'sandbox_forked' && e.children.length === 2));
+});

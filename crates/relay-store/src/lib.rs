@@ -40,6 +40,16 @@ pub struct RelayStore {
 
 impl RelayStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_readers(path, READ_POOL_SIZE)
+    }
+
+    /// Lightweight single-connection open for short-lived CLI commands.
+    /// Avoids opening 4 extra read-only WAL connections and skips DDL when schema is current.
+    pub fn open_cli(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_readers(path, 0)
+    }
+
+    pub fn open_with_readers(path: impl AsRef<Path>, reader_count: usize) -> Result<Self> {
         let db_path = path.as_ref().to_path_buf();
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)
@@ -47,23 +57,30 @@ impl RelayStore {
         }
         let writer = Connection::open(&db_path)
             .map_err(|e| RelayError::Storage(format!("sqlite open failed: {e}")))?;
-        writer
-            .execute_batch(schema::INIT_SQL)
-            .map_err(|e| RelayError::Storage(format!("schema init failed: {e}")))?;
 
-        let mut readers = Vec::with_capacity(READ_POOL_SIZE);
-        for _ in 0..READ_POOL_SIZE {
+        let current_version: i32 = writer
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0);
+
+        if current_version == schema::SCHEMA_VERSION {
+            writer
+                .execute_batch(schema::WRITER_PRAGMA_SQL)
+                .map_err(|e| RelayError::Storage(format!("writer pragma failed: {e}")))?;
+        } else {
+            writer
+                .execute_batch(schema::INIT_SQL)
+                .map_err(|e| RelayError::Storage(format!("schema init failed: {e}")))?;
+        }
+
+        let mut readers = Vec::with_capacity(reader_count);
+        for _ in 0..reader_count {
             let reader = Connection::open_with_flags(
                 &db_path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .map_err(|e| RelayError::Storage(format!("reader open failed: {e}")))?;
             reader
-                .execute_batch(
-                    "PRAGMA busy_timeout = 5000;
-                     PRAGMA temp_store = MEMORY;
-                     PRAGMA mmap_size = 268435456;",
-                )
+                .execute_batch(schema::READER_PRAGMA_SQL)
                 .map_err(|e| RelayError::Storage(format!("reader pragma failed: {e}")))?;
             readers.push(Mutex::new(reader));
         }
@@ -77,18 +94,25 @@ impl RelayStore {
     }
 
     fn reader(&self) -> parking_lot::MutexGuard<'_, Connection> {
+        if self.readers.is_empty() {
+            return self.writer.lock();
+        }
         let idx = self.read_idx.fetch_add(1, Ordering::Relaxed) % self.readers.len();
         self.readers[idx].lock()
     }
 
     pub fn ensure_room(&self, project_path: &str, group_id: Option<&str>) -> Result<Room> {
-        let conn = self.writer.lock();
-        if let Some(room) = conn
-            .query_row(
-                "SELECT id, project_path, group_id, repo_common_dir, cursor, created_at
-                 FROM rooms WHERE project_path = ?1",
-                params![project_path],
-                |row| {
+        // Fast read-only check avoids writer lock on every existing-room lookup
+        {
+            let rconn = self.reader();
+            let mut stmt = rconn
+                .prepare_cached(
+                    "SELECT id, project_path, group_id, repo_common_dir, cursor, created_at
+                     FROM rooms WHERE project_path = ?1",
+                )
+                .map_err(|e| RelayError::Storage(e.to_string()))?;
+            if let Some(room) = stmt
+                .query_row(params![project_path], |row| {
                     Ok(Room {
                         id: row.get(0)?,
                         project_path: row.get(1)?,
@@ -97,22 +121,49 @@ impl RelayStore {
                         cursor: row.get(4)?,
                         created_at: parse_dt(&row.get::<_, String>(5)?),
                     })
-                },
-            )
-            .optional()
-            .map_err(|e| RelayError::Storage(e.to_string()))?
+                })
+                .optional()
+                .map_err(|e| RelayError::Storage(e.to_string()))?
+            {
+                return Ok(room);
+            }
+        }
+
+        let conn = self.writer.lock();
         {
-            return Ok(room);
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT id, project_path, group_id, repo_common_dir, cursor, created_at
+                     FROM rooms WHERE project_path = ?1",
+                )
+                .map_err(|e| RelayError::Storage(e.to_string()))?;
+            if let Some(room) = stmt
+                .query_row(params![project_path], |row| {
+                    Ok(Room {
+                        id: row.get(0)?,
+                        project_path: row.get(1)?,
+                        group_id: row.get(2)?,
+                        repo_common_dir: row.get(3)?,
+                        cursor: row.get(4)?,
+                        created_at: parse_dt(&row.get::<_, String>(5)?),
+                    })
+                })
+                .optional()
+                .map_err(|e| RelayError::Storage(e.to_string()))?
+            {
+                return Ok(room);
+            }
         }
 
         let id = Uuid::new_v4().to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO rooms (id, project_path, group_id, cursor, created_at)
              VALUES (?1, ?2, ?3, 0, ?4)",
-            params![id, project_path, group_id, now_str],
         )
+        .map_err(|e| RelayError::Storage(e.to_string()))?
+        .execute(params![id, project_path, group_id, now_str])
         .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         Ok(Room {
@@ -145,7 +196,7 @@ impl RelayStore {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
 
-        conn.execute(
+        conn.prepare_cached(
             "INSERT INTO agents (
                 room_id, agent_id, runner, session_id, state, role, parent_agent_id,
                 node_id, ephemeral, status, registered_at, updated_at, status_at
@@ -161,27 +212,25 @@ impl RelayStore {
                 status = COALESCE(excluded.status, agents.status),
                 updated_at = excluded.updated_at,
                 status_at = CASE WHEN excluded.status IS NOT NULL THEN excluded.status_at ELSE agents.status_at END",
-            params![
-                room_id,
-                agent_id,
-                runner,
-                session_id,
-                role.as_str(),
-                parent_agent_id,
-                node_id,
-                i32::from(ephemeral),
-                status,
-                now_str,
-            ],
         )
+        .map_err(|e| RelayError::Storage(e.to_string()))?
+        .execute(params![
+            room_id,
+            agent_id,
+            runner,
+            session_id,
+            role.as_str(),
+            parent_agent_id,
+            node_id,
+            i32::from(ephemeral),
+            status,
+            now_str,
+        ])
         .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         let read_through: i64 = conn
-            .query_row(
-                "SELECT read_through_cursor FROM agents WHERE room_id = ?1 AND agent_id = ?2",
-                params![room_id, agent_id],
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT read_through_cursor FROM agents WHERE room_id = ?1 AND agent_id = ?2")
+            .and_then(|mut s| s.query_row(params![room_id, agent_id], |r| r.get(0)))
             .unwrap_or(0);
 
         Ok(Agent {
@@ -204,7 +253,7 @@ impl RelayStore {
     pub fn list_agents(&self, room_id: &str) -> Result<Vec<Agent>> {
         let conn = self.reader();
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT room_id, agent_id, runner, session_id, state, role, parent_agent_id,
                         node_id, ephemeral, status, read_through_cursor, registered_at, updated_at
                  FROM agents WHERE room_id = ?1 ORDER BY updated_at DESC",
@@ -253,17 +302,21 @@ impl RelayStore {
             .transaction()
             .map_err(|e| RelayError::Storage(e.to_string()))?;
 
+        let has_explicit_id = message_id.is_some();
         let msg_id = message_id
             .map(ToString::to_string)
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-        // Idempotent message_id check
-        if let Some(existing) = tx
-            .query_row(
-                "SELECT cursor, room_id, message_id, from_agent, to_target, kind, summary, body, reply_to, cloud_json, created_at
-                 FROM messages WHERE message_id = ?1",
-                params![msg_id],
-                |row| {
+        // Idempotent message_id check (only needed when caller supplies an explicit message_id)
+        if has_explicit_id {
+            let mut dup_stmt = tx
+                .prepare_cached(
+                    "SELECT cursor, room_id, message_id, from_agent, to_target, kind, summary, body, reply_to, cloud_json, created_at
+                     FROM messages WHERE message_id = ?1",
+                )
+                .map_err(|e| RelayError::Storage(e.to_string()))?;
+            if let Some(existing) = dup_stmt
+                .query_row(params![msg_id], |row| {
                     let kind_str: String = row.get(5)?;
                     let cloud_str: Option<String> = row.get(9)?;
                     Ok(Message {
@@ -283,12 +336,12 @@ impl RelayStore {
                         cloud_json: cloud_str.and_then(|s| serde_json::from_str(&s).ok()),
                         created_at: parse_dt(&row.get::<_, String>(10)?),
                     })
-                },
-            )
-            .optional()
-            .map_err(|e| RelayError::Storage(e.to_string()))?
-        {
-            return Ok(existing);
+                })
+                .optional()
+                .map_err(|e| RelayError::Storage(e.to_string()))?
+            {
+                return Ok(existing);
+            }
         }
 
         let is_broadcast = to_target == "*" || to_target == "*all";
@@ -301,54 +354,53 @@ impl RelayStore {
         let now_str = now.to_rfc3339();
         let cloud_str = cloud_json.map(|v| v.to_string());
 
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO messages (room_id, message_id, from_agent, to_target, kind, summary, body, reply_to, cloud_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                room_id,
-                msg_id,
-                from_agent,
-                to_target,
-                kind.as_str(),
-                summary,
-                body,
-                reply_to,
-                cloud_str,
-                now_str
-            ],
         )
+        .map_err(|e| RelayError::Storage(e.to_string()))?
+        .execute(params![
+            room_id,
+            msg_id,
+            from_agent,
+            to_target,
+            kind.as_str(),
+            summary,
+            body,
+            reply_to,
+            cloud_str,
+            now_str
+        ])
         .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         let cursor = tx.last_insert_rowid();
-        tx.execute(
-            "UPDATE rooms SET cursor = ?1 WHERE id = ?2",
-            params![cursor, room_id],
-        )
-        .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         // Direct messages insert a single delivery row; broadcasts fan out only to live agents (Schema 2 hygiene)
         if !is_broadcast {
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT OR IGNORE INTO deliveries (cursor, room_id, agent_id, cloud_json)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![cursor, room_id, to_target, cloud_str],
             )
+            .map_err(|e| RelayError::Storage(e.to_string()))?
+            .execute(params![cursor, room_id, to_target, cloud_str])
             .map_err(|e| RelayError::Storage(e.to_string()))?;
         } else if to_target == "*" {
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT OR IGNORE INTO deliveries (cursor, room_id, agent_id, cloud_json)
                  SELECT ?1, ?2, agent_id, ?3 FROM agents
                  WHERE room_id = ?2 AND state = 'live' AND agent_id != ?4",
-                params![cursor, room_id, cloud_str, from_agent],
             )
+            .map_err(|e| RelayError::Storage(e.to_string()))?
+            .execute(params![cursor, room_id, cloud_str, from_agent])
             .map_err(|e| RelayError::Storage(e.to_string()))?;
         } else {
-            tx.execute(
+            tx.prepare_cached(
                 "INSERT OR IGNORE INTO deliveries (cursor, room_id, agent_id, cloud_json)
                  SELECT ?1, ?2, agent_id, ?3 FROM agents
                  WHERE room_id = ?2 AND state != 'retired' AND agent_id != ?4",
-                params![cursor, room_id, cloud_str, from_agent],
             )
+            .map_err(|e| RelayError::Storage(e.to_string()))?
+            .execute(params![cursor, room_id, cloud_str, from_agent])
             .map_err(|e| RelayError::Storage(e.to_string()))?;
         }
 
@@ -369,14 +421,19 @@ impl RelayStore {
         })
     }
 
-    pub fn fetch_inbox(&self, room_id: &str, agent_id: &str, limit: i64) -> Result<Vec<Message>> {
-        let now_str = Utc::now().to_rfc3339();
-        let conn = self.writer.lock();
-
+    /// Pure read-only inbox query on the WAL reader pool (never acquires the writer lock).
+    /// Returns `(messages, Option<max_cursor_needing_delivered_at>)`.
+    pub fn fetch_inbox_readonly(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        limit: i64,
+    ) -> Result<(Vec<Message>, Option<i64>)> {
+        let conn = self.reader();
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT m.cursor, m.room_id, m.message_id, m.from_agent, m.to_target, m.kind,
-                        m.summary, m.body, m.reply_to, m.cloud_json, m.created_at
+                        m.summary, m.body, m.reply_to, m.cloud_json, m.created_at, d.delivered_at
                  FROM deliveries d
                  JOIN messages m ON m.cursor = d.cursor
                  WHERE d.room_id = ?1 AND d.agent_id = ?2 AND d.acked_at IS NULL
@@ -389,72 +446,92 @@ impl RelayStore {
             .query_map(params![room_id, agent_id, limit], |row| {
                 let kind_str: String = row.get(5)?;
                 let cloud_str: Option<String> = row.get(9)?;
-                Ok(Message {
-                    cursor: row.get(0)?,
-                    room_id: row.get(1)?,
-                    message_id: row.get(2)?,
-                    from_agent: row.get(3)?,
-                    to_target: row.get(4)?,
-                    kind: if kind_str == "broadcast" {
-                        MessageKind::Broadcast
-                    } else {
-                        MessageKind::Direct
+                let delivered_at: Option<String> = row.get(11)?;
+                Ok((
+                    Message {
+                        cursor: row.get(0)?,
+                        room_id: row.get(1)?,
+                        message_id: row.get(2)?,
+                        from_agent: row.get(3)?,
+                        to_target: row.get(4)?,
+                        kind: if kind_str == "broadcast" {
+                            MessageKind::Broadcast
+                        } else {
+                            MessageKind::Direct
+                        },
+                        summary: row.get(6)?,
+                        body: row.get(7)?,
+                        reply_to: row.get(8)?,
+                        cloud_json: cloud_str.and_then(|s| serde_json::from_str(&s).ok()),
+                        created_at: parse_dt(&row.get::<_, String>(10)?),
                     },
-                    summary: row.get(6)?,
-                    body: row.get(7)?,
-                    reply_to: row.get(8)?,
-                    cloud_json: cloud_str.and_then(|s| serde_json::from_str(&s).ok()),
-                    created_at: parse_dt(&row.get::<_, String>(10)?),
-                })
+                    delivered_at.is_none(),
+                ))
             })
             .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         let mut messages = Vec::new();
+        let mut max_unstamped: Option<i64> = None;
         for row in rows {
-            messages.push(row.map_err(|e| RelayError::Storage(e.to_string()))?);
+            let (msg, needs_stamp) = row.map_err(|e| RelayError::Storage(e.to_string()))?;
+            if needs_stamp {
+                max_unstamped = Some(msg.cursor);
+            }
+            messages.push(msg);
         }
-        drop(stmt);
+        Ok((messages, max_unstamped))
+    }
 
-        if let Some(last) = messages.last() {
-            conn.execute(
-                "UPDATE deliveries SET delivered_at = COALESCE(delivered_at, ?1)
-                 WHERE room_id = ?2 AND agent_id = ?3 AND cursor <= ?4 AND acked_at IS NULL",
-                params![now_str, room_id, agent_id, last.cursor],
+    pub fn fetch_inbox(&self, room_id: &str, agent_id: &str, limit: i64) -> Result<Vec<Message>> {
+        let (messages, max_unstamped) = self.fetch_inbox_readonly(room_id, agent_id, limit)?;
+        if let Some(through) = max_unstamped {
+            let now_str = Utc::now().to_rfc3339();
+            let conn = self.writer.lock();
+            conn.prepare_cached(
+                "UPDATE deliveries SET delivered_at = ?1
+                 WHERE room_id = ?2 AND agent_id = ?3 AND cursor <= ?4 AND acked_at IS NULL AND delivered_at IS NULL",
             )
+            .map_err(|e| RelayError::Storage(e.to_string()))?
+            .execute(params![now_str, room_id, agent_id, through])
             .map_err(|e| RelayError::Storage(e.to_string()))?;
         }
-
         Ok(messages)
     }
 
     pub fn ack_through(&self, room_id: &str, agent_id: &str, through_cursor: i64) -> Result<usize> {
-        let conn = self.writer.lock();
+        let mut conn = self.writer.lock();
+        let tx = conn
+            .transaction()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
         let now_str = Utc::now().to_rfc3339();
-        let changed = conn
-            .execute(
+        let changed = tx
+            .prepare_cached(
                 "UPDATE deliveries
                  SET acked_at = ?1, delivered_at = COALESCE(delivered_at, ?1)
                  WHERE room_id = ?2 AND agent_id = ?3 AND cursor <= ?4 AND acked_at IS NULL",
-                params![now_str, room_id, agent_id, through_cursor],
             )
+            .map_err(|e| RelayError::Storage(e.to_string()))?
+            .execute(params![now_str, room_id, agent_id, through_cursor])
             .map_err(|e| RelayError::Storage(e.to_string()))?;
 
-        conn.execute(
+        tx.prepare_cached(
             "UPDATE agents
              SET read_through_cursor = MAX(read_through_cursor, ?1), read_through_at = ?2, updated_at = ?2
              WHERE room_id = ?3 AND agent_id = ?4",
-            params![through_cursor, now_str, room_id, agent_id],
         )
+        .map_err(|e| RelayError::Storage(e.to_string()))?
+        .execute(params![through_cursor, now_str, room_id, agent_id])
         .map_err(|e| RelayError::Storage(e.to_string()))?;
 
+        tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
         Ok(changed)
     }
 
-    /// O(log N) SQL-aggregated pending backlog breakdown (replaces O(M x R) JS scan).
+    /// O(log N) SQL-aggregated pending backlog breakdown via partial index `idx_deliveries_pending`.
     pub fn pending_by_recipient(&self, room_id: &str) -> Result<Vec<PendingBucket>> {
         let conn = self.reader();
         let mut stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT agent_id, COUNT(*) as cnt
                  FROM deliveries
                  WHERE room_id = ?1 AND acked_at IS NULL
@@ -493,7 +570,7 @@ impl RelayStore {
 
         {
             let mut stmt = tx
-                .prepare(
+                .prepare_cached(
                     "SELECT resource, agent_id FROM claims WHERE room_id = ?1 AND scope = ?2",
                 )
                 .map_err(|e| RelayError::Storage(e.to_string()))?;
@@ -516,14 +593,15 @@ impl RelayStore {
         let id = Uuid::new_v4().to_string();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO claims (id, scope, room_id, resource, agent_id, note, claimed_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(room_id, scope, resource) DO UPDATE SET
                 note = COALESCE(excluded.note, claims.note),
                 claimed_at = excluded.claimed_at",
-            params![id, scope.as_str(), room_id, norm, agent_id, note, now_str],
         )
+        .map_err(|e| RelayError::Storage(e.to_string()))?
+        .execute(params![id, scope.as_str(), room_id, norm, agent_id, note, now_str])
         .map_err(|e| RelayError::Storage(e.to_string()))?;
         tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
 
@@ -550,15 +628,17 @@ impl RelayStore {
         let norm = normalize_resource(resource);
         let conn = self.writer.lock();
         let rows = if force {
-            conn.execute(
+            conn.prepare_cached(
                 "DELETE FROM claims WHERE room_id = ?1 AND scope = ?2 AND resource = ?3",
-                params![room_id, scope.as_str(), norm],
             )
+            .map_err(|e| RelayError::Storage(e.to_string()))?
+            .execute(params![room_id, scope.as_str(), norm])
         } else {
-            conn.execute(
+            conn.prepare_cached(
                 "DELETE FROM claims WHERE room_id = ?1 AND scope = ?2 AND resource = ?3 AND agent_id = ?4",
-                params![room_id, scope.as_str(), norm, agent_id],
             )
+            .map_err(|e| RelayError::Storage(e.to_string()))?
+            .execute(params![room_id, scope.as_str(), norm, agent_id])
         }
         .map_err(|e| RelayError::Storage(e.to_string()))?;
         Ok(rows > 0)
