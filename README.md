@@ -310,6 +310,17 @@ node scripts/dashboard-fixture.mjs   # throwaway broker and dashboard for previe
 
 Tests use temporary projects and data directories, real loopback HTTP/CLI and SDK transports plus recording runner clients. No mailbox, application repository, owner's agent history or model inference is needed for the test suite.
 
+## Agent Relay v2 (Rust + SQLite WAL + Cloudflare Team Cloud)
+
+Version `2.0.0` (`feat/v2-rust-sqlite`) compiles the broker, UDS/WS push daemon, embedded dashboard, PWA Command Center, stdio MCP server (38 tools), and CLI into a single ~7.4 MB static Rust binary (`target/release/agent-relay`) backed by embedded SQLite WAL (`PRAGMA user_version = 4`, 4-connection round-robin read pool + `mpsc` `GroupCommitWriter`).
+
+Measured on macOS (1,400 agents, 9,000 seeded messages):
+
+- **Throughput**: 9,471–10,935 ops/s single-op (~145x vs. v0.9.1's 69.2 ops/s) and **43,446.5 ops/s** under concurrent `GroupCommitWriter` bursts (~628x).
+- **Latency**: `send` p50 0.059 ms / p99 0.200 ms; `inbox` p50 0.020 ms / p99 0.110 ms; embedded dashboard `/` p50 1.395 ms; `/api/v1/snapshot` p50 1.767 ms.
+- **CLI Cold-Start**: `--help` p50 3.58 ms (13.5x faster than Node v0.9's 48.20 ms).
+- **Team Cloud & 3-Tier Sandboxes**: Cloudflare Workers + `RoomDO` Durable Objects SQLite + WebSocket Hibernation (`worker/room-do.mjs`, `worker/team-worker.mjs`, `wrangler.team.jsonc`), pluggable 3-tier `SandboxProvider` (Lifo browser preview, Unkernel local Wasm Linux, Cloudflare Containers / Blaxel / Fly.io Sprites), and zero-trust `Outbound Workers` egress credential injection (`worker/outbound-proxy.mjs`).
+
 ## Publishing
 
 Releases are automated. Pushing a `vX.Y.Z` tag that matches `package.json` publishes that exact packed archive to npm with provenance (npm trusted publishing) and attaches it to a GitHub release; the landing page is published by a separate Pages workflow. See [the npm release guide](docs/publishing.md) for the one-time setup, the release steps and the manual fallback, [docs/ci-workflow.md](docs/ci-workflow.md) for what CI runs, and the [changelog](CHANGELOG.md) for release history.

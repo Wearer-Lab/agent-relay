@@ -359,3 +359,10 @@ The published package ships neither the tests nor the fixtures.
   trust boundary: a local agent runs with the user's own rights.
 - The cloud environment itself, which holds the token and decides what the
   agent may read.
+
+## Agent Relay v2 Rust Gateway & Cloud Sandbox Controls
+
+In `v2.0.0`, the remote gateway is compiled directly into `crates/relay-daemon` (`/remote/rpc`, `/remote/ws`, `/pair`, `/pair/:id`) and `crates/relay-core/src/security.rs`, preserving every mitigation above:
+
+- Constant-time SHA-256 token verification (`subtle::ConstantTimeEq`), single-agent token binding (`bind_token_agent`), `ALLOWED_REMOTE_OPS`, `force_release` refusal, POSIX/Windows path scrubbing (`scrub_paths`), per-token/per-IP token-bucket rate limiting (`429` + `Retry-After`), CF-Access header verification, and an in-memory `DashMap` one-time pairing handover (eliminating `remote-handover.sock` and on-disk plaintext tokens).
+- In Team Cloud (`worker/sandbox-provider.mjs` + `worker/outbound-proxy.mjs`), `assertToSCompliantMode` rejects injecting personal Claude/Codex OAuth tokens into remote sandboxes, and `Outbound Workers` inject BYO API keys only for allowlisted LLM API hosts.

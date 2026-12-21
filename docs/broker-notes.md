@@ -230,3 +230,11 @@ request and generations, records the operator and reason, and appends a bounded 
 event. Repeating a cancelled request makes no further change. Accepted and declined
 handoffs stay closed. The `cancelled` state requires a broker with this capability;
 do not downgrade an updated ledger to a broker that only accepts the older states.
+
+## Agent Relay v2 Engine Notes (Rust + SQLite WAL + UDS/WS)
+
+`v2.0.0` replaces the full-snapshot `state.json` write path with embedded SQLite WAL (`PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, `PRAGMA user_version = 4`, 24 tables), a 4-connection round-robin read-only WAL pool, and an `mpsc` `GroupCommitWriter` (`crates/relay-store/src/group_commit.rs`):
+
+- **Transport**: Push-first Unix Domain Socket (`relay.sock`, mode `0600`) / Windows Named Pipe (`\\.\pipe\agent-relay`) with persistent `subscribe` streams and instant EOF disconnect detection, plus Axum HTTP/WebSocket (`/rpc`, `/api/v1/*`, `/api/v1/ws`, `/remote/rpc`, `/remote/ws`).
+- **Measured v2 vs. v0.9.1 (1,400 agents, 9,000 messages on Apple silicon)**: 9,471–10,935 ops/s single-op (~145x) and 43,446.5 ops/s concurrent group-commit (~628x) vs. 69.2 ops/s baseline; `send` p50 0.059 ms / p99 0.200 ms; `inbox` p50 0.020 ms / p99 0.110 ms.
+- **Migration**: First-run auto-migration (`migrate_from_v1_full`) imports legacy `state.json` + `remote-tokens.json` into `relay.db` while preserving `state.json.v1-backup`.

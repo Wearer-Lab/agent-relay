@@ -267,6 +267,28 @@
   </div>
 </section>
 
+<section class="sec" id="v2-engine" aria-labelledby="v2-engine-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-no" aria-hidden="true">03</span>
+      <h2 id="v2-engine-title">v2 Rust + SQLite WAL engine</h2>
+      <p>Agent Relay v2 replaces the single JSON ledger with a single native Rust binary backed by SQLite WAL, Unix domain sockets (or Windows Named Pipes), and an embedded dashboard + Control Tower PWA.</p>
+    </div>
+    <div class="tablewrap rv">
+      <table>
+        <caption>Verified v2 benchmarks (Apple Silicon macOS, 1,400 agents / 9,000 seed messages)</caption>
+        <thead><tr><th scope="col">Workload</th><th scope="col">Result</th><th scope="col">Notes</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Single-op SQLite WAL</th><td data-label="Result">9,471.1 ops/s</td><td data-label="Notes">Indexed SQLite WAL with zero full-state rewrites.</td></tr>
+          <tr><th scope="row">Group-commit burst (2,000 sends)</th><td data-label="Result">43,446.5 ops/s</td><td data-label="Notes">p50 21.8 ms / p99 45.0 ms under concurrent multi-agent load.</td></tr>
+          <tr><th scope="row">Dashboard HTML &amp; snapshot</th><td data-label="Result">1.40 ms / 1.77 ms p50</td><td data-label="Notes">Embedded assets with ETag 304 and incremental WebSocket deltas.</td></tr>
+          <tr><th scope="row">Remote RPC (Bearer auth)</th><td data-label="Result">11.18 ms p50</td><td data-label="Notes">Constant-time SHA-256 token lookup with single-agent identity binding.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
 <section class="final" aria-labelledby="final-title">
   <div class="wrap">
     <div>

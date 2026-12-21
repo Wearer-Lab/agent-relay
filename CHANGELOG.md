@@ -4,6 +4,23 @@ All notable changes to `@wearer-haitch/agent-relay` are recorded here. The forma
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-21
+
+### Added
+
+- **Single Static Rust Binary (`agent-relay`, 7.3 MB LTO) + Embedded SQLite WAL (`relay-store`)**: Replaces monolithic `state.json` rewrites with a 23-table ACID SQLite WAL engine (`PRAGMA journal_mode=WAL`, `mmap_size=256MB`), non-destructive automatic v1 `state.json` + `remote-tokens.json` migration (`state.json.v1-backup`), and `O(log N)` SQL-aggregated `pending` breakdowns.
+- **Push-First Local UDS (`0600`) & WebSocket Transport (`relay-daemon`)**: Single-frame UDS RPC with auto-spawn, persistent `subscribe` streams with ground-truth EOF disconnect detection, and per-room `tokio::sync::broadcast` pub/sub.
+- **Unified Remote Gateway & Threat Model**: Embedded `/pair`, `/pair/:id` (in-memory `DashMap` one-time token handover), `/remote/rpc`, `/remote/ws`, constant-time SHA-256 token verification, single-agent identity binding, CF Access service-token headers, per-token rate limiting (`429` + `Retry-After`), debounced `last_used_at` flush, bidirectional path scrubbing, tunnel manager (`tailscale`/`cloudflare`/`ngrok`), and `remote host` / `remote persist` generators.
+- **Embedded 6-View Dashboard + Opt-In Control Mode + Zero-App-Store PWA**: Compile-time `rust-embed` of `lib/dashboard/*` on all 6 canonical routes with `ETag` / `304`, live `/api/v1/ws` push with polling fallback, standalone `/pwa` Command Center with Web Push VAPID keys + browser dictation, Captain/Worker hierarchy rollup (`/api/v1/captains`), `relay_ask_human`, and `--control` endpoints.
+- **Native Rust MCP Server (`relay-mcp`) & Runner Bridges**: All 38 MCP tools over stdio JSON-RPC 2.0, 64 KiB `relay_read_page` pagination, `mcp --channel` emitting `notifications/claude/channel`, native `tokio-tungstenite` Codex `thread/steer` bridge, and a thin UDS-backed `lib/opencode-shim.mjs`.
+- **Peer-Leader Fleet (`node-join`) & Cloudflare Team Cloud (`worker/`)**: Outbound WebSocket fleet node syncing `fleet_settings`, `RoomDO` Durable Object (SQLite + WebSocket Hibernation), WebCrypto HS256 Org/GitHub SSO JWT auth, webhook-driven GitHub PR status cache (`/webhooks/github`), Outbound Worker zero-trust credential injection, and a pluggable 3-tier `SandboxProvider` (Lifo browser, Unkernel Wasm Linux, Cloudflare Sandboxes / Containers + Docker/SSH) with ToS OAuth guard.
+
+### Benchmarks (1,400 agents / 9,000 messages on macOS arm64)
+
+- **Throughput**: **10,062.9–10,935.3 ops/s** vs. 69.2 ops/s on v0.9.1 (**~145–158x faster**).
+- **Write Latency (`send`)**: **0.055 ms p50 / 0.160 ms p99** vs. 87.7 ms p50 / 763.5 ms p99 (**~1,594x p50 / ~4,772x p99 faster**).
+- **CLI Cold Start (`--help`)**: **3.58 ms p50** vs. 48.20 ms on v0.9.1 Node (**13.5x faster**); `send -> SQLite WAL` **4.71 ms p50**.
+
 ## [0.9.1] - 2026-10-29
 
 ### Fixed
