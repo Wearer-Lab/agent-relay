@@ -13,11 +13,29 @@ const VALID_ROLES = new Set(['owner', 'collaborator', 'observer']);
 const TEAM_PWA_FALLBACK_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent Relay Team Cloud PWA</title>
-<style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:1.5rem}
-.card{background:#1e293b;border-radius:12px;padding:1rem;margin:1rem 0;border:1px solid #334155}</style></head>
-<body><h1>Agent Relay Team Cloud</h1>
-<div class="card">Connect with your GitHub Org SSO token (<code>/auth/github</code>) to supervise Team Rooms and cloud sandboxes.</div>
-</body></html>`;
+<style>
+  *{box-sizing:border-box}
+  body{font-family:Inter,ui-sans-serif,system-ui,-apple-system,sans-serif;background:#000000;color:#ffffff;margin:0;padding:24px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:680px;margin:0 auto}
+  .eyebrow{display:flex;align-items:center;gap:8px;font:500 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.12em;text-transform:uppercase;color:#a8a8b0;margin-bottom:10px}
+  .eyebrow::before{content:"";width:12px;height:1px;background:#38bdf8}
+  h1{margin:0 0 18px;font-size:28px;font-weight:500;letter-spacing:-.02em}
+  .panel{background:#0b0b0c;border:1px solid rgba(255,255,255,.10);border-radius:12px;padding:18px}
+  .panel h2{margin:0 0 10px;display:flex;align-items:center;gap:8px;font:500 11px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.10em;text-transform:uppercase;color:#a8a8b0}
+  .panel h2::before{content:"";width:6px;height:6px;background:#38bdf8}
+  p{margin:0 0 14px;font-size:13.5px;line-height:1.6;color:#d4d4d8}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;padding:2px 6px;border-radius:6px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.10);color:#ffffff}
+  a.btn{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;background:#ffffff;color:#000000;text-decoration:none;font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em;text-transform:uppercase}
+</style></head>
+<body><main class="wrap">
+  <div class="eyebrow">Command Center · Cloudflare Workers</div>
+  <h1>Agent Relay Team Cloud</h1>
+  <section class="panel">
+    <h2>GitHub Org SSO</h2>
+    <p>Authenticate via <code>/auth/github</code> to supervise shared Team Rooms, approve pairings, and control cloud sandboxes.</p>
+    <a class="btn" href="/auth/github">Sign in with GitHub</a>
+  </section>
+</main></body></html>`;
 
 function base64UrlEncode(bytes) {
   let bin = '';

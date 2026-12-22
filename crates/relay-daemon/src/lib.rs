@@ -15,7 +15,7 @@ use axum::body::Body;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, Response, StatusCode};
-use axum::response::{Html, IntoResponse};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
@@ -36,188 +36,7 @@ use tracing::{info, warn};
 #[folder = "../../lib/dashboard"]
 struct DashboardAssets;
 
-const PWA_HTML: &str = r#"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Agent Relay v2 Command Center</title>
-<link rel="manifest" href="/manifest.webmanifest">
-<style>
-  body{font-family:system-ui,-apple-system,sans-serif;background:#0a0b0f;color:#e6e8ef;margin:0;padding:24px}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
-  .card{background:#131620;border:1px solid #23283b;border-radius:12px;padding:16px}
-  h1{margin:0 0 12px;font-size:22px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-  h2{margin:0 0 10px;font-size:15px;color:#9aa4bf}
-  pre{font-size:12px;overflow:auto;max-height:220px;background:#0c0e14;padding:10px;border-radius:8px;white-space:pre-wrap}
-  .badge{display:inline-block;padding:2px 8px;border-radius:999px;background:#1e293b;font-size:12px}
-  .row{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
-  input,select,button{background:#1b2030;color:#e6e8ef;border:1px solid #2e3650;border-radius:6px;padding:6px 10px;font-size:13px}
-  button{cursor:pointer}
-  label{font-size:12px;color:#9aa4bf;display:flex;align-items:center;gap:6px}
-</style>
-</head>
-<body>
-  <h1>Agent Relay v2 <span class="badge" id="status">connecting…</span>
-    <label><input type="checkbox" id="filterChatter" checked> Hide sub-agent chatter</label>
-  </h1>
-  <div class="grid">
-    <div class="card"><h2>Captains & Workers</h2><pre id="captains">[]</pre>
-      <div class="row">
-        <input id="nudgeTarget" placeholder="Agent ID (or *)" style="width:120px">
-        <input id="nudgeMsg" placeholder="Nudge / pause / handoff instruction" style="flex:1">
-        <button id="nudgeBtn">Nudge</button>
-        <button id="pauseBtn">Pause</button>
-      </div>
-    </div>
-    <div class="card"><h2>Human Inbox (Escalations)</h2><pre id="inbox">[]</pre>
-      <div class="row">
-        <input id="escId" placeholder="Escalation ID" style="width:120px">
-        <input id="escResp" placeholder="Reply (or use voice)" style="flex:1">
-        <button id="voiceBtn" title="OS/Browser Dictation">Mic</button>
-        <button id="sendResp">Reply</button>
-      </div>
-    </div>
-    <div class="card"><h2>Pairing Queue</h2><pre id="pairings">[]</pre>
-      <div class="row">
-        <input id="pairId" placeholder="Pairing ID" style="flex:1">
-        <select id="pairRole"><option value="collaborator">collaborator</option><option value="readonly">readonly</option></select>
-        <button id="approvePairBtn">Approve</button>
-        <button id="denyPairBtn">Deny</button>
-      </div>
-    </div>
-    <div class="card"><h2>Active Claims & Branch Diff</h2><pre id="claims">[]</pre>
-      <div class="row">
-        <input id="diffBranch" placeholder="Branch (e.g. HEAD)" value="HEAD" style="flex:1">
-        <button id="diffBtn">Inspect Diff</button>
-      </div>
-      <pre id="branchDiff" style="display:none;margin-top:8px"></pre>
-    </div>
-    <div class="card"><h2>Cloud & Local Sandboxes</h2><pre id="sandboxes">[]</pre>
-      <div class="row">
-        <button id="pushBtn">Enable Web Push</button>
-        <button id="lifoBtn">Launch Lifo Browser Preview</button>
-      </div>
-      <div id="lifoPanel" style="display:none;margin-top:10px;border:1px solid #2e3650;border-radius:8px;padding:8px;background:#0c0e14">
-        <div style="font-size:12px;color:#9aa4bf;margin-bottom:6px">Lifo Tier 1 Browser Sandbox (@lifo-sh/ui preview — client-side only)</div>
-        <iframe id="lifoFrame" title="Lifo Browser Sandbox" sandbox="allow-scripts" style="width:100%;height:180px;border:0;border-radius:6px;background:#090b10"></iframe>
-      </div>
-    </div>
-    <div class="card"><h2>Live Event Stream (Local + Fleet)</h2><pre id="events"></pre></div>
-  </div>
-<script>
-const rawEvents = [];
-function renderEvents(){
-  const hideChatter = document.getElementById('filterChatter').checked;
-  const shown = rawEvents.filter(e => {
-    if (!hideChatter) return true;
-    try {
-      const p = JSON.parse(e);
-      if (p.type === 'message_created' && p.to !== 'human' && p.to !== 'captain' && p.from !== 'captain' && p.from !== 'human-control') return false;
-    } catch {}
-    return true;
-  });
-  document.getElementById('events').textContent = shown.slice(0, 80).join('\n');
-}
-document.getElementById('filterChatter').onchange = renderEvents;
-
-async function refresh(){
-  const [ov, caps, pairs] = await Promise.all([
-    fetch('/api/v1/overview').then(r=>r.json()),
-    fetch('/api/v1/captains').then(r=>r.json()),
-    fetch('/api/v1/pairings').then(r=>r.json())
-  ]);
-  document.getElementById('captains').textContent = JSON.stringify(caps.captains||ov.agents||[], null, 2);
-  document.getElementById('inbox').textContent = JSON.stringify(ov.openEscalations||[], null, 2);
-  document.getElementById('pairings').textContent = JSON.stringify(pairs.pairings||[], null, 2);
-  document.getElementById('claims').textContent = JSON.stringify(ov.claims||[], null, 2);
-  document.getElementById('sandboxes').textContent = JSON.stringify(ov.sandboxes||[], null, 2);
-}
-refresh();
-const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-const ws = new WebSocket(`${proto}//${location.host}/api/v1/ws`);
-ws.onopen = () => document.getElementById('status').textContent = 'live (ws)';
-ws.onmessage = (e) => {
-  rawEvents.unshift(e.data);
-  if (rawEvents.length > 200) rawEvents.pop();
-  renderEvents();
-  refresh();
-};
-document.getElementById('sendResp').onclick = async () => {
-  const id = document.getElementById('escId').value.trim();
-  const response = document.getElementById('escResp').value.trim();
-  if (!id || !response) return;
-  await fetch('/api/v1/control/respond-human', {
-    method: 'POST', headers: {'content-type':'application/json'},
-    body: JSON.stringify({ id, response, respondedBy: 'human-pwa' })
-  });
-  refresh();
-};
-document.getElementById('nudgeBtn').onclick = async () => {
-  const to = document.getElementById('nudgeTarget').value.trim() || '*';
-  const body = document.getElementById('nudgeMsg').value.trim() || 'Human nudge from Command Center';
-  await fetch('/api/v1/control/nudge', {
-    method: 'POST', headers: {'content-type':'application/json'},
-    body: JSON.stringify({ to, body })
-  });
-  refresh();
-};
-document.getElementById('pauseBtn').onclick = async () => {
-  const to = document.getElementById('nudgeTarget').value.trim() || '*';
-  await fetch('/api/v1/control/nudge', {
-    method: 'POST', headers: {'content-type':'application/json'},
-    body: JSON.stringify({ to, body: '[PAUSE] Hold further edits until human review.' })
-  });
-  refresh();
-};
-document.getElementById('approvePairBtn').onclick = async () => {
-  const id = document.getElementById('pairId').value.trim();
-  const role = document.getElementById('pairRole').value;
-  if (!id) return;
-  await fetch(`/api/v1/control/pairings/${encodeURIComponent(id)}/approve`, {
-    method: 'POST', headers: {'content-type':'application/json'},
-    body: JSON.stringify({ role })
-  });
-  refresh();
-};
-document.getElementById('denyPairBtn').onclick = async () => {
-  const id = document.getElementById('pairId').value.trim();
-  if (!id) return;
-  await fetch(`/api/v1/control/pairings/${encodeURIComponent(id)}/deny`, { method: 'POST' });
-  refresh();
-};
-document.getElementById('diffBtn').onclick = async () => {
-  const branch = document.getElementById('diffBranch').value.trim() || 'HEAD';
-  const res = await fetch(`/api/v1/control/branch-diff?branch=${encodeURIComponent(branch)}`).then(r=>r.json());
-  const box = document.getElementById('branchDiff');
-  box.style.display = 'block';
-  box.textContent = (res.result && res.result.diff) ? res.result.diff : JSON.stringify(res, null, 2);
-};
-document.getElementById('voiceBtn').onclick = () => {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return alert('Browser SpeechRecognition not available; use OS dictation.');
-  const rec = new SR();
-  rec.onresult = (e) => { document.getElementById('escResp').value = e.results[0][0].transcript; };
-  rec.start();
-};
-document.getElementById('pushBtn').onclick = async () => {
-  const keyRes = await fetch('/api/v1/vapid-public-key').then(r=>r.json());
-  await fetch('/api/v1/push/subscribe', {
-    method: 'POST', headers: {'content-type':'application/json'},
-    body: JSON.stringify({ endpoint: location.origin + '/sw-push-local', p256dh: keyRes.publicKey || 'local', auth: 'pwa' })
-  });
-  document.getElementById('pushBtn').textContent = 'Web Push Subscribed';
-};
-document.getElementById('lifoBtn').onclick = () => {
-  const panel = document.getElementById('lifoPanel');
-  panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
-  const frame = document.getElementById('lifoFrame');
-  if (!frame.srcdoc) frame.srcdoc = '<!doctype html><body style="margin:0;padding:10px;background:#090b10;color:#8be9fd;font:12px monospace">$ lifo --tier browser-preview<br/>Mounted virtual FS /workspace (read-only preview)<br/>Ready for client-side scratchpad execution.</body>';
-};
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
-</script>
-</body></html>"#;
-
-const PWA_MANIFEST: &str = r##"{"name":"Agent Relay v2","short_name":"Relay","start_url":"/pwa","display":"standalone","background_color":"#0a0b0f","theme_color":"#0a0b0f"}"##;
+const PWA_MANIFEST: &str = r##"{"name":"Agent Relay v2","short_name":"Relay","start_url":"/pwa","display":"standalone","background_color":"#000000","theme_color":"#000000"}"##;
 const PWA_SW: &str = r#"self.addEventListener('install',()=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 self.addEventListener('push',e=>{const d=e.data?e.data.json():{title:'Agent Relay',body:'Attention needed'};e.waitUntil(self.registration.showNotification(d.title,{body:d.body}));});"#;
@@ -1567,8 +1386,8 @@ async fn dashboard_asset(
     serve_embedded_asset(&format!("assets/{path}"), &headers)
 }
 
-async fn pwa_html() -> impl IntoResponse {
-    Html(PWA_HTML)
+async fn pwa_html(headers: HeaderMap) -> impl IntoResponse {
+    serve_embedded_asset("pwa.html", &headers)
 }
 
 async fn manifest_json() -> impl IntoResponse {
@@ -2802,8 +2621,11 @@ mod tests {
         assert!(audit.ok);
         assert_eq!(audit.result.unwrap()["verified"], 1);
 
-        // Verify embedded dashboard index.html is compiled into binary
+        // Verify embedded dashboard and PWA assets are compiled into binary
         assert!(DashboardAssets::get("index.html").is_some());
+        assert!(DashboardAssets::get("pwa.html").is_some());
+        assert!(DashboardAssets::get("assets/pwa.css").is_some());
+        assert!(DashboardAssets::get("assets/pwa.js").is_some());
     }
 
     #[tokio::test]

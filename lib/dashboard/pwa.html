@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#000000">
+<title>Agent Relay · Command Center</title>
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<script src="/assets/theme.js"></script>
+<link rel="stylesheet" href="/assets/dashboard.css">
+<link rel="stylesheet" href="/assets/pwa.css">
+<script src="/assets/pwa.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="shell">
+<header class="bar">
+  <a class="brand" href="/pwa" aria-label="Agent Relay Command Center">
+    <span class="brand-mark"><img src="/assets/logo.svg" alt="" width="38" height="38" /></span>
+    <span class="brand-text"><b>Agent Relay</b><i>Command Center · PWA</i></span>
+  </a>
+  <details id="rooms-menu" class="rooms">
+    <summary><span class="k">Project</span><span id="room-name" class="room-name">Scanning…</span><span class="caret" aria-hidden="true"></span></summary>
+    <div class="rooms-panel">
+      <p class="rooms-head"><span>Project rooms on this broker</span><span id="projects-count">Discovering rooms…</span></p>
+      <div id="projects" class="projects"><p class="empty">Loading rooms…</p></div>
+    </div>
+  </details>
+  <div class="bar-end">
+    <span class="zulu" aria-hidden="true"><span class="k">UTC</span><time id="zulu">--:--:--Z</time></span>
+    <span class="connection stale" id="status" role="status">Connecting…</span>
+    <button id="pause" type="button">Pause updates</button>
+    <button id="pushBtn" type="button">Enable Web Push</button>
+    <label class="theme-control"><span class="sr-only">Color theme</span><select id="theme" aria-label="Color theme"><option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option></select></label>
+  </div>
+</header>
+
+<nav class="rail" aria-label="Command Center views">
+  <ol class="rail-list">
+    <li><a href="#overview" id="nav-overview" data-view="overview" class="on"><span class="n">1</span><span class="lbl">Overview</span></a></li>
+    <li><a href="#captains" id="nav-captains" data-view="captains"><span class="n">2</span><span class="lbl">Captains</span><span class="cnt" id="count-captains" hidden></span></a></li>
+    <li><a href="#inbox" id="nav-inbox" data-view="inbox"><span class="n">3</span><span class="lbl">Inbox</span><span class="cnt" id="count-inbox" hidden></span></a></li>
+    <li><a href="#pairings" id="nav-pairings" data-view="pairings"><span class="n">4</span><span class="lbl">Pairings</span><span class="cnt" id="count-pairings" hidden></span></a></li>
+    <li><a href="#sandboxes" id="nav-sandboxes" data-view="sandboxes"><span class="n">5</span><span class="lbl">Sandboxes</span><span class="cnt" id="count-sandboxes" hidden></span></a></li>
+    <li><a href="#stream" id="nav-stream" data-view="stream"><span class="n">6</span><span class="lbl">Stream</span><span class="cnt" id="count-stream" hidden></span></a></li>
+  </ol>
+  <div class="rail-note">
+    <a class="rail-dash-link" href="/">Read-only Dashboard →</a><br>
+    Live WebSocket push<br>
+    <span class="keys">keys <kbd>1</kbd>–<kbd>6</kbd> <kbd>/</kbd> <kbd>p</kbd></span>
+  </div>
+</nav>
+
+<main id="main" tabindex="-1">
+  <div id="toast" class="pwa-toast" role="status" aria-live="polite" hidden></div>
+  <div id="error" class="error" role="alert" hidden></div>
+
+  <!-- 1. OVERVIEW -->
+  <section id="view-overview" class="view" data-view="overview" aria-labelledby="h-overview">
+    <header class="view-head rise">
+      <div>
+        <p class="kicker">Command Center</p>
+        <h1 id="h-overview">Overview</h1>
+      </div>
+      <p id="project" class="project">.</p>
+    </header>
+
+    <section id="welcome" class="panel welcome rise" aria-labelledby="h-welcome" hidden>
+      <div class="panel-head"><h2 id="h-welcome">Quiet frequency</h2><span class="note">Interactive control ready</span></div>
+      <p class="lede">No agents have checked in from <code id="welcome-room">.</code> yet. Launch a runner or connect a cloud sandbox and live telemetry will stream here over WebSocket.</p>
+      <ol class="steps">
+        <li><span>Start a runner in the project</span><code>agent-relay launch claude</code></li>
+        <li><span>Enable interactive PWA control</span><code>agent-relay daemon --control</code></li>
+      </ol>
+      <p class="note">Captains, escalations, remote pairing codes, claims, and 3-tier sandboxes appear automatically as agents check in.</p>
+    </section>
+
+    <div class="gauges" id="gauges">
+      <button type="button" class="gauge rise" data-go="captains" id="g-captains"><span class="g-label">Captains &amp; Workers</span><strong id="kpi-agents">0</strong><span class="g-sub" id="kpi-agents-sub">0 captains · 0 live</span></button>
+      <button type="button" class="gauge rise" data-go="inbox" id="g-inbox"><span class="g-label">Human Inbox</span><strong id="kpi-inbox">0</strong><span class="g-sub" id="kpi-inbox-sub">open escalations</span></button>
+      <button type="button" class="gauge rise" data-go="pairings" id="g-pairings"><span class="g-label">Pairing Queue</span><strong id="kpi-pairings">0</strong><span class="g-sub" id="kpi-pairings-sub">pending remote approvals</span></button>
+      <button type="button" class="gauge rise" data-go="stream" id="g-claims"><span class="g-label">Active Claims</span><strong id="kpi-claims">0</strong><span class="g-sub" id="kpi-claims-sub">files and resources</span></button>
+      <button type="button" class="gauge rise" data-go="sandboxes" id="g-sandboxes"><span class="g-label">Sandboxes</span><strong id="kpi-sandboxes">0</strong><span class="g-sub" id="kpi-sandboxes-sub">Lifo · Unkernel · Cloud</span></button>
+      <button type="button" class="gauge rise" data-go="stream" id="g-events"><span class="g-label">Live Events</span><strong id="kpi-events">0</strong><span class="g-sub" id="kpi-events-sub">local + fleet push</span></button>
+    </div>
+
+    <div class="tower-grid">
+      <section class="panel rise registry" aria-labelledby="h-ov-captains">
+        <div class="panel-head">
+          <h2 id="h-ov-captains">Captains &amp; Workers</h2>
+          <button type="button" class="link" data-go="captains">Manage fleet</button>
+        </div>
+        <div id="ov-captains" class="strips compact"><p class="empty">No registered agents in this room.</p></div>
+      </section>
+
+      <section class="panel rise attention" aria-labelledby="h-ov-attention">
+        <div class="panel-head">
+          <h2 id="h-ov-attention">Needs attention</h2>
+          <button type="button" class="link" data-go="inbox">Open inbox</button>
+        </div>
+        <ul id="ov-attention" class="attention-list"></ul>
+      </section>
+
+      <section class="panel rise traffic" aria-labelledby="h-ov-sandboxes">
+        <div class="panel-head">
+          <h2 id="h-ov-sandboxes">Cloud &amp; Local Sandboxes</h2>
+          <button type="button" class="link" data-go="sandboxes">All sandboxes</button>
+        </div>
+        <div id="ov-sandboxes"><p class="empty">No active sandboxes in this room.</p></div>
+      </section>
+
+      <section class="panel rise recent" aria-labelledby="h-ov-stream">
+        <div class="panel-head">
+          <h2 id="h-ov-stream">Recent transmissions</h2>
+          <button type="button" class="link" data-go="stream">Live stream</button>
+        </div>
+        <ol id="ov-recent" class="recent"><li class="empty">No live events yet.</li></ol>
+      </section>
+    </div>
+  </section>
+
+  <!-- 2. CAPTAINS & WORKERS -->
+  <section id="view-captains" class="view" data-view="captains" aria-labelledby="h-captains" hidden>
+    <header class="view-head rise">
+      <div>
+        <p class="kicker">Fleet Control</p>
+        <h1 id="h-captains">Captains &amp; Workers</h1>
+      </div>
+      <p id="captains-meta" class="project">0 agents</p>
+    </header>
+
+    <section class="panel control-panel rise" aria-labelledby="h-dispatch">
+      <div class="panel-head">
+        <h2 id="h-dispatch">Direct control dispatch</h2>
+        <span class="note">Requires daemon <code>--control</code></span>
+      </div>
+      <div class="control-row">
+        <label class="field"><span class="sr-only">Target agent ID</span><input id="nudgeTarget" type="text" placeholder="Agent ID (or *)"></label>
+        <label class="field grow"><span class="sr-only">Instruction</span><input id="nudgeMsg" type="text" placeholder="Nudge, pause, or handoff instruction"></label>
+        <button id="nudgeBtn" class="btn-primary" type="button">Nudge</button>
+        <button id="pauseBtn" class="btn-warn" type="button">Pause</button>
+      </div>
+      <div id="agent-quick-chips" class="chips" style="margin-top:10px"></div>
+    </section>
+
+    <div id="captains" class="strips"><p class="empty">No registered captains or workers in this room.</p></div>
+  </section>
+
+  <!-- 3. HUMAN INBOX (ESCALATIONS) -->
+  <section id="view-inbox" class="view" data-view="inbox" aria-labelledby="h-inbox" hidden>
+    <header class="view-head rise">
+      <div>
+        <p class="kicker">Escalations</p>
+        <h1 id="h-inbox">Human Inbox</h1>
+      </div>
+      <p id="inbox-meta" class="project">0 open</p>
+    </header>
+
+    <section class="panel control-panel rise" aria-labelledby="h-reply">
+      <div class="panel-head">
+        <h2 id="h-reply">Respond to escalation</h2>
+        <span class="note">Click any escalation below to pre-fill ID</span>
+      </div>
+      <div class="control-row">
+        <label class="field"><span class="sr-only">Escalation ID</span><input id="escId" type="text" placeholder="Escalation ID"></label>
+        <label class="field grow"><span class="sr-only">Reply message</span><input id="escResp" type="text" placeholder="Reply (or use voice dictation)"></label>
+        <button id="voiceBtn" type="button" title="OS/Browser Dictation">Mic</button>
+        <button id="sendResp" class="btn-primary" type="button">Reply</button>
+      </div>
+    </section>
+
+    <div id="inbox" class="inbox-list"><p class="empty">All quiet. No open human escalations.</p></div>
+  </section>
+
+  <!-- 4. PAIRING QUEUE -->
+  <section id="view-pairings" class="view" data-view="pairings" aria-labelledby="h-pairings" hidden>
+    <header class="view-head rise">
+      <div>
+        <p class="kicker">Remote Gateway</p>
+        <h1 id="h-pairings">Pairing Queue</h1>
+      </div>
+      <p id="pairings-meta" class="project">0 pending</p>
+    </header>
+
+    <section class="panel control-panel rise" aria-labelledby="h-pair-action">
+      <div class="panel-head">
+        <h2 id="h-pair-action">Approve or deny pairing</h2>
+        <span class="note">Scoped to one room &amp; one agent identity</span>
+      </div>
+      <div class="control-row">
+        <label class="field grow"><span class="sr-only">Pairing ID</span><input id="pairId" type="text" placeholder="Pairing ID"></label>
+        <label class="field"><span class="sr-only">Role</span><select id="pairRole"><option value="collaborator">collaborator</option><option value="readonly">readonly</option></select></label>
+        <button id="approvePairBtn" class="btn-primary" type="button">Approve</button>
+        <button id="denyPairBtn" class="btn-danger" type="button">Deny</button>
+      </div>
+    </section>
+
+    <div id="pairings" class="pairing-list"><p class="empty">No pending remote pairing requests.</p></div>
+  </section>
+
+  <!-- 5. CLOUD & LOCAL SANDBOXES -->
+  <section id="view-sandboxes" class="view" data-view="sandboxes" aria-labelledby="h-sandboxes" hidden>
+    <header class="view-head rise">
+      <div>
+        <p class="kicker">3-Tier Execution</p>
+        <h1 id="h-sandboxes">Sandboxes</h1>
+      </div>
+      <p id="sandboxes-meta" class="project">Lifo · Unkernel · Cloudflare</p>
+    </header>
+
+    <div class="toolbar rise">
+      <button id="lifoBtn" class="btn-primary" type="button">Launch Lifo Browser Preview</button>
+      <button id="pushBtnCard" type="button">Test Web Push Subscription</button>
+      <span class="spacer"></span>
+      <span class="chip ok">ToS-safe · local-brain-remote-hands</span>
+    </div>
+
+    <section id="lifoPanel" class="panel lifo-panel rise" hidden>
+      <div class="panel-head">
+        <h2>Lifo Tier 1 Browser Sandbox</h2>
+        <span class="note">@lifo-sh/ui preview · client-side only · &lt; 1 ms VFS</span>
+      </div>
+      <div class="lifo-frame-wrap">
+        <div class="lifo-frame-bar"><i></i><i></i><i></i><span>lifo --tier browser-preview · /workspace</span></div>
+        <iframe id="lifoFrame" title="Lifo Browser Sandbox" sandbox="allow-scripts"></iframe>
+      </div>
+    </section>
+
+    <div id="sandboxes" class="runways"><p class="empty">No active sandboxes registered in this room.</p></div>
+  </section>
+
+  <!-- 6. LIVE STREAM, CLAIMS & BRANCH DIFF -->
+  <section id="view-stream" class="view" data-view="stream" aria-labelledby="h-stream" hidden>
+    <header class="view-head rise">
+      <div>
+        <p class="kicker">Telemetry &amp; Ownership</p>
+        <h1 id="h-stream">Live Stream</h1>
+      </div>
+      <p id="stream-meta" class="project">Local + Fleet WebSocket</p>
+    </header>
+
+    <div class="tower-grid" style="margin-bottom:18px">
+      <section class="panel rise registry" aria-labelledby="h-claims-panel">
+        <div class="panel-head">
+          <h2 id="h-claims-panel">Active Claims</h2>
+          <span id="claims-count-label" class="note">0 active</span>
+        </div>
+        <div class="table-scroll" id="claims-table-wrap">
+          <table class="claims-table">
+            <thead><tr><th scope="col">Resource</th><th scope="col">Owner</th><th scope="col">Scope</th><th scope="col">Claimed</th></tr></thead>
+            <tbody id="claims"></tbody>
+          </table>
+        </div>
+        <p id="no-claims" class="empty">No resources are currently claimed.</p>
+      </section>
+
+      <section class="panel rise attention" aria-labelledby="h-diff-panel">
+        <div class="panel-head">
+          <h2 id="h-diff-panel">Branch Diff Inspector</h2>
+          <span class="note">git diff --stat</span>
+        </div>
+        <div class="control-row">
+          <label class="field grow"><span class="sr-only">Branch</span><input id="diffBranch" type="text" placeholder="Branch (e.g. HEAD)" value="HEAD"></label>
+          <button id="diffBtn" class="btn-primary" type="button">Inspect Diff</button>
+        </div>
+        <pre id="branchDiff" class="diff-box" hidden></pre>
+      </section>
+    </div>
+
+    <div class="toolbar rise">
+      <label class="switch"><input type="checkbox" id="filterChatter" checked><span>Hide sub-agent chatter</span></label>
+      <label class="field grow"><span class="sr-only">Filter stream events</span><input id="stream-q" type="search" placeholder="Filter events by type, agent, or payload ( / )"></label>
+      <button id="clearEventsBtn" type="button">Clear</button>
+    </div>
+
+    <div id="events" class="messages"><p class="empty">Listening for live room and fleet events…</p></div>
+  </section>
+
+  <footer class="foot">
+    <span>Agent Relay v2 · Command Center PWA</span>
+    <span id="updated">Waiting for live snapshot…</span>
+  </footer>
+</main>
+</div>
+</body>
+</html>
