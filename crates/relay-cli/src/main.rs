@@ -880,6 +880,33 @@ async fn main() -> anyhow::Result<()> {
             }))?);
         }
         Commands::Dashboard { http, control } => {
+            let scheme = "http";
+            let origin = format!("{scheme}://{http}");
+            let health_url = format!("{origin}/health");
+            let already_running = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(500))
+                .build()
+                .ok()
+                .map(|client| async move {
+                    match client.get(&health_url).send().await {
+                        Ok(resp) if resp.status().is_success() => {
+                            resp.json::<Value>()
+                                .await
+                                .ok()
+                                .and_then(|v| v.get("ok").and_then(Value::as_bool))
+                                .unwrap_or(false)
+                        }
+                        _ => false,
+                    }
+                });
+            if let Some(fut) = already_running {
+                if fut.await {
+                    println!("Agent Relay dashboard is already running:");
+                    println!("  Dashboard: {origin}/");
+                    println!("  PWA:       {origin}/pwa");
+                    return Ok(());
+                }
+            }
             relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
         }
         Commands::Bulletin { set, author, ack_agent, revision } => {

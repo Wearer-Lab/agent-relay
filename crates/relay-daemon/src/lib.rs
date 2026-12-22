@@ -1729,6 +1729,18 @@ pub async fn run_daemon(
     http_addr: SocketAddr,
     control_mode: bool,
 ) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(http_addr).await.map_err(|e| {
+        let scheme = "http";
+        let origin = format!("{scheme}://{http_addr}");
+        if e.kind() == std::io::ErrorKind::AddrInUse {
+            anyhow::anyhow!(
+                "address {origin}/ is already in use (dashboard: {origin}/, PWA: {origin}/pwa — or pass --http 127.0.0.1:<port>)"
+            )
+        } else {
+            anyhow::anyhow!("failed to bind {origin}/: {e}")
+        }
+    })?;
+
     let store = RelayStore::open(db_path)?;
     let state = DaemonState::new(store)
         .with_group_commit(128)
@@ -1779,8 +1791,9 @@ pub async fn run_daemon(
     }
 
     let app = build_router(state);
-    let listener = tokio::net::TcpListener::bind(http_addr).await?;
-    info!("HTTP/WS daemon listening on http://{http_addr} (control_mode={control_mode})");
+    let scheme = "http";
+    eprintln!("Agent Relay listening on {scheme}://{http_addr}/ (PWA: {scheme}://{http_addr}/pwa, control={control_mode})");
+    info!("HTTP/WS daemon listening on {scheme}://{http_addr} (control_mode={control_mode})");
     axum::serve(listener, app).await?;
     Ok(())
 }
