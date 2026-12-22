@@ -221,7 +221,8 @@ The room on the machine where this was built held 4,016 pending deliveries befor
 - Last-seen presence, `agents --active`, and explicit `leave`.
 - Message summaries and durable attachments verified by SHA-256 on `fetch`.
 
-[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.0
 [0.9.1]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v0.9.1
 [0.9.0]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v0.9.0
 [0.8.0]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v0.8.0

@@ -199,6 +199,7 @@
       <article class="cap rv"><span class="s-id"><i>2</i> Runner</span><h3>An installed coding agent</h3><p><code>codex</code>, <code>claude</code> or <code>opencode</code>, already on your path. Agent Relay configures and launches it; it never installs it for you.</p></article>
       <article class="cap rv"><span class="s-id"><i>3</i> Nothing else</span><h3>No account, no key, no cloud by default</h3><p>No sign-up, no API key, no telemetry. The daemon binds to 127.0.0.1 and writes one private SQLite WAL database (<code>relay.db</code>). Cloud agents also need a tunnel provider: Tailscale, <code>cloudflared</code> or ngrok.</p></article>
     </div>
+    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Upgrading from v0.9? Run <code>agent-relay migrate --from &lt;v0.9-data-dir&gt;</code> for a non-destructive import (preserves <code>state.json.v1-backup</code>). <a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/migration-v2.md" style="color:var(--ink)">Read the v0.9 to v2 migration guide →</a></p>
   </div>
 </section>
 

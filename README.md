@@ -25,11 +25,13 @@ agent-relay dashboard
 agent-relay setup --codex-toml "$HOME/.codex/config.toml"
 ```
 
-To migrate an existing v0.9 `state.json` directory into SQLite WAL:
+To migrate an existing v0.9 `state.json` directory into SQLite WAL (non-destructive, preserves `state.json.v1-backup`):
 
 ```sh
 agent-relay migrate --from "$HOME/Library/Application Support/agent-relay"
 ```
+
+See the full [v0.9 to v2.0.0 migration guide](docs/migration-v2.md) for the step-by-step operator plan, coding-agent transition checklist, gotchas, and rollback instructions.
 
 ### Quickstart via npm (`npx`)
 
