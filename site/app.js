@@ -105,8 +105,8 @@
   var values = $$('.stat-value');
   if (values.length) {
     function format(el, value) {
-      var decimals = Number(el.dataset.decimals || 0), suffix = el.dataset.suffix || '';
-      return Number(value).toFixed(decimals) + suffix;
+      var decimals = Number(el.dataset.decimals || 0), prefix = el.dataset.prefix || '', suffix = el.dataset.suffix || '';
+      return prefix + Number(value).toFixed(decimals) + suffix;
     }
     function setFinal() { values.forEach(function (el) { el.textContent = format(el, Number(el.dataset.target || 0)); }); }
     if (calm) { setFinal(); }
@@ -138,6 +138,123 @@
         }, { threshold: [0.25] });
         if (band) so.observe(band);
       } else run();
+    }
+  }
+
+  // ---- v2.0 interactive benchmark showcase ----------------------------------
+  var bench = $('#v2-bench');
+  if (bench) {
+    var METRICS = {
+      single: {
+        kicker: 'Apple silicon · 1,400 agents · 9,000 seed messages',
+        heading: '114× faster mixed single-op throughput',
+        gain: '114× faster',
+        v1Val: '117.9 ops/s',
+        v2Val: '13,422.7 ops/s',
+        v1W: '4%',
+        v2W: '100%',
+        feel: 'A busy project room with 1,400 stored identities and 9,000 messages responds as instantaneously as a brand-new repo—median send latency is 0.045 ms.'
+      },
+      burst: {
+        kicker: 'Apple silicon · concurrent agent fan-out · SQLite WAL group-commit',
+        heading: '626× faster group-commit burst writes',
+        gain: '626× faster',
+        v1Val: '117.9 ops/s',
+        v2Val: '73,809.5 ops/s',
+        v1W: '2%',
+        v2W: '100%',
+        feel: 'Dozens of parallel agents claiming files, updating roadmap items, and broadcasting acks at once never queue up behind full-file JSON rewrites.'
+      },
+      ipc: {
+        kicker: 'Local machine IPC · 0600 Unix Domain Socket / Windows Named Pipe',
+        heading: 'Sub-millisecond push delivery & instant EOF',
+        gain: '0.05–0.12 ms p50',
+        v1Val: 'HTTP loopback poll (~6.5 ms)',
+        v2Val: '0.05–0.12 ms UDS push',
+        v1W: '100%',
+        v2W: '4%',
+        feel: 'Claude Code, Codex, and OpenCode receive messages over persistent push streams instead of polling—and dropped sessions are detected immediately on EOF.'
+      },
+      cold: {
+        kicker: 'Single 8.0 MB native Rust binary · zero Node runtime startup',
+        heading: '4.87 ms native CLI cold start',
+        gain: '~37× snappier',
+        v1Val: '~180 ms (Node runtime)',
+        v2Val: '4.87 ms (Rust binary)',
+        v1W: '100%',
+        v2W: '5%',
+        feel: 'Every git hook, MCP tool call, and quick CLI check returns before you blink—with zero runtime dependencies to install or keep in sync.'
+      }
+    };
+    var bTabs = $$('[role=tab]', bench);
+    var bPanel = $('#bench-panel'), bKicker = $('#bench-kicker'), bHeading = $('#bench-heading');
+    var bGain = $('#bench-gain'), bV1Val = $('#bench-v1-val'), bV2Val = $('#bench-v2-val');
+    var bV1Bar = $('#bench-v1-bar'), bV2Bar = $('#bench-v2-bar'), bFeel = $('#bench-feel');
+    var bReplay = $('#bench-replay');
+    var currentMetric = 'single';
+
+    function animateBars(v1W, v2W) {
+      if (calm) {
+        bench.classList.add('is-live');
+        bV1Bar.style.setProperty('--w', v1W);
+        bV2Bar.style.setProperty('--w', v2W);
+        return;
+      }
+      bench.classList.remove('is-live');
+      bV1Bar.style.setProperty('--w', v1W);
+      bV2Bar.style.setProperty('--w', v2W);
+      void bench.offsetWidth;
+      requestAnimationFrame(function () { bench.classList.add('is-live'); });
+    }
+
+    function showMetric(key, focusTab) {
+      var m = METRICS[key];
+      if (!m) return;
+      currentMetric = key;
+      bTabs.forEach(function (t) {
+        var on = t.dataset.metric === key;
+        t.setAttribute('aria-selected', String(on));
+        t.tabIndex = on ? 0 : -1;
+        if (on && bPanel) bPanel.setAttribute('aria-labelledby', t.id);
+        if (on && focusTab) t.focus();
+      });
+      bKicker.textContent = m.kicker;
+      bHeading.textContent = m.heading;
+      bGain.textContent = m.gain;
+      bV1Val.textContent = m.v1Val;
+      bV2Val.textContent = m.v2Val;
+      bFeel.textContent = m.feel;
+      animateBars(m.v1W, m.v2W);
+    }
+
+    bTabs.forEach(function (t, i) {
+      t.addEventListener('click', function () { showMetric(t.dataset.metric, false); });
+      t.addEventListener('keydown', function (e) {
+        var n = bTabs.length, k = e.key;
+        if (k === 'ArrowRight' || k === 'ArrowDown') { e.preventDefault(); showMetric(bTabs[(i + 1) % n].dataset.metric, true); }
+        else if (k === 'ArrowLeft' || k === 'ArrowUp') { e.preventDefault(); showMetric(bTabs[(i + n - 1) % n].dataset.metric, true); }
+        else if (k === 'Home') { e.preventDefault(); showMetric(bTabs[0].dataset.metric, true); }
+        else if (k === 'End') { e.preventDefault(); showMetric(bTabs[n - 1].dataset.metric, true); }
+      });
+    });
+
+    if (bReplay) {
+      bReplay.addEventListener('click', function () {
+        var m = METRICS[currentMetric];
+        if (m) animateBars(m.v1W, m.v2W);
+      });
+    }
+
+    if (calm || !('IntersectionObserver' in window)) {
+      bench.classList.add('is-live');
+    } else {
+      var bo = new IntersectionObserver(function (entries) {
+        if (entries.some(function (en) { return en.isIntersecting && en.intersectionRatio >= 0.2; })) {
+          bench.classList.add('is-live');
+          bo.disconnect();
+        }
+      }, { threshold: [0.2] });
+      bo.observe(bench);
     }
   }
 })();

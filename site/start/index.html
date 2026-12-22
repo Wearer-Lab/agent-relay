@@ -199,7 +199,68 @@
       <article class="cap rv"><span class="s-id"><i>2</i> Runner</span><h3>An installed coding agent</h3><p><code>codex</code>, <code>claude</code> or <code>opencode</code>, already on your path. Agent Relay configures and launches it; it never installs it for you.</p></article>
       <article class="cap rv"><span class="s-id"><i>3</i> Nothing else</span><h3>No account, no key, no cloud by default</h3><p>No sign-up, no API key, no telemetry. The daemon binds to 127.0.0.1 and writes one private SQLite WAL database (<code>relay.db</code>). Cloud agents also need a tunnel provider: Tailscale, <code>cloudflared</code> or ngrok.</p></article>
     </div>
-    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Upgrading from v0.9? Run <code>agent-relay migrate --from &lt;v0.9-data-dir&gt;</code> for a non-destructive import (preserves <code>state.json.v1-backup</code>). <a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/migration-v2.md" style="color:var(--ink)">Read the v0.9 to v2 migration guide →</a></p>
+    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Already running Agent Relay v0.9? Follow the non-destructive migration steps below or <a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/migration-v2.md" style="color:var(--ink)">read the full migration guide on GitHub →</a></p>
+  </div>
+</section>
+
+<section class="sec" id="migrate" aria-labelledby="migrate-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-no" aria-hidden="true">05</span>
+      <div>
+        <p class="kicker">Upgrade · v0.9 → v2.0</p>
+        <h2 id="migrate-title">Migrate from v0.9 safely</h2>
+      </div>
+      <p>Migration is non-destructive: your existing <code>state.json</code> and <code>remote-tokens.json</code> are imported into SQLite WAL (<code>relay.db</code>) and preserved on disk as <code>state.json.v1-backup</code>.</p>
+    </div>
+
+    <ol class="steps">
+      <li class="rv">
+        <h3>Stop v0.9 &amp; check pending work</h3>
+        <p>Flush the final v0.9 ledger and release port <code>47820</code> before switching to the v2 binary.</p>
+        <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>pre-flight</span></div>
+<pre><span class="p">$</span> agent-relay pending --by state
+<span class="p">$</span> agent-relay stop</pre></div>
+      </li>
+      <li class="rv">
+        <h3>Import into SQLite WAL</h3>
+        <p>Run the built-in migrator against your v0.9 data directory. Nothing is deleted.</p>
+        <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>migrate</span></div>
+<pre><span class="p">$</span> mkdir -p "$HOME/.agent-relay"
+<span class="p">$</span> agent-relay --db "$HOME/.agent-relay/relay.db" \
+    migrate --from "$HOME/Library/Application Support/agent-relay"</pre></div>
+      </li>
+      <li class="rv">
+        <h3>Start v2 daemon &amp; re-wire runners</h3>
+        <p>Launch the native daemon (with embedded Dashboard + <code>/pwa</code>) and refresh runner configs.</p>
+        <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>verify</span></div>
+<pre><span class="p">$</span> agent-relay --db "$HOME/.agent-relay/relay.db" \
+    --uds "$HOME/.agent-relay/relay.sock" \
+    daemon --http 127.0.0.1:47820 --control
+<span class="p">$</span> agent-relay doctor
+<span class="p">$</span> agent-relay setup</pre></div>
+      </li>
+    </ol>
+
+    <div class="tablewrap rv" style="margin-top:28px">
+      <table>
+        <caption>What to watch for when upgrading</caption>
+        <thead><tr><th scope="col">Area</th><th scope="col">What changed in v2.0</th><th scope="col">What to do</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Port 47820 in use</th><td data-label="What changed in v2.0"><code>daemon</code> refuses to start if the v0.9 Node broker is still bound.</td><td data-label="What to do">Run <code>agent-relay stop</code> before starting v2.</td></tr>
+          <tr><th scope="row">Embedded dashboard</th><td data-label="What changed in v2.0">Dashboard (<code>/</code>) and Mobile PWA (<code>/pwa</code>) run inside the daemon.</td><td data-label="What to do">Run <code>agent-relay dashboard</code> to print live URLs; pass <code>--control</code> to enable PWA write actions.</td></tr>
+          <tr><th scope="row">Running sessions</th><td data-label="What changed in v2.0"><code>agent-relay setup</code> updates config files but cannot hot-swap open shells.</td><td data-label="What to do">Open a new Codex, Claude Code, or OpenCode session so it loads the v2 binary.</td></tr>
+          <tr><th scope="row">Rollback safety</th><td data-label="What changed in v2.0">Your original ledger stays on disk as <code>state.json.v1-backup</code>.</td><td data-label="What to do">Stop v2, rename <code>state.json.v1-backup</code> back to <code>state.json</code>, and run v0.9 if ever needed.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="v2-actions rv">
+      <a class="cta" href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/migration-v2.md">Read the full migration guide
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </a>
+      <a class="cta ghost" href="../#v2-rewrite">See what's new in v2.0</a>
+    </div>
   </div>
 </section>
 
