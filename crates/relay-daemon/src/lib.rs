@@ -1135,7 +1135,25 @@ async fn api_roadmap(State(state): State<DaemonState>, headers: HeaderMap, Query
     match state.resolve_room(project).and_then(|r| {
         let items = state.store.list_work_items(&r.id)?;
         let progress = state.store.work_tree_progress(&r.id)?;
-        Ok(json!({ "items": items, "progress": progress }))
+        let roots: Vec<Value> = items
+            .iter()
+            .map(|w| {
+                json!({
+                    "id": w.id,
+                    "parentId": w.parent_id,
+                    "kind": w.kind,
+                    "title": w.title,
+                    "status": w.state,
+                    "state": w.state,
+                    "owner": w.owner,
+                    "priority": w.priority,
+                    "labels": w.labels,
+                    "branch": w.branch,
+                    "children": []
+                })
+            })
+            .collect();
+        Ok(json!({ "available": true, "roots": roots, "items": items, "progress": progress }))
     }) {
         Ok(v) => (StatusCode::OK, Json(v)),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
@@ -1148,7 +1166,7 @@ async fn api_branches(State(state): State<DaemonState>, headers: HeaderMap, Quer
     match state.resolve_room(project).and_then(|r| {
         let rows = state.store.branch_ownership(&r.id, std::path::Path::new(project))?;
         let prs = state.store.list_pr_cache(&r.id)?;
-        Ok(json!({ "branches": rows, "prs": prs }))
+        Ok(json!({ "available": true, "git": !rows.is_empty(), "branches": rows, "prs": prs }))
     }) {
         Ok(v) => (StatusCode::OK, Json(v)),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
@@ -1202,9 +1220,37 @@ async fn api_vapid_key(State(state): State<DaemonState>, headers: HeaderMap) -> 
 async fn api_projects(State(state): State<DaemonState>, headers: HeaderMap) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     match state.store.list_rooms_summary() {
-        Ok(rooms) => {
+        Ok(raw_rooms) => {
+            let rooms: Vec<Value> = raw_rooms
+                .into_iter()
+                .map(|mut r| {
+                    if let Some(obj) = r.as_object_mut() {
+                        let agents = obj.get("liveAgents").and_then(Value::as_i64).unwrap_or(0);
+                        let msgs = obj.get("messages").and_then(Value::as_i64).unwrap_or(0);
+                        let created = obj.get("createdAt").cloned().unwrap_or(Value::Null);
+                        obj.entry("agentCount").or_insert_with(|| json!(agents));
+                        obj.entry("messageCount").or_insert_with(|| json!(msgs));
+                        obj.entry("pendingDeliveries").or_insert_with(|| json!(0));
+                        obj.entry("lastActivityAt").or_insert(created);
+                    }
+                    r
+                })
+                .collect();
+            let preferred = rooms
+                .first()
+                .and_then(|r| r.get("project").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string();
             let fleet: Vec<Value> = state.fleet_snapshots.iter().map(|e| e.value().clone()).collect();
-            (StatusCode::OK, Json(json!({ "projects": rooms, "fleetNodes": fleet })))
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "rooms": rooms,
+                    "projects": rooms,
+                    "preferredProject": preferred,
+                    "fleetNodes": fleet
+                })),
+            )
         }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
     }
@@ -1215,14 +1261,65 @@ async fn api_snapshot(State(state): State<DaemonState>, headers: HeaderMap, Quer
     let project = q.project.as_deref().unwrap_or(".");
     match state.resolve_room(project).and_then(|r| {
         let overview = state.store.room_overview(&r.id)?;
-        let messages = state.store.message_history(&r.id, 100)?;
+        let raw_agents = state.store.list_agents(&r.id)?;
+        let raw_claims = state.store.list_claims(&r.id)?;
+        let raw_messages = state.store.message_history(&r.id, 100)?;
         let work_items = state.store.list_work_items(&r.id)?;
         let prs = state.store.list_pr_cache(&r.id)?;
+        let agents: Vec<Value> = raw_agents
+            .iter()
+            .map(|a| {
+                json!({
+                    "agentId": a.agent_id,
+                    "runner": a.runner,
+                    "role": a.role.as_str(),
+                    "state": a.state.as_str(),
+                    "status": a.status,
+                    "ephemeral": a.ephemeral,
+                    "updatedAt": a.updated_at.to_rfc3339()
+                })
+            })
+            .collect();
+        let claims: Vec<Value> = raw_claims
+            .iter()
+            .map(|c| {
+                json!({
+                    "id": c.id,
+                    "scope": c.scope.as_str(),
+                    "resource": c.resource,
+                    "agentId": c.agent_id,
+                    "project": project,
+                    "claimedAt": c.claimed_at.to_rfc3339(),
+                    "stale": false
+                })
+            })
+            .collect();
+        let messages: Vec<Value> = raw_messages
+            .iter()
+            .map(|m| {
+                json!({
+                    "cursor": m.cursor,
+                    "id": m.message_id,
+                    "messageId": m.message_id,
+                    "from": m.from_agent,
+                    "to": m.to_target,
+                    "summary": m.summary,
+                    "body": m.body,
+                    "replyTo": m.reply_to,
+                    "cloud": m.cloud_json,
+                    "createdAt": m.created_at.to_rfc3339()
+                })
+            })
+            .collect();
+        let total_messages = messages.len();
         Ok(json!({
             "project": project,
             "roomId": r.id,
-            "overview": overview,
+            "agents": agents,
+            "claims": claims,
             "messages": messages,
+            "totalMessages": total_messages,
+            "overview": overview,
             "workItems": work_items,
             "prs": prs
         }))

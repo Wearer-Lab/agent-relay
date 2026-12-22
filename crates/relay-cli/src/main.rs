@@ -901,8 +901,12 @@ async fn main() -> anyhow::Result<()> {
                 });
             if let Some(fut) = already_running {
                 if fut.await {
+                    let dash_url = match std::env::var("AGENT_RELAY_DASHBOARD_SECRET").ok() {
+                        Some(secret) if !secret.is_empty() => format!("{origin}/#{secret}"),
+                        _ => format!("{origin}/"),
+                    };
                     println!("Agent Relay dashboard is already running:");
-                    println!("  Dashboard: {origin}/");
+                    println!("  Dashboard: {dash_url}");
                     println!("  PWA:       {origin}/pwa");
                     return Ok(());
                 }
