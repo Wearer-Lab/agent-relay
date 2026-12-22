@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-const BIN = process.env.AGENT_RELAY_BIN || path.resolve('target/release/agent-relay');
+const DEFAULT_BIN = path.resolve('target/release', process.platform === 'win32' ? 'agent-relay.exe' : 'agent-relay');
+const BIN = process.env.AGENT_RELAY_BIN || DEFAULT_BIN;
+const SKIP_NO_BIN = !process.env.AGENT_RELAY_BIN && !fs.existsSync(BIN) ? 'Rust v2 binary not built (set AGENT_RELAY_BIN or run cargo build --release)' : false;
 
 function runCli(args, { env = {} } = {}) {
   const out = execFileSync(BIN, args, {
@@ -19,7 +21,7 @@ function runJson(args, opts) {
   return JSON.parse(runCli(args, opts));
 }
 
-test('v2 CLI: full v0.9 + v2 lifecycle, messaging, claims, handoffs, tasks, processes, bulletin, backup/restore', (t) => {
+test('v2 CLI: full v0.9 + v2 lifecycle, messaging, claims, handoffs, tasks, processes, bulletin, backup/restore', { skip: SKIP_NO_BIN }, (t) => {
   assert.ok(fs.existsSync(BIN), `Release binary must exist at ${BIN}`);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-cli-'));
@@ -211,7 +213,7 @@ test('v2 CLI: full v0.9 + v2 lifecycle, messaging, claims, handoffs, tasks, proc
   assert.ok(pruned.pruned >= 1);
 });
 
-test('v2 CLI: setup, launch, gate thresholds, and non-destructive v1 state.json migration', (t) => {
+test('v2 CLI: setup, launch, gate thresholds, and non-destructive v1 state.json migration', { skip: SKIP_NO_BIN }, (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-cli-mig-'));
   const project = path.join(tmp, 'proj');
   fs.mkdirSync(project);

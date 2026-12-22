@@ -78,7 +78,16 @@ async fn main() -> anyhow::Result<()> {
         let to = format!("agent-{}", (i + 1) % 25);
 
         let t0 = Instant::now();
-        let msg = store.send_message(&room.id, &from, &to, "live workload message", None, None, None, None)?;
+        let msg = store.send_message(
+            &room.id,
+            &from,
+            &to,
+            "live workload message",
+            None,
+            None,
+            None,
+            None,
+        )?;
         send_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
 
         let t1 = Instant::now();
@@ -102,9 +111,16 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     let total_secs = load_start.elapsed().as_secs_f64();
-    let total_ops = send_ms.len() + inbox_ms.len() + ack_ms.len() + claim_ms.len() + pending_ms.len();
+    let total_ops =
+        send_ms.len() + inbox_ms.len() + ack_ms.len() + claim_ms.len() + pending_ms.len();
 
-    for v in [&mut send_ms, &mut inbox_ms, &mut ack_ms, &mut claim_ms, &mut pending_ms] {
+    for v in [
+        &mut send_ms,
+        &mut inbox_ms,
+        &mut ack_ms,
+        &mut claim_ms,
+        &mut pending_ms,
+    ] {
         v.sort_by(|a, b| a.total_cmp(b));
     }
 
@@ -120,7 +136,9 @@ async fn main() -> anyhow::Result<()> {
         let to = format!("agent-{}", (i + 1) % 25);
         gc_tasks.push(tokio::spawn(async move {
             let t = Instant::now();
-            let _ = w.send(rid, from, to, "group-commit workload frame".into()).await;
+            let _ = w
+                .send(rid, from, to, "group-commit workload frame".into())
+                .await;
             t.elapsed().as_secs_f64() * 1000.0
         }));
     }

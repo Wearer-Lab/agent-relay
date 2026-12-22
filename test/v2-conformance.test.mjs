@@ -9,7 +9,9 @@ import { createOpenCodeRelayShim } from '../lib/opencode-shim.mjs';
 import { verifyTeamJwt } from '../worker/team-worker.mjs';
 import { createSandboxProvider, assertToSCompliantMode } from '../worker/sandbox-provider.mjs';
 
-const BIN = process.env.AGENT_RELAY_BIN || path.resolve('target/release/agent-relay');
+const DEFAULT_BIN = path.resolve('target/release', process.platform === 'win32' ? 'agent-relay.exe' : 'agent-relay');
+const BIN = process.env.AGENT_RELAY_BIN || DEFAULT_BIN;
+const SKIP_NO_BIN = !process.env.AGENT_RELAY_BIN && !fs.existsSync(BIN) ? 'Rust v2 binary not built (set AGENT_RELAY_BIN or run cargo build --release)' : false;
 
 function udsRpc(sockPath, payload) {
   return new Promise((resolve, reject) => {
@@ -33,7 +35,7 @@ async function waitForHealth(baseUrl) {
   throw new Error('Daemon failed to become healthy');
 }
 
-test('Agent Relay v2 end-to-end conformance across Phases 1–10', async (t) => {
+test('Agent Relay v2 end-to-end conformance across Phases 1–10', { skip: SKIP_NO_BIN }, async (t) => {
   assert.ok(fs.existsSync(BIN), `Release binary must exist at ${BIN}`);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-e2e-'));
@@ -363,7 +365,7 @@ test('Agent Relay v2 end-to-end conformance across Phases 1–10', async (t) => 
   assert.equal(fleetSync.result.synced, true);
 });
 
-test('Phase 5: Dashboard bearer-secret auth enforced across /api/v1/* read routes', async (t) => {
+test('Phase 5: Dashboard bearer-secret auth enforced across /api/v1/* read routes', { skip: SKIP_NO_BIN }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-auth-'));
   const dbPath = path.join(tmp, 'relay.db');
   const udsPath = path.join(tmp, 'relay.sock');

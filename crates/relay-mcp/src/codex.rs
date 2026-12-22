@@ -19,9 +19,7 @@ pub async fn run_codex_bridge(
     let (mut ws_write, mut ws_read) = ws_stream.split();
 
     // Drain incoming Codex frames in background
-    let drain = tokio::spawn(async move {
-        while let Some(Ok(_)) = ws_read.next().await {}
-    });
+    let drain = tokio::spawn(async move { while let Some(Ok(_)) = ws_read.next().await {} });
 
     let sub = json!({
         "op": "subscribe",
@@ -55,12 +53,8 @@ pub async fn run_codex_bridge(
     Ok(())
 }
 
-async fn forward_lines<R, S>(
-    read_half: R,
-    agent_id: &str,
-    thread_id: &str,
-    ws_write: &mut S,
-) where
+async fn forward_lines<R, S>(read_half: R, agent_id: &str, thread_id: &str, ws_write: &mut S)
+where
     R: tokio::io::AsyncRead + Unpin,
     S: SinkExt<WsMsg> + Unpin,
 {

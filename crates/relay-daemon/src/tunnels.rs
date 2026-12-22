@@ -23,7 +23,11 @@ impl TunnelProvider {
 
 /// Spawns a managed tunnel process (`tailscale funnel`, `cloudflared tunnel`, or `ngrok http`)
 /// pointing at the unified local `relay-daemon` HTTP/WS port.
-pub fn spawn_tunnel(provider: TunnelProvider, local_port: u16, named_tunnel: Option<&str>) -> anyhow::Result<Child> {
+pub fn spawn_tunnel(
+    provider: TunnelProvider,
+    local_port: u16,
+    named_tunnel: Option<&str>,
+) -> anyhow::Result<Child> {
     let target_url = format!("{scheme}://127.0.0.1:{local_port}", scheme = "http");
     let mut cmd = match provider {
         TunnelProvider::Tailscale => {
@@ -94,8 +98,17 @@ mod tests {
     #[test]
     fn generates_all_three_os_persist_manifests() {
         let m = generate_persist_manifests("/usr/local/bin/agent-relay", "/tmp/relay", 47820);
-        assert!(m["macosLaunchdPlist"].as_str().unwrap().contains("com.wearer-lab.agent-relay"));
-        assert!(m["linuxSystemdUnit"].as_str().unwrap().contains("ExecStart="));
-        assert!(m["windowsTaskCommand"].as_str().unwrap().contains("schtasks"));
+        assert!(m["macosLaunchdPlist"]
+            .as_str()
+            .unwrap()
+            .contains("com.wearer-lab.agent-relay"));
+        assert!(m["linuxSystemdUnit"]
+            .as_str()
+            .unwrap()
+            .contains("ExecStart="));
+        assert!(m["windowsTaskCommand"]
+            .as_str()
+            .unwrap()
+            .contains("schtasks"));
     }
 }

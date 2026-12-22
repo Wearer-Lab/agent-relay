@@ -14,14 +14,22 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 
 #[derive(Parser)]
-#[command(name = "agent-relay", version, about = "Agent Relay v2 — Rust + SQLite WAL + UDS/WS + Cloudflare Team Cloud")]
+#[command(
+    name = "agent-relay",
+    version,
+    about = "Agent Relay v2 — Rust + SQLite WAL + UDS/WS + Cloudflare Team Cloud"
+)]
 struct Cli {
     /// Path to relay.db
     #[arg(long, env = "AGENT_RELAY_DB", default_value = ".agent-relay/relay.db")]
     db: PathBuf,
 
     /// Path to local Unix Domain Socket / Windows Named Pipe
-    #[arg(long, env = "AGENT_RELAY_SOCK", default_value = ".agent-relay/relay.sock")]
+    #[arg(
+        long,
+        env = "AGENT_RELAY_SOCK",
+        default_value = ".agent-relay/relay.sock"
+    )]
     uds: PathBuf,
 
     /// Auto-spawn local daemon via UDS/Named Pipe when not running
@@ -178,9 +186,7 @@ enum Commands {
     /// Show local git worktree + branch ownership (zero GitHub API calls)
     Ownership,
     /// Import a Markdown roadmap file into the work tree
-    WorkImport {
-        file: PathBuf,
-    },
+    WorkImport { file: PathBuf },
     /// List work items and recursive CTE progress rollup (alias: work)
     #[command(alias = "work")]
     Tasks,
@@ -259,18 +265,14 @@ enum Commands {
         limit: i64,
     },
     /// Show delivery receipt for a specific message cursor
-    Receipt {
-        cursor: i64,
-    },
+    Receipt { cursor: i64 },
     /// Show recent room message history
     History {
         #[arg(long, default_value_t = 50)]
         limit: i64,
     },
     /// Restore room state from a JSON export snapshot file
-    Restore {
-        file: PathBuf,
-    },
+    Restore { file: PathBuf },
     /// Show SQLite WAL storage usage and table row counts
     Usage,
     /// Atomically narrow a broad held claim to a child resource path
@@ -334,9 +336,7 @@ enum Commands {
         parent: Option<String>,
     },
     /// Permanently retire an agent from the room
-    Retire {
-        agent_id: String,
-    },
+    Retire { agent_id: String },
     /// Show open blockers and pending handoffs
     Blocked,
     /// Claim or list branch ownership (alias: branch)
@@ -470,7 +470,11 @@ fn auto_migrate_if_needed(db_path: &PathBuf) {
     }
 }
 
-async fn remote_http_rpc(base_url: &str, token: Option<&str>, payload: &Value) -> anyhow::Result<Value> {
+async fn remote_http_rpc(
+    base_url: &str,
+    token: Option<&str>,
+    payload: &Value,
+) -> anyhow::Result<Value> {
     let client = reqwest::Client::new();
     let endpoint = format!("{}/remote/rpc", base_url.trim_end_matches('/'));
     let mut req = client.post(endpoint).json(payload);
@@ -497,7 +501,8 @@ async fn remote_ws_watch(base_url: &str, token: Option<&str>) -> anyhow::Result<
     };
     let mut req = ws_url.into_client_request()?;
     if let Some(tok) = token {
-        req.headers_mut().insert("Authorization", format!("Bearer {tok}").parse()?);
+        req.headers_mut()
+            .insert("Authorization", format!("Bearer {tok}").parse()?);
     }
     let (ws_stream, _) = tokio_tungstenite::connect_async(req).await?;
     let (_, mut read) = ws_stream.split();
@@ -513,7 +518,10 @@ async fn remote_ws_watch(base_url: &str, token: Option<&str>) -> anyhow::Result<
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     if std::env::var_os("RUST_LOG").is_some()
-        || matches!(cli.command, Commands::Daemon { .. } | Commands::Dashboard { .. })
+        || matches!(
+            cli.command,
+            Commands::Daemon { .. } | Commands::Dashboard { .. }
+        )
     {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -544,22 +552,70 @@ async fn main() -> anyhow::Result<()> {
             }
             _ => {
                 let maybe_payload = match &cli.command {
-                    Commands::Register { agent_id, role, parent, runner, session_id } => Some(json!({
+                    Commands::Register {
+                        agent_id,
+                        role,
+                        parent,
+                        runner,
+                        session_id,
+                    } => Some(json!({
                         "op": "register", "project": cli.project,
                         "params": { "agentId": agent_id, "role": role, "parentAgentId": parent, "runner": runner, "sessionId": session_id }
                     })),
-                    Commands::Agents => Some(json!({ "op": "agents", "project": cli.project, "params": {} })),
-                    Commands::Pending => Some(json!({ "op": "pending", "project": cli.project, "params": {} })),
-                    Commands::Send { from, to, body, .. } => Some(json!({ "op": "send", "project": cli.project, "params": { "from": from, "to": to, "body": body } })),
-                    Commands::Inbox { agent_id, limit } => Some(json!({ "op": "inbox", "project": cli.project, "params": { "agentId": agent_id, "limit": limit } })),
-                    Commands::Ack { agent_id, through, nonce } => Some(json!({ "op": "ack", "project": cli.project, "params": { "agentId": agent_id, "through": through, "sessionNonce": nonce } })),
-                    Commands::Claim { agent, scope, resource } => Some(json!({ "op": "claim", "project": cli.project, "params": { "agentId": agent, "scope": scope, "resource": resource } })),
-                    Commands::Release { agent, scope, resource, force } => Some(json!({ "op": "release", "project": cli.project, "params": { "agentId": agent, "scope": scope, "resource": resource, "force": force } })),
-                    Commands::AskHuman { from, urgency, title, body } => Some(json!({ "op": "ask_human", "project": cli.project, "params": { "from": from, "urgency": urgency, "title": title, "body": body } })),
-                    Commands::Tasks => Some(json!({ "op": "work_list", "project": cli.project, "params": {} })),
-                    Commands::History { limit } => Some(json!({ "op": "history", "project": cli.project, "params": { "limit": limit } })),
-                    Commands::Outbox { agent_id, limit } => Some(json!({ "op": "outbox", "project": cli.project, "params": { "from": agent_id, "limit": limit } })),
-                    Commands::Receipt { cursor } => Some(json!({ "op": "receipt", "project": cli.project, "params": { "cursor": cursor } })),
+                    Commands::Agents => {
+                        Some(json!({ "op": "agents", "project": cli.project, "params": {} }))
+                    }
+                    Commands::Pending => {
+                        Some(json!({ "op": "pending", "project": cli.project, "params": {} }))
+                    }
+                    Commands::Send { from, to, body, .. } => Some(
+                        json!({ "op": "send", "project": cli.project, "params": { "from": from, "to": to, "body": body } }),
+                    ),
+                    Commands::Inbox { agent_id, limit } => Some(
+                        json!({ "op": "inbox", "project": cli.project, "params": { "agentId": agent_id, "limit": limit } }),
+                    ),
+                    Commands::Ack {
+                        agent_id,
+                        through,
+                        nonce,
+                    } => Some(
+                        json!({ "op": "ack", "project": cli.project, "params": { "agentId": agent_id, "through": through, "sessionNonce": nonce } }),
+                    ),
+                    Commands::Claim {
+                        agent,
+                        scope,
+                        resource,
+                    } => Some(
+                        json!({ "op": "claim", "project": cli.project, "params": { "agentId": agent, "scope": scope, "resource": resource } }),
+                    ),
+                    Commands::Release {
+                        agent,
+                        scope,
+                        resource,
+                        force,
+                    } => Some(
+                        json!({ "op": "release", "project": cli.project, "params": { "agentId": agent, "scope": scope, "resource": resource, "force": force } }),
+                    ),
+                    Commands::AskHuman {
+                        from,
+                        urgency,
+                        title,
+                        body,
+                    } => Some(
+                        json!({ "op": "ask_human", "project": cli.project, "params": { "from": from, "urgency": urgency, "title": title, "body": body } }),
+                    ),
+                    Commands::Tasks => {
+                        Some(json!({ "op": "work_list", "project": cli.project, "params": {} }))
+                    }
+                    Commands::History { limit } => Some(
+                        json!({ "op": "history", "project": cli.project, "params": { "limit": limit } }),
+                    ),
+                    Commands::Outbox { agent_id, limit } => Some(
+                        json!({ "op": "outbox", "project": cli.project, "params": { "from": agent_id, "limit": limit } }),
+                    ),
+                    Commands::Receipt { cursor } => Some(
+                        json!({ "op": "receipt", "project": cli.project, "params": { "cursor": cursor } }),
+                    ),
                     _ => None,
                 };
                 if let Some(payload) = maybe_payload {

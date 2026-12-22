@@ -65,11 +65,15 @@ impl RelayStore {
             .unwrap_or(0);
 
         let query_buckets = |sql: &str| -> Result<Vec<PendingBucket>> {
-            let mut stmt = conn.prepare(sql).map_err(|e| RelayError::Storage(e.to_string()))?;
+            let mut stmt = conn
+                .prepare(sql)
+                .map_err(|e| RelayError::Storage(e.to_string()))?;
             let rows = stmt
                 .query_map(params![room_id], |r| {
                     Ok(PendingBucket {
-                        key: r.get::<_, Option<String>>(0)?.unwrap_or_else(|| "unknown".into()),
+                        key: r
+                            .get::<_, Option<String>>(0)?
+                            .unwrap_or_else(|| "unknown".into()),
                         count: r.get(1)?,
                     })
                 })
@@ -168,7 +172,14 @@ impl RelayStore {
                  SET acked_at = ?1, delivered_at = COALESCE(delivered_at, ?1),
                      session_nonce = COALESCE(?2, session_nonce), bound = MAX(bound, ?3)
                  WHERE room_id = ?4 AND agent_id = ?5 AND cursor <= ?6 AND acked_at IS NULL",
-                params![now_str, session_nonce, bound, room_id, agent_id, through_cursor],
+                params![
+                    now_str,
+                    session_nonce,
+                    bound,
+                    room_id,
+                    agent_id,
+                    through_cursor
+                ],
             )
             .map_err(|e| RelayError::Storage(e.to_string()))?;
         Ok(changed)
@@ -187,7 +198,12 @@ impl RelayStore {
     }
 
     /// Request a follow-up on a delivered/unacked message.
-    pub fn request_followup(&self, cursor: i64, agent_id: &str, note: Option<&str>) -> Result<String> {
+    pub fn request_followup(
+        &self,
+        cursor: i64,
+        agent_id: &str,
+        note: Option<&str>,
+    ) -> Result<String> {
         let id = Uuid::new_v4().to_string();
         let now_str = Utc::now().to_rfc3339();
         let conn = self.writer.lock();
@@ -237,7 +253,11 @@ impl RelayStore {
                  VALUES (?1, 'system', ?2, ?3, ?4)",
                 params![
                     room_id,
-                    if retire { "retire_stale" } else { "leave_stale" },
+                    if retire {
+                        "retire_stale"
+                    } else {
+                        "leave_stale"
+                    },
                     json!({ "count": candidates.len(), "agents": candidates }).to_string(),
                     now_str
                 ],
@@ -276,7 +296,9 @@ impl RelayStore {
         owner: Option<&str>,
         branch: Option<&str>,
     ) -> Result<String> {
-        let item_id = id.map(ToString::to_string).unwrap_or_else(|| Uuid::new_v4().to_string());
+        let item_id = id
+            .map(ToString::to_string)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
         let now_str = Utc::now().to_rfc3339();
         let conn = self.writer.lock();
         conn.execute(
@@ -322,7 +344,11 @@ impl RelayStore {
                 |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?.unwrap_or(0))),
             )
             .unwrap_or((0, 0));
-        let pct = if total > 0 { (done as f64 / total as f64) * 100.0 } else { 0.0 };
+        let pct = if total > 0 {
+            (done as f64 / total as f64) * 100.0
+        } else {
+            0.0
+        };
         Ok(json!({ "total": total, "done": done, "percent": (pct * 10.0).round() / 10.0 }))
     }
 
@@ -339,7 +365,11 @@ impl RelayStore {
     }
 
     /// Join local `git worktree list --porcelain` with SQLite branch claims (zero GitHub API calls).
-    pub fn branch_ownership(&self, room_id: &str, repo_dir: &Path) -> Result<Vec<BranchOwnershipRow>> {
+    pub fn branch_ownership(
+        &self,
+        room_id: &str,
+        repo_dir: &Path,
+    ) -> Result<Vec<BranchOwnershipRow>> {
         let claims = self.list_claims(room_id)?;
         let mut branch_claims = std::collections::HashMap::<String, String>::new();
         for c in claims {
@@ -369,7 +399,8 @@ impl RelayStore {
             }
         }
 
-        let mut all_branches: std::collections::BTreeSet<String> = worktrees.keys().cloned().collect();
+        let mut all_branches: std::collections::BTreeSet<String> =
+            worktrees.keys().cloned().collect();
         all_branches.extend(branch_claims.keys().cloned());
 
         let mut rows = Vec::new();
@@ -393,7 +424,13 @@ impl RelayStore {
     }
 
     /// Track a local process PID and check native OS liveness.
-    pub fn register_process(&self, room_id: &str, pid: i64, agent_id: &str, command: Option<&str>) -> Result<()> {
+    pub fn register_process(
+        &self,
+        room_id: &str,
+        pid: i64,
+        agent_id: &str,
+        command: Option<&str>,
+    ) -> Result<()> {
         let conn = self.writer.lock();
         let now_str = Utc::now().to_rfc3339();
         conn.execute(
@@ -405,7 +442,13 @@ impl RelayStore {
     }
 
     /// Record SHA-256 attachment metadata.
-    pub fn record_attachment(&self, room_id: &str, filename: &str, bytes: &[u8], mime: Option<&str>) -> Result<String> {
+    pub fn record_attachment(
+        &self,
+        room_id: &str,
+        filename: &str,
+        bytes: &[u8],
+        mime: Option<&str>,
+    ) -> Result<String> {
         let hash = sha256_hex(bytes);
         let now_str = Utc::now().to_rfc3339();
         let conn = self.writer.lock();
@@ -419,10 +462,17 @@ impl RelayStore {
     }
 
     /// Compact old acked messages into an fsynced JSONL archive and run incremental vacuum.
-    pub fn compact_room(&self, room_id: &str, retention_days: i64, archive_dir: Option<&Path>) -> Result<CompactionReport> {
+    pub fn compact_room(
+        &self,
+        room_id: &str,
+        retention_days: i64,
+        archive_dir: Option<&Path>,
+    ) -> Result<CompactionReport> {
         let cutoff = (Utc::now() - Duration::days(retention_days)).to_rfc3339();
         let mut conn = self.writer.lock();
-        let tx = conn.transaction().map_err(|e| RelayError::Storage(e.to_string()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         let mut archived_lines = Vec::new();
         {
@@ -447,7 +497,10 @@ impl RelayStore {
                 })
                 .map_err(|e| RelayError::Storage(e.to_string()))?;
             for row in rows {
-                archived_lines.push(row.map_err(|e| RelayError::Storage(e.to_string()))?.to_string());
+                archived_lines.push(
+                    row.map_err(|e| RelayError::Storage(e.to_string()))?
+                        .to_string(),
+                );
             }
         }
 
@@ -455,7 +508,11 @@ impl RelayStore {
         if let Some(dir) = archive_dir {
             if !archived_lines.is_empty() {
                 std::fs::create_dir_all(dir).map_err(|e| RelayError::Storage(e.to_string()))?;
-                let file = dir.join(format!("archive-{}-{}.jsonl", room_id, Utc::now().timestamp()));
+                let file = dir.join(format!(
+                    "archive-{}-{}.jsonl",
+                    room_id,
+                    Utc::now().timestamp()
+                ));
                 std::fs::write(&file, archived_lines.join("\n") + "\n")
                     .map_err(|e| RelayError::Storage(e.to_string()))?;
                 archive_path_str = Some(file.display().to_string());
@@ -478,7 +535,8 @@ impl RelayStore {
             )
             .map_err(|e| RelayError::Storage(e.to_string()))?;
 
-        tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
         let _ = conn.execute_batch("PRAGMA incremental_vacuum;");
         drop(conn);
 
@@ -492,7 +550,11 @@ impl RelayStore {
     }
 
     /// Create a 6-character pairing request (`XXX-XXX`), enforcing max 5 pending pairings.
-    pub fn create_pairing(&self, room_id: &str, agent_hint: Option<&str>) -> Result<(String, String)> {
+    pub fn create_pairing(
+        &self,
+        room_id: &str,
+        agent_hint: Option<&str>,
+    ) -> Result<(String, String)> {
         let conn = self.writer.lock();
         let pending_count: i64 = conn
             .query_row(
@@ -502,7 +564,9 @@ impl RelayStore {
             )
             .unwrap_or(0);
         if pending_count >= 5 {
-            return Err(RelayError::RateLimited("maximum 5 pending pairings per room".into()));
+            return Err(RelayError::RateLimited(
+                "maximum 5 pending pairings per room".into(),
+            ));
         }
 
         let id = Uuid::new_v4().to_string();
@@ -532,9 +596,12 @@ impl RelayStore {
                 )
                 .optional()
                 .map_err(|e| RelayError::Storage(e.to_string()))?;
-            let (rid, state, exp) = row.ok_or_else(|| RelayError::NotFound("pairing not found".into()))?;
+            let (rid, state, exp) =
+                row.ok_or_else(|| RelayError::NotFound("pairing not found".into()))?;
             if state != "pending" || parse_dt(&exp) < Utc::now() {
-                return Err(RelayError::InvalidInput("pairing expired or already handled".into()));
+                return Err(RelayError::InvalidInput(
+                    "pairing expired or already handled".into(),
+                ));
             }
             conn.execute(
                 "UPDATE remote_pairings SET state = 'approved' WHERE id = ?1",
@@ -565,9 +632,11 @@ impl RelayStore {
 
         let conn = self.writer.lock();
         if let Some((pub_k, priv_k)) = conn
-            .query_row("SELECT public_key, private_key FROM vapid_keys WHERE id = 1", [], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })
+            .query_row(
+                "SELECT public_key, private_key FROM vapid_keys WHERE id = 1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
             .optional()
             .map_err(|e| RelayError::Storage(e.to_string()))?
         {
@@ -596,8 +665,20 @@ impl RelayStore {
         Ok((pub_k, priv_k))
     }
 
-    pub fn claim_branch(&self, room_id: &str, branch: &str, agent_id: &str, note: Option<&str>) -> Result<relay_core::Claim> {
-        self.claim_resource(room_id, ClaimScope::Branch, &normalize_resource(branch), agent_id, note)
+    pub fn claim_branch(
+        &self,
+        room_id: &str,
+        branch: &str,
+        agent_id: &str,
+        note: Option<&str>,
+    ) -> Result<relay_core::Claim> {
+        self.claim_resource(
+            room_id,
+            ClaimScope::Branch,
+            &normalize_resource(branch),
+            agent_id,
+            note,
+        )
     }
 }
 
@@ -613,10 +694,45 @@ mod phase2_tests {
         let store = RelayStore::open(dir.path().join("relay.db")).unwrap();
         let room = store.ensure_room("/tmp/p2", None).unwrap();
 
-        store.register_agent(&room.id, "cap", Some("claude"), None, AgentRole::Captain, None, None, false, None).unwrap();
-        store.register_agent(&room.id, "w1", Some("codex"), None, AgentRole::Worker, Some("cap"), None, false, None).unwrap();
+        store
+            .register_agent(
+                &room.id,
+                "cap",
+                Some("claude"),
+                None,
+                AgentRole::Captain,
+                None,
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        store
+            .register_agent(
+                &room.id,
+                "w1",
+                Some("codex"),
+                None,
+                AgentRole::Worker,
+                Some("cap"),
+                None,
+                false,
+                None,
+            )
+            .unwrap();
 
-        let msg = store.send_message(&room.id, "cap", "w1", "Hey @serge check this PR", None, None, None, None).unwrap();
+        let msg = store
+            .send_message(
+                &room.id,
+                "cap",
+                "w1",
+                "Hey @serge check this PR",
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
         assert_eq!(RelayStore::extract_mentions(&msg.body), vec!["serge"]);
 
         let split = store.pending_split(&room.id).unwrap();
@@ -624,22 +740,53 @@ mod phase2_tests {
         assert_eq!(split.by_recipient[0].key, "w1");
         assert_eq!(split.by_sender[0].key, "cap");
 
-        store.mark_notified(msg.cursor, "w1", "claude-channel").unwrap();
-        store.ack_with_nonce(&room.id, "w1", msg.cursor, Some("nonce-abc")).unwrap();
+        store
+            .mark_notified(msg.cursor, "w1", "claude-channel")
+            .unwrap();
+        store
+            .ack_with_nonce(&room.id, "w1", msg.cursor, Some("nonce-abc"))
+            .unwrap();
         let rcpt = store.get_receipt(&room.id, msg.cursor).unwrap();
         assert!(rcpt.recipients[0].bound);
-        assert_eq!(rcpt.recipients[0].session_nonce.as_deref(), Some("nonce-abc"));
+        assert_eq!(
+            rcpt.recipients[0].session_nonce.as_deref(),
+            Some("nonce-abc")
+        );
 
         // Work tree recursive CTE progress
-        let root_id = store.upsert_work_item(&room.id, None, None, "roadmap", "v2", "open", Some("cap"), None).unwrap();
-        let t1 = store.upsert_work_item(&room.id, None, Some(&root_id), "task", "sqlite", "open", Some("w1"), Some("feat/v2")).unwrap();
+        let root_id = store
+            .upsert_work_item(
+                &room.id,
+                None,
+                None,
+                "roadmap",
+                "v2",
+                "open",
+                Some("cap"),
+                None,
+            )
+            .unwrap();
+        let t1 = store
+            .upsert_work_item(
+                &room.id,
+                None,
+                Some(&root_id),
+                "task",
+                "sqlite",
+                "open",
+                Some("w1"),
+                Some("feat/v2"),
+            )
+            .unwrap();
         store.complete_work_item(&room.id, &t1).unwrap();
         let prog = store.work_tree_progress(&room.id).unwrap();
         assert_eq!(prog["total"], 2);
         assert_eq!(prog["done"], 1);
 
         // Pairing flow (max 5 + approve -> token)
-        let (pid, code) = store.create_pairing(&room.id, Some("claude-cloud")).unwrap();
+        let (pid, code) = store
+            .create_pairing(&room.id, Some("claude-cloud"))
+            .unwrap();
         assert_eq!(code.len(), 7);
         let tok = store.approve_pairing(&pid, "collaborator").unwrap();
         assert!(store.verify_remote_token(&tok).unwrap().is_some());

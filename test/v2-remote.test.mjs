@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
-const BIN = process.env.AGENT_RELAY_BIN || path.resolve('target/release/agent-relay');
+const DEFAULT_BIN = path.resolve('target/release', process.platform === 'win32' ? 'agent-relay.exe' : 'agent-relay');
+const BIN = process.env.AGENT_RELAY_BIN || DEFAULT_BIN;
+const SKIP_NO_BIN = !process.env.AGENT_RELAY_BIN && !fs.existsSync(BIN) ? 'Rust v2 binary not built (set AGENT_RELAY_BIN or run cargo build --release)' : false;
 
 async function waitForHealth(baseUrl) {
   for (let i = 0; i < 60; i++) {
@@ -40,7 +42,7 @@ async function startDaemon(t, { env = {}, control = false } = {}) {
   return { tmp, dbPath, udsPath, host, baseUrl, proc };
 }
 
-test('v2 Remote Gateway: pairing, one-time DashMap handover, auth, ALLOWED/DENIED ops, binding, path scrubbing', async (t) => {
+test('v2 Remote Gateway: pairing, one-time DashMap handover, auth, ALLOWED/DENIED ops, binding, path scrubbing', { skip: SKIP_NO_BIN }, async (t) => {
   const { tmp, baseUrl } = await startDaemon(t);
 
   // Bad Origin header rejected on /pair
@@ -165,7 +167,7 @@ test('v2 Remote Gateway: pairing, one-time DashMap handover, auth, ALLOWED/DENIE
   assert.equal(afterRevoke.status, 401);
 });
 
-test('v2 Remote Gateway: max 5 pending pairings limit and Cloudflare Access header enforcement', async (t) => {
+test('v2 Remote Gateway: max 5 pending pairings limit and Cloudflare Access header enforcement', { skip: SKIP_NO_BIN }, async (t) => {
   const { tmp, baseUrl } = await startDaemon(t, {
     env: {
       AGENT_RELAY_CF_ACCESS_CLIENT_ID: 'cf-test-id',

@@ -317,10 +317,13 @@ impl DaemonState {
 
     /// Token-bucket rate limiter (default 60 req/min burst 20). Returns `Some(retry_after_secs)` if exceeded.
     pub fn check_rate_limit(&self, key: &str, capacity: f64, refill_per_sec: f64) -> Option<u64> {
-        let mut entry = self.rate_buckets.entry(key.to_string()).or_insert_with(|| TokenBucket {
-            tokens: capacity,
-            last_refill: Instant::now(),
-        });
+        let mut entry = self
+            .rate_buckets
+            .entry(key.to_string())
+            .or_insert_with(|| TokenBucket {
+                tokens: capacity,
+                last_refill: Instant::now(),
+            });
         let now = Instant::now();
         let elapsed = now.duration_since(entry.last_refill).as_secs_f64();
         entry.tokens = (entry.tokens + elapsed * refill_per_sec).min(capacity);
@@ -344,7 +347,11 @@ impl DaemonState {
             return;
         }
         let mut snapshot = HashMap::new();
-        let keys: Vec<String> = self.pending_last_used.iter().map(|e| e.key().clone()).collect();
+        let keys: Vec<String> = self
+            .pending_last_used
+            .iter()
+            .map(|e| e.key().clone())
+            .collect();
         for k in keys {
             if let Some((key, ts)) = self.pending_last_used.remove(&k) {
                 snapshot.insert(key, ts);
@@ -354,9 +361,17 @@ impl DaemonState {
     }
 
     fn verify_cf_access(&self, headers: &HeaderMap) -> bool {
-        if let (Some(expected_id), Some(expected_secret)) = (&self.cf_access_client_id, &self.cf_access_client_secret) {
-            let id = headers.get("cf-access-client-id").and_then(|v| v.to_str().ok()).unwrap_or("");
-            let sec = headers.get("cf-access-client-secret").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if let (Some(expected_id), Some(expected_secret)) =
+            (&self.cf_access_client_id, &self.cf_access_client_secret)
+        {
+            let id = headers
+                .get("cf-access-client-id")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let sec = headers
+                .get("cf-access-client-secret")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
             id == expected_id && sec == expected_secret
         } else {
             true
@@ -396,25 +411,59 @@ pub async fn dispatch_rpc_async(state: &DaemonState, req: RpcRequest) -> RpcResp
                         Ok(r) => r,
                         Err(e) => return err_resp(e.code(), &e.to_string()),
                     };
-                    let from = req.params.get("from").and_then(Value::as_str).unwrap_or("unknown").to_string();
-                    let body = req.params.get("body").and_then(Value::as_str).unwrap_or("").to_string();
-                    let summary = req.params.get("summary").and_then(Value::as_str).map(ToString::to_string);
-                    let mid = req.params.get("messageId").and_then(Value::as_str).map(ToString::to_string);
-                    let reply_to = req.params.get("replyTo").and_then(Value::as_str).map(ToString::to_string);
+                    let from = req
+                        .params
+                        .get("from")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_string();
+                    let body = req
+                        .params
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let summary = req
+                        .params
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
+                    let mid = req
+                        .params
+                        .get("messageId")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
+                    let reply_to = req
+                        .params
+                        .get("replyTo")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
                     let cloud = req.params.get("cloud").cloned();
 
                     return match gc
-                        .send_full(room.id.clone(), from, to.to_string(), body, summary, mid, reply_to, cloud)
+                        .send_full(
+                            room.id.clone(),
+                            from,
+                            to.to_string(),
+                            body,
+                            summary,
+                            mid,
+                            reply_to,
+                            cloud,
+                        )
                         .await
                     {
                         Ok(msg) => {
                             let mentions = RelayStore::extract_mentions(&msg.body);
-                            state.publish(&room.id, RoomEvent::MessageCreated {
-                                room_id: room.id.clone(),
-                                cursor: msg.cursor,
-                                from: msg.from_agent.clone(),
-                                to: msg.to_target.clone(),
-                            });
+                            state.publish(
+                                &room.id,
+                                RoomEvent::MessageCreated {
+                                    room_id: room.id.clone(),
+                                    cursor: msg.cursor,
+                                    from: msg.from_agent.clone(),
+                                    to: msg.to_target.clone(),
+                                },
+                            );
                             ok_resp(json!({ "message": msg, "mentions": mentions }))
                         }
                         Err(e) => err_resp(e.code(), &e.to_string()),
@@ -426,16 +475,35 @@ pub async fn dispatch_rpc_async(state: &DaemonState, req: RpcRequest) -> RpcResp
                     Ok(r) => r,
                     Err(e) => return err_resp(e.code(), &e.to_string()),
                 };
-                let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("").to_string();
-                let through = req.params.get("through").and_then(Value::as_i64).unwrap_or(i64::MAX);
-                let nonce = req.params.get("sessionNonce").and_then(Value::as_str).map(ToString::to_string);
-                return match gc.ack(room.id.clone(), agent_id.clone(), through, nonce).await {
+                let agent_id = req
+                    .params
+                    .get("agentId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let through = req
+                    .params
+                    .get("through")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(i64::MAX);
+                let nonce = req
+                    .params
+                    .get("sessionNonce")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                return match gc
+                    .ack(room.id.clone(), agent_id.clone(), through, nonce)
+                    .await
+                {
                     Ok(count) => {
-                        state.publish(&room.id, RoomEvent::MessageAcked {
-                            room_id: room.id.clone(),
-                            agent_id,
-                            cursor: through,
-                        });
+                        state.publish(
+                            &room.id,
+                            RoomEvent::MessageAcked {
+                                room_id: room.id.clone(),
+                                agent_id,
+                                cursor: through,
+                            },
+                        );
                         ok_resp(json!({ "acked": count }))
                     }
                     Err(e) => err_resp(e.code(), &e.to_string()),
@@ -446,8 +514,16 @@ pub async fn dispatch_rpc_async(state: &DaemonState, req: RpcRequest) -> RpcResp
                     Ok(r) => r,
                     Err(e) => return err_resp(e.code(), &e.to_string()),
                 };
-                let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
-                let limit = req.params.get("limit").and_then(Value::as_i64).unwrap_or(50);
+                let agent_id = req
+                    .params
+                    .get("agentId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let limit = req
+                    .params
+                    .get("limit")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(50);
                 return match state.store.fetch_inbox_readonly(&room.id, agent_id, limit) {
                     Ok((msgs, max_undelivered)) => {
                         if let Some(max_c) = max_undelivered {
@@ -473,26 +549,47 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
 
     match req.op.as_str() {
         "register" => {
-            let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
+            let agent_id = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let runner = req.params.get("runner").and_then(Value::as_str);
             let session_id = req.params.get("sessionId").and_then(Value::as_str);
-            let role = AgentRole::parse(req.params.get("role").and_then(Value::as_str).unwrap_or("worker"));
+            let role = AgentRole::parse(
+                req.params
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("worker"),
+            );
             let parent = req.params.get("parentAgentId").and_then(Value::as_str);
             let node_id = req.params.get("nodeId").and_then(Value::as_str);
-            let ephemeral = req.params.get("ephemeral").and_then(Value::as_bool).unwrap_or(false);
+            let ephemeral = req
+                .params
+                .get("ephemeral")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let status = req.params.get("status").and_then(Value::as_str);
-            let force = req.params.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let force = req
+                .params
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
 
             match state.store.register_agent_checked(
-                &room.id, agent_id, runner, session_id, role, parent, node_id, ephemeral, status, force,
+                &room.id, agent_id, runner, session_id, role, parent, node_id, ephemeral, status,
+                force,
             ) {
                 Ok(agent) => {
-                    state.publish(&room.id, RoomEvent::AgentUpdated {
-                        room_id: room.id.clone(),
-                        agent_id: agent.agent_id.clone(),
-                        state: agent.state.as_str().to_string(),
-                        role: agent.role.as_str().to_string(),
-                    });
+                    state.publish(
+                        &room.id,
+                        RoomEvent::AgentUpdated {
+                            room_id: room.id.clone(),
+                            agent_id: agent.agent_id.clone(),
+                            state: agent.state.as_str().to_string(),
+                            role: agent.role.as_str().to_string(),
+                        },
+                    );
                     ok_resp(json!(agent))
                 }
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -503,14 +600,23 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "group_agents" => {
-            let gid = req.params.get("groupId").and_then(Value::as_str).or(room.group_id.as_deref()).unwrap_or("");
+            let gid = req
+                .params
+                .get("groupId")
+                .and_then(Value::as_str)
+                .or(room.group_id.as_deref())
+                .unwrap_or("");
             match state.store.group_agents(gid) {
                 Ok(list) => ok_resp(json!({ "groupId": gid, "agents": list })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "leave" | "retire" => {
-            let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
+            let agent_id = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let retire = req.op == "retire";
             match state.store.leave_or_retire(&room.id, agent_id, retire) {
                 Ok(ok) => ok_resp(json!({ "updated": ok })),
@@ -518,10 +624,25 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             }
         }
         "sweep_stale" => {
-            let mins = req.params.get("staleMinutes").and_then(Value::as_i64).unwrap_or(60);
-            let retire = req.params.get("retire").and_then(Value::as_bool).unwrap_or(false);
-            let apply = req.params.get("apply").and_then(Value::as_bool).unwrap_or(false);
-            match state.store.sweep_stale_agents(&room.id, mins, retire, apply) {
+            let mins = req
+                .params
+                .get("staleMinutes")
+                .and_then(Value::as_i64)
+                .unwrap_or(60);
+            let retire = req
+                .params
+                .get("retire")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let apply = req
+                .params
+                .get("apply")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match state
+                .store
+                .sweep_stale_agents(&room.id, mins, retire, apply)
+            {
                 Ok(list) => ok_resp(json!({ "dryRun": !apply, "candidates": list })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
@@ -531,23 +652,44 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "send" => {
-            let from = req.params.get("from").and_then(Value::as_str).unwrap_or("unknown");
+            let from = req
+                .params
+                .get("from")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
             let to = req.params.get("to").and_then(Value::as_str).unwrap_or("*");
             let body = req.params.get("body").and_then(Value::as_str).unwrap_or("");
             let summary = req.params.get("summary").and_then(Value::as_str);
             let mid = req.params.get("messageId").and_then(Value::as_str);
             let reply_to = req.params.get("replyTo").and_then(Value::as_str);
             let cloud = req.params.get("cloud");
-            let allow_empty = req.params.get("allowEmptyBroadcast").and_then(Value::as_bool).unwrap_or(true);
-            match state.store.send_message_guarded(&room.id, from, to, body, summary, mid, reply_to, cloud, allow_empty) {
+            let allow_empty = req
+                .params
+                .get("allowEmptyBroadcast")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            match state.store.send_message_guarded(
+                &room.id,
+                from,
+                to,
+                body,
+                summary,
+                mid,
+                reply_to,
+                cloud,
+                allow_empty,
+            ) {
                 Ok(msg) => {
                     let mentions = RelayStore::extract_mentions(&msg.body);
-                    state.publish(&room.id, RoomEvent::MessageCreated {
-                        room_id: room.id.clone(),
-                        cursor: msg.cursor,
-                        from: msg.from_agent.clone(),
-                        to: msg.to_target.clone(),
-                    });
+                    state.publish(
+                        &room.id,
+                        RoomEvent::MessageCreated {
+                            room_id: room.id.clone(),
+                            cursor: msg.cursor,
+                            from: msg.from_agent.clone(),
+                            to: msg.to_target.clone(),
+                        },
+                    );
                     ok_resp(json!({ "message": msg, "mentions": mentions }))
                 }
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -555,7 +697,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
         }
         "attach" => {
             let attachments_dir = state.attachments_dir();
-            let filename = req.params.get("filename").and_then(Value::as_str).unwrap_or("attachment.bin");
+            let filename = req
+                .params
+                .get("filename")
+                .and_then(Value::as_str)
+                .unwrap_or("attachment.bin");
             let mime = req.params.get("mimeType").and_then(Value::as_str);
             let bytes = if let Some(path) = req.params.get("path").and_then(Value::as_str) {
                 match std::fs::read(path) {
@@ -570,17 +716,33 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             } else if let Some(txt) = req.params.get("contentText").and_then(Value::as_str) {
                 txt.as_bytes().to_vec()
             } else {
-                return err_resp("INVALID_INPUT", "attach requires path, contentHex, or contentText");
+                return err_resp(
+                    "INVALID_INPUT",
+                    "attach requires path, contentHex, or contentText",
+                );
             };
-            match state.store.store_attachment_file(&room.id, &attachments_dir, filename, &bytes, mime) {
+            match state.store.store_attachment_file(
+                &room.id,
+                &attachments_dir,
+                filename,
+                &bytes,
+                mime,
+            ) {
                 Ok(meta) => ok_resp(meta),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "fetch" => {
             let attachments_dir = state.attachments_dir();
-            let sha = req.params.get("sha256").and_then(Value::as_str).unwrap_or("");
-            match state.store.fetch_attachment_file(&room.id, &attachments_dir, sha) {
+            let sha = req
+                .params
+                .get("sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match state
+                .store
+                .fetch_attachment_file(&room.id, &attachments_dir, sha)
+            {
                 Ok((filename, bytes)) => {
                     if let Some(out_dir) = req.params.get("outDir").and_then(Value::as_str) {
                         let out_path = PathBuf::from(out_dir).join(&filename);
@@ -590,9 +752,13 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                         if let Err(e) = std::fs::write(&out_path, &bytes) {
                             return err_resp("WRITE_FAILED", &e.to_string());
                         }
-                        ok_resp(json!({ "sha256": sha, "filename": filename, "sizeBytes": bytes.len(), "path": out_path.display().to_string() }))
+                        ok_resp(
+                            json!({ "sha256": sha, "filename": filename, "sizeBytes": bytes.len(), "path": out_path.display().to_string() }),
+                        )
                     } else {
-                        ok_resp(json!({ "sha256": sha, "filename": filename, "sizeBytes": bytes.len(), "contentHex": hex::encode(&bytes) }))
+                        ok_resp(
+                            json!({ "sha256": sha, "filename": filename, "sizeBytes": bytes.len(), "contentHex": hex::encode(&bytes) }),
+                        )
                     }
                 }
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -606,68 +772,126 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             }
         }
         "inbox" => {
-            let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
-            let limit = req.params.get("limit").and_then(Value::as_i64).unwrap_or(50);
+            let agent_id = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let limit = req
+                .params
+                .get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(50);
             match state.store.fetch_inbox(&room.id, agent_id, limit) {
                 Ok(msgs) => ok_resp(json!({ "messages": msgs })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "outbox" => {
-            let from = req.params.get("from").or_else(|| req.params.get("agentId")).and_then(Value::as_str).unwrap_or("");
-            let limit = req.params.get("limit").and_then(Value::as_i64).unwrap_or(50);
+            let from = req
+                .params
+                .get("from")
+                .or_else(|| req.params.get("agentId"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let limit = req
+                .params
+                .get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(50);
             match state.store.fetch_outbox(&room.id, from, limit) {
                 Ok(entries) => ok_resp(json!({ "messages": entries })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "receipt" => {
-            let cursor = req.params.get("cursor").and_then(Value::as_i64).unwrap_or(0);
+            let cursor = req
+                .params
+                .get("cursor")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             match state.store.get_receipt(&room.id, cursor) {
                 Ok(r) => ok_resp(json!(r)),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "history" => {
-            let limit = req.params.get("limit").and_then(Value::as_i64).unwrap_or(50);
+            let limit = req
+                .params
+                .get("limit")
+                .and_then(Value::as_i64)
+                .unwrap_or(50);
             match state.store.message_history(&room.id, limit) {
                 Ok(msgs) => ok_resp(json!({ "messages": msgs })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "ack" => {
-            let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
-            let through = req.params.get("through").and_then(Value::as_i64).unwrap_or(i64::MAX);
+            let agent_id = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let through = req
+                .params
+                .get("through")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MAX);
             let nonce = req.params.get("sessionNonce").and_then(Value::as_str);
             let res = if nonce.is_some() {
-                state.store.ack_with_nonce(&room.id, agent_id, through, nonce)
+                state
+                    .store
+                    .ack_with_nonce(&room.id, agent_id, through, nonce)
             } else {
                 state.store.ack_through(&room.id, agent_id, through)
             };
             match res {
                 Ok(count) => {
-                    state.publish(&room.id, RoomEvent::MessageAcked {
-                        room_id: room.id.clone(),
-                        agent_id: agent_id.to_string(),
-                        cursor: through,
-                    });
+                    state.publish(
+                        &room.id,
+                        RoomEvent::MessageAcked {
+                            room_id: room.id.clone(),
+                            agent_id: agent_id.to_string(),
+                            cursor: through,
+                        },
+                    );
                     ok_resp(json!({ "acked": count }))
                 }
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "notified" => {
-            let cursor = req.params.get("cursor").and_then(Value::as_i64).unwrap_or(0);
-            let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
-            let adapter = req.params.get("adapter").and_then(Value::as_str).unwrap_or("mcp");
+            let cursor = req
+                .params
+                .get("cursor")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let agent_id = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let adapter = req
+                .params
+                .get("adapter")
+                .and_then(Value::as_str)
+                .unwrap_or("mcp");
             match state.store.mark_notified(cursor, agent_id, adapter) {
                 Ok(()) => ok_resp(json!({ "notified": true })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "followup" => {
-            let cursor = req.params.get("cursor").and_then(Value::as_i64).unwrap_or(0);
-            let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
+            let cursor = req
+                .params
+                .get("cursor")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let agent_id = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let note = req.params.get("note").and_then(Value::as_str);
             match state.store.request_followup(cursor, agent_id, note) {
                 Ok(id) => ok_resp(json!({ "followupId": id })),
@@ -679,48 +903,116 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "claim" => {
-            let scope = ClaimScope::parse(req.params.get("scope").and_then(Value::as_str).unwrap_or("project"));
-            let resource = req.params.get("resource").and_then(Value::as_str).unwrap_or("");
-            let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
+            let scope = ClaimScope::parse(
+                req.params
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("project"),
+            );
+            let resource = req
+                .params
+                .get("resource")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let agent_id = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let note = req.params.get("note").and_then(Value::as_str);
-            match state.store.claim_resource(&room.id, scope, resource, agent_id, note) {
+            match state
+                .store
+                .claim_resource(&room.id, scope, resource, agent_id, note)
+            {
                 Ok(claim) => {
-                    state.publish(&room.id, RoomEvent::ClaimChanged {
-                        room_id: room.id.clone(),
-                        scope: claim.scope.as_str().to_string(),
-                        resource: claim.resource.clone(),
-                        agent_id: Some(claim.agent_id.clone()),
-                    });
+                    state.publish(
+                        &room.id,
+                        RoomEvent::ClaimChanged {
+                            room_id: room.id.clone(),
+                            scope: claim.scope.as_str().to_string(),
+                            resource: claim.resource.clone(),
+                            agent_id: Some(claim.agent_id.clone()),
+                        },
+                    );
                     ok_resp(json!(claim))
                 }
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "claim_narrow" => {
-            let scope = ClaimScope::parse(req.params.get("scope").and_then(Value::as_str).unwrap_or("project"));
-            let parent = req.params.get("parent").and_then(Value::as_str).unwrap_or("");
-            let child = req.params.get("child").and_then(Value::as_str).unwrap_or("");
-            let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
-            match state.store.claim_narrow(&room.id, scope, parent, child, agent_id) {
+            let scope = ClaimScope::parse(
+                req.params
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("project"),
+            );
+            let parent = req
+                .params
+                .get("parent")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let child = req
+                .params
+                .get("child")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let agent_id = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            match state
+                .store
+                .claim_narrow(&room.id, scope, parent, child, agent_id)
+            {
                 Ok(claim) => ok_resp(json!(claim)),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "release" => {
-            let scope = ClaimScope::parse(req.params.get("scope").and_then(Value::as_str).unwrap_or("project"));
-            let resource = req.params.get("resource").and_then(Value::as_str).unwrap_or("");
-            let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
-            let force = req.params.get("force").and_then(Value::as_bool).unwrap_or(false);
-            match state.store.release_resource(&room.id, scope, resource, agent_id, force) {
+            let scope = ClaimScope::parse(
+                req.params
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("project"),
+            );
+            let resource = req
+                .params
+                .get("resource")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let agent_id = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let force = req
+                .params
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match state
+                .store
+                .release_resource(&room.id, scope, resource, agent_id, force)
+            {
                 Ok(released) => {
                     if released {
-                        let _ = state.store.append_audit(Some(&room.id), agent_id, if force { "force_release" } else { "release" }, Some(resource), None);
-                        state.publish(&room.id, RoomEvent::ClaimChanged {
-                            room_id: room.id.clone(),
-                            scope: scope.as_str().to_string(),
-                            resource: resource.to_string(),
-                            agent_id: None,
-                        });
+                        let _ = state.store.append_audit(
+                            Some(&room.id),
+                            agent_id,
+                            if force { "force_release" } else { "release" },
+                            Some(resource),
+                            None,
+                        );
+                        state.publish(
+                            &room.id,
+                            RoomEvent::ClaimChanged {
+                                room_id: room.id.clone(),
+                                scope: scope.as_str().to_string(),
+                                resource: resource.to_string(),
+                                agent_id: None,
+                            },
+                        );
                     }
                     ok_resp(json!({ "released": released }))
                 }
@@ -728,7 +1020,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             }
         }
         "stale_claims" => {
-            let hours = req.params.get("staleHours").and_then(Value::as_i64).unwrap_or(24);
+            let hours = req
+                .params
+                .get("staleHours")
+                .and_then(Value::as_i64)
+                .unwrap_or(24);
             match state.store.stale_claims(&room.id, hours) {
                 Ok(list) => ok_resp(json!({ "staleClaims": list })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -742,18 +1038,37 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             let from = req.params.get("from").and_then(Value::as_str).unwrap_or("");
             let to = req.params.get("to").and_then(Value::as_str).unwrap_or("");
             let reason = req.params.get("reason").and_then(Value::as_str);
-            let resources: Vec<String> = req.params.get("resources").and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+            let resources: Vec<String> = req
+                .params
+                .get("resources")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
-            match state.store.request_handoff(&room.id, from, to, &resources, reason) {
+            match state
+                .store
+                .request_handoff(&room.id, from, to, &resources, reason)
+            {
                 Ok(h) => ok_resp(json!(h)),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
         "handoff_respond" => {
             let id = req.params.get("id").and_then(Value::as_str).unwrap_or("");
-            let responder = req.params.get("responder").and_then(Value::as_str).unwrap_or("");
-            let accept = req.params.get("accept").and_then(Value::as_bool).unwrap_or(false);
+            let responder = req
+                .params
+                .get("responder")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let accept = req
+                .params
+                .get("accept")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             match state.store.respond_handoff(id, responder, accept) {
                 Ok(h) => ok_resp(json!(h)),
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -763,19 +1078,37 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Ok(n) => ok_resp(json!({ "cancelled": n })),
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
-        "ownership" => match state.store.branch_ownership(&room.id, std::path::Path::new(project)) {
+        "ownership" => match state
+            .store
+            .branch_ownership(&room.id, std::path::Path::new(project))
+        {
             Ok(rows) => ok_resp(json!({ "branches": rows })),
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "work_upsert" => {
             let id = req.params.get("id").and_then(Value::as_str);
             let parent_id = req.params.get("parentId").and_then(Value::as_str);
-            let kind = req.params.get("kind").and_then(Value::as_str).unwrap_or("task");
-            let title = req.params.get("title").and_then(Value::as_str).unwrap_or("Untitled");
-            let st = req.params.get("state").and_then(Value::as_str).unwrap_or("open");
+            let kind = req
+                .params
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("task");
+            let title = req
+                .params
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Untitled");
+            let st = req
+                .params
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("open");
             let owner = req.params.get("owner").and_then(Value::as_str);
             let branch = req.params.get("branch").and_then(Value::as_str);
-            match state.store.upsert_work_item(&room.id, id, parent_id, kind, title, st, owner, branch) {
+            match state
+                .store
+                .upsert_work_item(&room.id, id, parent_id, kind, title, st, owner, branch)
+            {
                 Ok(wid) => ok_resp(json!({ "id": wid })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
@@ -790,7 +1123,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
         "work_move" => {
             let id = req.params.get("id").and_then(Value::as_str).unwrap_or("");
             let parent = req.params.get("parentId").and_then(Value::as_str);
-            let sort_order = req.params.get("sortOrder").and_then(Value::as_i64).unwrap_or(0);
+            let sort_order = req
+                .params
+                .get("sortOrder")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             match state.store.move_work_item(&room.id, id, parent, sort_order) {
                 Ok(moved) => ok_resp(json!({ "moved": moved })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -804,7 +1141,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             }
         }
         "work_import" => {
-            let md = req.params.get("markdown").and_then(Value::as_str).unwrap_or("");
+            let md = req
+                .params
+                .get("markdown")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             match state.store.import_markdown_roadmap(&room.id, md) {
                 Ok(count) => ok_resp(json!({ "imported": count })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -819,7 +1160,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "bulletin_set" => {
-            let author = req.params.get("author").and_then(Value::as_str).unwrap_or("captain");
+            let author = req
+                .params
+                .get("author")
+                .and_then(Value::as_str)
+                .unwrap_or("captain");
             let body = req.params.get("body").and_then(Value::as_str).unwrap_or("");
             match state.store.set_bulletin(&room.id, author, body) {
                 Ok(b) => ok_resp(json!(b)),
@@ -831,8 +1176,16 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "bulletin_ack" => {
-            let agent = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
-            let rev = req.params.get("revision").and_then(Value::as_i64).unwrap_or(1);
+            let agent = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let rev = req
+                .params
+                .get("revision")
+                .and_then(Value::as_i64)
+                .unwrap_or(1);
             match state.store.ack_bulletin(&room.id, agent, rev) {
                 Ok(()) => ok_resp(json!({ "acked": true })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -840,7 +1193,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
         }
         "processes_register" => {
             let pid = req.params.get("pid").and_then(Value::as_i64).unwrap_or(0);
-            let agent = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
+            let agent = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let cmd = req.params.get("command").and_then(Value::as_str);
             match state.store.register_process(&room.id, pid, agent, cmd) {
                 Ok(()) => ok_resp(json!({ "registered": true })),
@@ -856,8 +1213,16 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "compact" => {
-            let days = req.params.get("retentionDays").and_then(Value::as_i64).unwrap_or(14);
-            let arch = req.params.get("archiveDir").and_then(Value::as_str).map(std::path::Path::new);
+            let days = req
+                .params
+                .get("retentionDays")
+                .and_then(Value::as_i64)
+                .unwrap_or(14);
+            let arch = req
+                .params
+                .get("archiveDir")
+                .and_then(Value::as_str)
+                .map(std::path::Path::new);
             match state.store.compact_room(&room.id, days, arch) {
                 Ok(rep) => ok_resp(json!(rep)),
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -872,22 +1237,49 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "ask_human" => {
-            let from = req.params.get("from").and_then(Value::as_str).unwrap_or("captain");
-            let urgency = Urgency::parse(req.params.get("urgency").and_then(Value::as_str).unwrap_or("decision"));
-            let title = req.params.get("title").and_then(Value::as_str).unwrap_or("Action needed");
+            let from = req
+                .params
+                .get("from")
+                .and_then(Value::as_str)
+                .unwrap_or("captain");
+            let urgency = Urgency::parse(
+                req.params
+                    .get("urgency")
+                    .and_then(Value::as_str)
+                    .unwrap_or("decision"),
+            );
+            let title = req
+                .params
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Action needed");
             let body = req.params.get("body").and_then(Value::as_str).unwrap_or("");
-            let choices: Vec<String> = req.params.get("choices").and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+            let choices: Vec<String> = req
+                .params
+                .get("choices")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
-            match state.store.ask_human(&room.id, from, urgency, title, body, &choices) {
+            match state
+                .store
+                .ask_human(&room.id, from, urgency, title, body, &choices)
+            {
                 Ok(esc) => {
-                    state.publish(&room.id, RoomEvent::HumanEscalationCreated {
-                        room_id: room.id.clone(),
-                        id: esc.id.clone(),
-                        from_agent: esc.from_agent.clone(),
-                        urgency: esc.urgency.as_str().to_string(),
-                        title: esc.title.clone(),
-                    });
+                    state.publish(
+                        &room.id,
+                        RoomEvent::HumanEscalationCreated {
+                            room_id: room.id.clone(),
+                            id: esc.id.clone(),
+                            from_agent: esc.from_agent.clone(),
+                            urgency: esc.urgency.as_str().to_string(),
+                            title: esc.title.clone(),
+                        },
+                    );
                     web_push::dispatch_push_notifications(
                         state.store.clone(),
                         room.id.clone(),
@@ -902,16 +1294,27 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
         }
         "respond_human" => {
             let id = req.params.get("id").and_then(Value::as_str).unwrap_or("");
-            let by = req.params.get("respondedBy").and_then(Value::as_str).unwrap_or("human");
-            let text = req.params.get("response").and_then(Value::as_str).unwrap_or("");
+            let by = req
+                .params
+                .get("respondedBy")
+                .and_then(Value::as_str)
+                .unwrap_or("human");
+            let text = req
+                .params
+                .get("response")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             match state.store.respond_human(id, by, text) {
                 Ok(updated) => {
                     if updated {
-                        state.publish(&room.id, RoomEvent::HumanEscalationResolved {
-                            room_id: room.id.clone(),
-                            id: id.to_string(),
-                            responded_by: by.to_string(),
-                        });
+                        state.publish(
+                            &room.id,
+                            RoomEvent::HumanEscalationResolved {
+                                room_id: room.id.clone(),
+                                id: id.to_string(),
+                                responded_by: by.to_string(),
+                            },
+                        );
                     }
                     ok_resp(json!({ "resolved": updated }))
                 }
@@ -919,7 +1322,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             }
         }
         "human_inbox" => {
-            let open = req.params.get("onlyOpen").and_then(Value::as_bool).unwrap_or(true);
+            let open = req
+                .params
+                .get("onlyOpen")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
             match state.store.list_human_inbox(&room.id, open) {
                 Ok(items) => ok_resp(json!({ "escalations": items })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -930,9 +1337,21 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "node_join" => {
-            let node_id = req.params.get("nodeId").and_then(Value::as_str).unwrap_or("node-1");
-            let hostname = req.params.get("hostname").and_then(Value::as_str).unwrap_or("unknown");
-            let platform = req.params.get("platform").and_then(Value::as_str).unwrap_or("unknown");
+            let node_id = req
+                .params
+                .get("nodeId")
+                .and_then(Value::as_str)
+                .unwrap_or("node-1");
+            let hostname = req
+                .params
+                .get("hostname")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let platform = req
+                .params
+                .get("platform")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
             match state.store.upsert_fleet_node(node_id, hostname, platform) {
                 Ok(node) => {
                     let _ = state.fleet_bus.send(json!({
@@ -947,14 +1366,21 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             }
         }
         "fleet_sync" => {
-            let node_id = req.params.get("nodeId").and_then(Value::as_str).unwrap_or("node-1").to_string();
+            let node_id = req
+                .params
+                .get("nodeId")
+                .and_then(Value::as_str)
+                .unwrap_or("node-1")
+                .to_string();
             let snapshot = json!({
                 "nodeId": node_id,
                 "rooms": req.params.get("rooms").cloned().unwrap_or_else(|| json!([])),
                 "agents": req.params.get("agents").cloned().unwrap_or_else(|| json!([])),
                 "syncedAt": Utc::now().to_rfc3339()
             });
-            state.fleet_snapshots.insert(node_id.clone(), snapshot.clone());
+            state
+                .fleet_snapshots
+                .insert(node_id.clone(), snapshot.clone());
             let _ = state.fleet_bus.send(json!({
                 "type": "fleet_sync",
                 "nodeId": node_id,
@@ -963,7 +1389,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             ok_resp(json!({ "synced": true, "nodeId": node_id }))
         }
         "fleet_event" => {
-            let node_id = req.params.get("nodeId").and_then(Value::as_str).unwrap_or("node-1");
+            let node_id = req
+                .params
+                .get("nodeId")
+                .and_then(Value::as_str)
+                .unwrap_or("node-1");
             let evt = json!({
                 "type": "fleet_event",
                 "nodeId": node_id,
@@ -975,7 +1405,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
         }
         "fleet_nodes" => match state.store.list_fleet_nodes() {
             Ok(nodes) => {
-                let snapshots: Vec<Value> = state.fleet_snapshots.iter().map(|e| e.value().clone()).collect();
+                let snapshots: Vec<Value> = state
+                    .fleet_snapshots
+                    .iter()
+                    .map(|e| e.value().clone())
+                    .collect();
                 ok_resp(json!({ "nodes": nodes, "snapshots": snapshots }))
             }
             Err(e) => err_resp(e.code(), &e.to_string()),
@@ -993,20 +1427,52 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "sandbox_upsert" => {
-            let id = req.params.get("id").and_then(Value::as_str).unwrap_or("sbx-default");
-            let by = req.params.get("spawnedBy").and_then(Value::as_str).unwrap_or("captain");
-            let tier = req.params.get("tier").and_then(Value::as_str).unwrap_or("cloudflare-container");
-            let instance_type = req.params.get("instanceType").and_then(Value::as_str).unwrap_or("standard-1");
-            let sbx_state = req.params.get("state").and_then(Value::as_str).unwrap_or("running");
+            let id = req
+                .params
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("sbx-default");
+            let by = req
+                .params
+                .get("spawnedBy")
+                .and_then(Value::as_str)
+                .unwrap_or("captain");
+            let tier = req
+                .params
+                .get("tier")
+                .and_then(Value::as_str)
+                .unwrap_or("cloudflare-container");
+            let instance_type = req
+                .params
+                .get("instanceType")
+                .and_then(Value::as_str)
+                .unwrap_or("standard-1");
+            let sbx_state = req
+                .params
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("running");
             let snapshot_id = req.params.get("snapshotId").and_then(Value::as_str);
             let endpoint_url = req.params.get("endpointUrl").and_then(Value::as_str);
-            match state.store.upsert_sandbox(id, &room.id, by, tier, instance_type, sbx_state, snapshot_id, endpoint_url) {
+            match state.store.upsert_sandbox(
+                id,
+                &room.id,
+                by,
+                tier,
+                instance_type,
+                sbx_state,
+                snapshot_id,
+                endpoint_url,
+            ) {
                 Ok(rec) => {
-                    state.publish(&room.id, RoomEvent::SandboxUpdated {
-                        room_id: room.id.clone(),
-                        sandbox_id: rec.id.clone(),
-                        state: rec.state.clone(),
-                    });
+                    state.publish(
+                        &room.id,
+                        RoomEvent::SandboxUpdated {
+                            room_id: room.id.clone(),
+                            sandbox_id: rec.id.clone(),
+                            state: rec.state.clone(),
+                        },
+                    );
                     ok_resp(json!(rec))
                 }
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -1017,8 +1483,16 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
         "sandbox_exec" => {
-            let target = req.params.get("target").and_then(Value::as_str).unwrap_or("");
-            let cmd = req.params.get("command").and_then(Value::as_str).unwrap_or("true");
+            let target = req
+                .params
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let cmd = req
+                .params
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("true");
             match sandbox::exec_in_docker_or_ssh(target, cmd) {
                 Ok(res) => ok_resp(json!(res)),
                 Err(e) => err_resp("SANDBOX_EXEC_FAILED", &e.to_string()),
@@ -1033,11 +1507,19 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
 }
 
 fn ok_resp(result: Value) -> RpcResponse {
-    RpcResponse { ok: true, result: Some(result), error: None }
+    RpcResponse {
+        ok: true,
+        result: Some(result),
+        error: None,
+    }
 }
 
 fn err_resp(code: &str, message: &str) -> RpcResponse {
-    RpcResponse { ok: false, result: None, error: Some(json!({ "code": code, "message": message })) }
+    RpcResponse {
+        ok: false,
+        result: None,
+        error: Some(json!({ "code": code, "message": message })),
+    }
 }
 
 async fn health() -> impl IntoResponse {
@@ -1047,7 +1529,10 @@ async fn health() -> impl IntoResponse {
 fn serve_embedded_asset(path: &str, headers: &HeaderMap) -> Response<Body> {
     if let Some(file) = DashboardAssets::get(path) {
         let etag = format!("\"{}\"", &sha256_hex(file.data.as_ref())[..16]);
-        if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        if let Some(inm) = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+        {
             if inm == etag {
                 return Response::builder()
                     .status(StatusCode::NOT_MODIFIED)
@@ -1065,14 +1550,20 @@ fn serve_embedded_asset(path: &str, headers: &HeaderMap) -> Response<Body> {
             .body(Body::from(file.data.into_owned()))
             .unwrap();
     }
-    Response::builder().status(StatusCode::NOT_FOUND).body(Body::from("Not found")).unwrap()
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .body(Body::from("Not found"))
+        .unwrap()
 }
 
 async fn dashboard_view(headers: HeaderMap) -> impl IntoResponse {
     serve_embedded_asset("index.html", &headers)
 }
 
-async fn dashboard_asset(AxumPath(path): AxumPath<String>, headers: HeaderMap) -> impl IntoResponse {
+async fn dashboard_asset(
+    AxumPath(path): AxumPath<String>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
     serve_embedded_asset(&format!("assets/{path}"), &headers)
 }
 
@@ -1081,7 +1572,10 @@ async fn pwa_html() -> impl IntoResponse {
 }
 
 async fn manifest_json() -> impl IntoResponse {
-    ([("content-type", "application/manifest+json")], PWA_MANIFEST)
+    (
+        [("content-type", "application/manifest+json")],
+        PWA_MANIFEST,
+    )
 }
 
 async fn sw_js() -> impl IntoResponse {
@@ -1096,7 +1590,10 @@ struct ProjectQuery {
 
 fn check_dashboard_auth(state: &DaemonState, headers: &HeaderMap) -> bool {
     if let Some(ref secret) = state.dashboard_secret {
-        let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let auth = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
         auth == format!("Bearer {secret}")
     } else {
         true
@@ -1111,25 +1608,49 @@ macro_rules! require_dashboard_auth {
     };
 }
 
-async fn api_overview(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_overview(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.resolve_room(project).and_then(|r| state.store.room_overview(&r.id)) {
+    match state
+        .resolve_room(project)
+        .and_then(|r| state.store.room_overview(&r.id))
+    {
         Ok(v) => (StatusCode::OK, Json(v)),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_captains(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_captains(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.resolve_room(project).and_then(|r| state.store.captain_rollup(&r.id)) {
+    match state
+        .resolve_room(project)
+        .and_then(|r| state.store.captain_rollup(&r.id))
+    {
         Ok(v) => (StatusCode::OK, Json(json!({ "captains": v }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_roadmap(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_roadmap(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
     match state.resolve_room(project).and_then(|r| {
@@ -1156,56 +1677,108 @@ async fn api_roadmap(State(state): State<DaemonState>, headers: HeaderMap, Query
         Ok(json!({ "available": true, "roots": roots, "items": items, "progress": progress }))
     }) {
         Ok(v) => (StatusCode::OK, Json(v)),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_branches(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_branches(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
     match state.resolve_room(project).and_then(|r| {
-        let rows = state.store.branch_ownership(&r.id, std::path::Path::new(project))?;
+        let rows = state
+            .store
+            .branch_ownership(&r.id, std::path::Path::new(project))?;
         let prs = state.store.list_pr_cache(&r.id)?;
         Ok(json!({ "available": true, "git": !rows.is_empty(), "branches": rows, "prs": prs }))
     }) {
         Ok(v) => (StatusCode::OK, Json(v)),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_agents(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_agents(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.resolve_room(project).and_then(|r| state.store.list_agents(&r.id)) {
+    match state
+        .resolve_room(project)
+        .and_then(|r| state.store.list_agents(&r.id))
+    {
         Ok(v) => (StatusCode::OK, Json(json!({ "agents": v }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_messages(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_messages(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.resolve_room(project).and_then(|r| state.store.message_history(&r.id, 200)) {
+    match state
+        .resolve_room(project)
+        .and_then(|r| state.store.message_history(&r.id, 200))
+    {
         Ok(v) => (StatusCode::OK, Json(json!({ "messages": v }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_claims(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_claims(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.resolve_room(project).and_then(|r| state.store.list_claims(&r.id)) {
+    match state
+        .resolve_room(project)
+        .and_then(|r| state.store.list_claims(&r.id))
+    {
         Ok(v) => (StatusCode::OK, Json(json!({ "claims": v }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_pairings(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_pairings(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.resolve_room(project).and_then(|r| state.store.list_pairings(&r.id)) {
+    match state
+        .resolve_room(project)
+        .and_then(|r| state.store.list_pairings(&r.id))
+    {
         Ok(v) => (StatusCode::OK, Json(json!({ "pairings": v }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -1213,7 +1786,10 @@ async fn api_vapid_key(State(state): State<DaemonState>, headers: HeaderMap) -> 
     require_dashboard_auth!(state, headers);
     match state.store.ensure_vapid_keys() {
         Ok((pub_k, _)) => (StatusCode::OK, Json(json!({ "publicKey": pub_k }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
@@ -1241,7 +1817,11 @@ async fn api_projects(State(state): State<DaemonState>, headers: HeaderMap) -> i
                 .and_then(|r| r.get("project").and_then(Value::as_str))
                 .unwrap_or("")
                 .to_string();
-            let fleet: Vec<Value> = state.fleet_snapshots.iter().map(|e| e.value().clone()).collect();
+            let fleet: Vec<Value> = state
+                .fleet_snapshots
+                .iter()
+                .map(|e| e.value().clone())
+                .collect();
             (
                 StatusCode::OK,
                 Json(json!({
@@ -1252,11 +1832,18 @@ async fn api_projects(State(state): State<DaemonState>, headers: HeaderMap) -> i
                 })),
             )
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_snapshot(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_snapshot(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
     match state.resolve_room(project).and_then(|r| {
@@ -1325,57 +1912,123 @@ async fn api_snapshot(State(state): State<DaemonState>, headers: HeaderMap, Quer
         }))
     }) {
         Ok(v) => (StatusCode::OK, Json(v)),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_usage(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_usage(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.resolve_room(project).and_then(|r| state.store.usage_stats(&r.id)) {
+    match state
+        .resolve_room(project)
+        .and_then(|r| state.store.usage_stats(&r.id))
+    {
         Ok(v) => (StatusCode::OK, Json(v)),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_push_subscribe(State(state): State<DaemonState>, Json(body): Json<Value>) -> impl IntoResponse {
+async fn api_push_subscribe(
+    State(state): State<DaemonState>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
     let project = body.get("project").and_then(Value::as_str).unwrap_or(".");
     let endpoint = body.get("endpoint").and_then(Value::as_str).unwrap_or("");
-    let p256dh = body.get("p256dh").or_else(|| body.pointer("/keys/p256dh")).and_then(Value::as_str).unwrap_or("");
-    let auth = body.get("auth").or_else(|| body.pointer("/keys/auth")).and_then(Value::as_str).unwrap_or("");
+    let p256dh = body
+        .get("p256dh")
+        .or_else(|| body.pointer("/keys/p256dh"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let auth = body
+        .get("auth")
+        .or_else(|| body.pointer("/keys/auth"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if endpoint.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(err_resp("INVALID_SUBSCRIPTION", "endpoint is required")));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(err_resp("INVALID_SUBSCRIPTION", "endpoint is required")),
+        );
     }
-    match state.resolve_room(project).and_then(|r| state.store.save_push_subscription(&r.id, endpoint, p256dh, auth)) {
+    match state.resolve_room(project).and_then(|r| {
+        state
+            .store
+            .save_push_subscription(&r.id, endpoint, p256dh, auth)
+    }) {
         Ok(()) => (StatusCode::OK, Json(ok_resp(json!({ "subscribed": true })))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(err_resp(e.code(), &e.to_string()))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(err_resp(e.code(), &e.to_string())),
+        ),
     }
 }
 
-async fn api_push_subscriptions(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_push_subscriptions(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.resolve_room(project).and_then(|r| state.store.list_push_subscriptions(&r.id)) {
+    match state
+        .resolve_room(project)
+        .and_then(|r| state.store.list_push_subscriptions(&r.id))
+    {
         Ok(subs) => (StatusCode::OK, Json(json!({ "subscriptions": subs }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_tokens(State(state): State<DaemonState>, headers: HeaderMap, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn api_tokens(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     require_dashboard_auth!(state, headers);
     let project = q.project.as_deref().unwrap_or(".");
-    match state.resolve_room(project).and_then(|r| state.store.list_remote_tokens(&r.id)) {
+    match state
+        .resolve_room(project)
+        .and_then(|r| state.store.list_remote_tokens(&r.id))
+    {
         Ok(tokens) => (StatusCode::OK, Json(json!({ "tokens": tokens }))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        ),
     }
 }
 
-async fn api_tokens_revoke(State(state): State<DaemonState>, Json(body): Json<Value>) -> impl IntoResponse {
+async fn api_tokens_revoke(
+    State(state): State<DaemonState>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
     let project = body.get("project").and_then(Value::as_str).unwrap_or(".");
-    let prefix = body.get("tokenHashPrefix").and_then(Value::as_str).unwrap_or("");
-    match state.resolve_room(project).and_then(|r| state.store.revoke_remote_token(&r.id, prefix)) {
+    let prefix = body
+        .get("tokenHashPrefix")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    match state
+        .resolve_room(project)
+        .and_then(|r| state.store.revoke_remote_token(&r.id, prefix))
+    {
         Ok(n) => (StatusCode::OK, Json(ok_resp(json!({ "revoked": n })))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(err_resp(e.code(), &e.to_string()))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(err_resp(e.code(), &e.to_string())),
+        ),
     }
 }
 
@@ -1386,31 +2039,65 @@ async fn pair_create(
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if !origin.contains("127.0.0.1") && !origin.contains("localhost") && !origin.starts_with("https://") {
-            return (StatusCode::FORBIDDEN, HeaderMap::new(), Json(err_resp("BAD_ORIGIN", "invalid Origin header")));
+        if !origin.contains("127.0.0.1")
+            && !origin.contains("localhost")
+            && !origin.starts_with("https://")
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                HeaderMap::new(),
+                Json(err_resp("BAD_ORIGIN", "invalid Origin header")),
+            );
         }
     }
     if let Some(retry_after) = state.check_rate_limit("pair:global", 10.0, 0.2) {
         let mut h = HeaderMap::new();
-        h.insert(header::RETRY_AFTER, retry_after.to_string().parse().unwrap());
-        return (StatusCode::TOO_MANY_REQUESTS, h, Json(err_resp("RATE_LIMITED", "too many pairing requests")));
+        h.insert(
+            header::RETRY_AFTER,
+            retry_after.to_string().parse().unwrap(),
+        );
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            h,
+            Json(err_resp("RATE_LIMITED", "too many pairing requests")),
+        );
     }
     let project = body.get("project").and_then(Value::as_str).unwrap_or(".");
     let hint = body.get("agentHint").and_then(Value::as_str);
     let room = match state.store.ensure_room(project, None) {
         Ok(r) => r,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, HeaderMap::new(), Json(err_resp(e.code(), &e.to_string()))),
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                HeaderMap::new(),
+                Json(err_resp(e.code(), &e.to_string())),
+            )
+        }
     };
     match state.store.create_pairing(&room.id, hint) {
-        Ok((id, code)) => (StatusCode::OK, HeaderMap::new(), Json(ok_resp(json!({ "pairingId": id, "code": code })))),
-        Err(e) => (StatusCode::TOO_MANY_REQUESTS, HeaderMap::new(), Json(err_resp(e.code(), &e.to_string()))),
+        Ok((id, code)) => (
+            StatusCode::OK,
+            HeaderMap::new(),
+            Json(ok_resp(json!({ "pairingId": id, "code": code }))),
+        ),
+        Err(e) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            HeaderMap::new(),
+            Json(err_resp(e.code(), &e.to_string())),
+        ),
     }
 }
 
 /// Phase 4: `GET /pair/:id` — collects one-time approved bearer token from in-memory `DashMap` handover.
-async fn pair_poll(State(state): State<DaemonState>, AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+async fn pair_poll(
+    State(state): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
     if let Some((_, raw_token)) = state.pairing_handover.remove(&id) {
-        return (StatusCode::OK, Json(ok_resp(json!({ "state": "approved", "token": raw_token }))));
+        return (
+            StatusCode::OK,
+            Json(ok_resp(json!({ "state": "approved", "token": raw_token }))),
+        );
     }
     (StatusCode::OK, Json(ok_resp(json!({ "state": "pending" }))))
 }
@@ -1420,24 +2107,42 @@ async fn pair_approve(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    let role = body.get("role").and_then(Value::as_str).unwrap_or("collaborator");
+    let role = body
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("collaborator");
     match state.store.approve_pairing(&id, role) {
         Ok(raw_token) => {
             state.pairing_handover.insert(id.clone(), raw_token);
-            (StatusCode::OK, Json(ok_resp(json!({ "approved": true, "pairingId": id }))))
+            (
+                StatusCode::OK,
+                Json(ok_resp(json!({ "approved": true, "pairingId": id }))),
+            )
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(err_resp(e.code(), &e.to_string()))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(err_resp(e.code(), &e.to_string())),
+        ),
     }
 }
 
-async fn pair_deny(State(state): State<DaemonState>, AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+async fn pair_deny(
+    State(state): State<DaemonState>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
     match state.store.deny_pairing(&id) {
         Ok(denied) => (StatusCode::OK, Json(ok_resp(json!({ "denied": denied })))),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(err_resp(e.code(), &e.to_string()))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(err_resp(e.code(), &e.to_string())),
+        ),
     }
 }
 
-async fn http_rpc(State(state): State<DaemonState>, Json(req): Json<RpcRequest>) -> impl IntoResponse {
+async fn http_rpc(
+    State(state): State<DaemonState>,
+    Json(req): Json<RpcRequest>,
+) -> impl IntoResponse {
     Json(dispatch_rpc_async(&state, req).await)
 }
 
@@ -1450,7 +2155,14 @@ async fn remote_rpc(
     Json(mut req): Json<RpcRequest>,
 ) -> impl IntoResponse {
     if !state.verify_cf_access(&headers) {
-        return (StatusCode::FORBIDDEN, HeaderMap::new(), Json(err_resp("CF_ACCESS_DENIED", "missing or invalid CF-Access headers")));
+        return (
+            StatusCode::FORBIDDEN,
+            HeaderMap::new(),
+            Json(err_resp(
+                "CF_ACCESS_DENIED",
+                "missing or invalid CF-Access headers",
+            )),
+        );
     }
 
     let bearer = headers
@@ -1461,25 +2173,52 @@ async fn remote_rpc(
 
     let verified = match state.store.verify_remote_token(bearer) {
         Ok(Some(v)) => v,
-        _ => return (StatusCode::UNAUTHORIZED, HeaderMap::new(), Json(err_resp("UNAUTHORIZED", "invalid or revoked remote token"))),
+        _ => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                HeaderMap::new(),
+                Json(err_resp("UNAUTHORIZED", "invalid or revoked remote token")),
+            )
+        }
     };
 
-    if let Some(retry_after) = state.check_rate_limit(&format!("tok:{}", sha256_hex(bearer.as_bytes())), 60.0, 2.0) {
+    if let Some(retry_after) =
+        state.check_rate_limit(&format!("tok:{}", sha256_hex(bearer.as_bytes())), 60.0, 2.0)
+    {
         let mut h = HeaderMap::new();
-        h.insert(header::RETRY_AFTER, retry_after.to_string().parse().unwrap());
-        return (StatusCode::TOO_MANY_REQUESTS, h, Json(err_resp("RATE_LIMITED", "per-token rate limit exceeded")));
+        h.insert(
+            header::RETRY_AFTER,
+            retry_after.to_string().parse().unwrap(),
+        );
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            h,
+            Json(err_resp("RATE_LIMITED", "per-token rate limit exceeded")),
+        );
     }
 
     if let Err(e) = validate_remote_op(&req.op, &req.params) {
-        return (StatusCode::FORBIDDEN, HeaderMap::new(), Json(err_resp(e.code(), &e.to_string())));
+        return (
+            StatusCode::FORBIDDEN,
+            HeaderMap::new(),
+            Json(err_resp(e.code(), &e.to_string())),
+        );
     }
 
     // Single-agent identity binding on first register
     if req.op == "register" {
-        let aid = req.params.get("agentId").and_then(Value::as_str).unwrap_or("");
+        let aid = req
+            .params
+            .get("agentId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         if !aid.is_empty() {
             if let Err(e) = state.store.bind_token_agent(bearer, aid) {
-                return (StatusCode::FORBIDDEN, HeaderMap::new(), Json(err_resp(e.code(), &e.to_string())));
+                return (
+                    StatusCode::FORBIDDEN,
+                    HeaderMap::new(),
+                    Json(err_resp(e.code(), &e.to_string())),
+                );
             }
         }
     }
@@ -1487,7 +2226,10 @@ async fn remote_rpc(
     state.record_token_used(bearer);
 
     if let Some(obj) = req.params.as_object_mut() {
-        obj.insert("cloud".into(), json!({ "via": "remote-gateway", "role": verified.role }));
+        obj.insert(
+            "cloud".into(),
+            json!({ "via": "remote-gateway", "role": verified.role }),
+        );
     }
 
     let project = req.project.clone().unwrap_or_else(|| ".".into());
@@ -1498,20 +2240,49 @@ async fn remote_rpc(
     (StatusCode::OK, HeaderMap::new(), Json(resp))
 }
 
-async fn control_respond_human(State(state): State<DaemonState>, Json(params): Json<Value>) -> impl IntoResponse {
+async fn control_respond_human(
+    State(state): State<DaemonState>,
+    Json(params): Json<Value>,
+) -> impl IntoResponse {
     if !state.control_mode {
-        return (StatusCode::FORBIDDEN, Json(err_resp("READ_ONLY", "start daemon with --control to enable interactive control mode")));
+        return (
+            StatusCode::FORBIDDEN,
+            Json(err_resp(
+                "READ_ONLY",
+                "start daemon with --control to enable interactive control mode",
+            )),
+        );
     }
-    let resp = dispatch_rpc_async(&state, RpcRequest { op: "respond_human".into(), project: None, params }).await;
+    let resp = dispatch_rpc_async(
+        &state,
+        RpcRequest {
+            op: "respond_human".into(),
+            project: None,
+            params,
+        },
+    )
+    .await;
     (StatusCode::OK, Json(resp))
 }
 
-async fn control_nudge(State(state): State<DaemonState>, Json(params): Json<Value>) -> impl IntoResponse {
+async fn control_nudge(
+    State(state): State<DaemonState>,
+    Json(params): Json<Value>,
+) -> impl IntoResponse {
     if !state.control_mode {
-        return (StatusCode::FORBIDDEN, Json(err_resp("READ_ONLY", "start daemon with --control to enable interactive control mode")));
+        return (
+            StatusCode::FORBIDDEN,
+            Json(err_resp(
+                "READ_ONLY",
+                "start daemon with --control to enable interactive control mode",
+            )),
+        );
     }
     let to = params.get("to").and_then(Value::as_str).unwrap_or("*");
-    let body = params.get("body").and_then(Value::as_str).unwrap_or("Human nudge from Command Center");
+    let body = params
+        .get("body")
+        .and_then(Value::as_str)
+        .unwrap_or("Human nudge from Command Center");
     let resp = dispatch_rpc_async(&state, RpcRequest {
         op: "send".into(),
         project: params.get("project").and_then(Value::as_str).map(ToString::to_string),
@@ -1520,9 +2291,18 @@ async fn control_nudge(State(state): State<DaemonState>, Json(params): Json<Valu
     (StatusCode::OK, Json(resp))
 }
 
-async fn control_branch_diff(State(state): State<DaemonState>, Query(q): Query<ProjectQuery>) -> impl IntoResponse {
+async fn control_branch_diff(
+    State(state): State<DaemonState>,
+    Query(q): Query<ProjectQuery>,
+) -> impl IntoResponse {
     if !state.control_mode {
-        return (StatusCode::FORBIDDEN, Json(err_resp("READ_ONLY", "start daemon with --control to inspect branch diffs")));
+        return (
+            StatusCode::FORBIDDEN,
+            Json(err_resp(
+                "READ_ONLY",
+                "start daemon with --control to inspect branch diffs",
+            )),
+        );
     }
     let project = q.project.as_deref().unwrap_or(".");
     let branch = q.branch.as_deref().unwrap_or("HEAD");
@@ -1531,25 +2311,49 @@ async fn control_branch_diff(State(state): State<DaemonState>, Query(q): Query<P
         .current_dir(project)
         .output();
     match out {
-        Ok(o) => (StatusCode::OK, Json(ok_resp(json!({ "branch": branch, "diff": String::from_utf8_lossy(&o.stdout) })))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(err_resp("GIT_DIFF_FAILED", &e.to_string()))),
+        Ok(o) => (
+            StatusCode::OK,
+            Json(ok_resp(
+                json!({ "branch": branch, "diff": String::from_utf8_lossy(&o.stdout) }),
+            )),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(err_resp("GIT_DIFF_FAILED", &e.to_string())),
+        ),
     }
 }
 
 /// Phase 10: Webhook-driven GitHub PR status cache (zero GraphQL polling).
-async fn github_webhook(State(state): State<DaemonState>, Json(payload): Json<Value>) -> impl IntoResponse {
-    let project = payload.get("project").and_then(Value::as_str).unwrap_or(".");
+async fn github_webhook(
+    State(state): State<DaemonState>,
+    Json(payload): Json<Value>,
+) -> impl IntoResponse {
+    let project = payload
+        .get("project")
+        .and_then(Value::as_str)
+        .unwrap_or(".");
     let room = match state.store.ensure_room(project, None) {
         Ok(r) => r,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(err_resp(e.code(), &e.to_string()))),
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(err_resp(e.code(), &e.to_string())),
+            )
+        }
     };
     if let Some(pr) = payload.get("pull_request") {
         let num = pr.get("number").and_then(Value::as_i64).unwrap_or(0);
-        let branch = pr.pointer("/head/ref").and_then(Value::as_str).unwrap_or("unknown");
+        let branch = pr
+            .pointer("/head/ref")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
         let title = pr.get("title").and_then(Value::as_str).unwrap_or("");
         let st = pr.get("state").and_then(Value::as_str).unwrap_or("open");
         let url = pr.get("html_url").and_then(Value::as_str);
-        let _ = state.store.cache_pr_status(&room.id, num, branch, title, st, url, None);
+        let _ = state
+            .store
+            .cache_pr_status(&room.id, num, branch, title, st, url, None);
     }
     (StatusCode::OK, Json(ok_resp(json!({ "cached": true }))))
 }
@@ -1575,7 +2379,13 @@ async fn remote_ws_handler(
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("")
         .to_string();
-    if state.store.verify_remote_token(&bearer).ok().flatten().is_none() {
+    if state
+        .store
+        .verify_remote_token(&bearer)
+        .ok()
+        .flatten()
+        .is_none()
+    {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let hash = sha256_hex(bearer.as_bytes());
@@ -1589,7 +2399,12 @@ async fn remote_ws_handler(
     ws.on_upgrade(move |socket| handle_ws(socket, state, project, Some(hash)))
 }
 
-async fn handle_ws(socket: WebSocket, state: DaemonState, project: String, token_hash: Option<String>) {
+async fn handle_ws(
+    socket: WebSocket,
+    state: DaemonState,
+    project: String,
+    token_hash: Option<String>,
+) {
     let (mut sender, mut receiver) = socket.split();
     let room = match state.resolve_room(&project) {
         Ok(r) => r,
@@ -1697,8 +2512,12 @@ pub fn build_router(state: DaemonState) -> Router {
         .with_state(state)
 }
 
-async fn handle_ipc_stream<R, W>(read_half: R, mut write_half: W, state_clone: DaemonState, transport_kind: &str)
-where
+async fn handle_ipc_stream<R, W>(
+    read_half: R,
+    mut write_half: W,
+    state_clone: DaemonState,
+    transport_kind: &str,
+) where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
@@ -1710,7 +2529,10 @@ where
         let req = match serde_json::from_str::<RpcRequest>(&line) {
             Ok(r) => r,
             Err(e) => {
-                let out = format!("{}\n", serde_json::to_string(&err_resp("BAD_JSON", &e.to_string())).unwrap());
+                let out = format!(
+                    "{}\n",
+                    serde_json::to_string(&err_resp("BAD_JSON", &e.to_string())).unwrap()
+                );
                 let _ = write_half.write_all(out.as_bytes()).await;
                 continue;
             }
@@ -1719,7 +2541,12 @@ where
         // Phase 3: Persistent `subscribe` stream with instant EOF disconnect detection
         if req.op == "subscribe" {
             let project = req.project.as_deref().unwrap_or(".");
-            let agent_id = req.params.get("agentId").and_then(Value::as_str).unwrap_or("").to_string();
+            let agent_id = req
+                .params
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if let Ok(room) = state_clone.store.ensure_room(project, None) {
                 if !agent_id.is_empty() {
                     let _ = state_clone.store.update_agent_transport(
@@ -1730,7 +2557,10 @@ where
                     );
                 }
                 let mut rx = state_clone.room_bus(&room.id).subscribe();
-                let ack_line = format!("{}\n", json!({ "ok": true, "subscribed": true, "roomId": room.id }));
+                let ack_line = format!(
+                    "{}\n",
+                    json!({ "ok": true, "subscribed": true, "roomId": room.id })
+                );
                 if write_half.write_all(ack_line.as_bytes()).await.is_err() {
                     break;
                 }
@@ -1862,7 +2692,9 @@ pub async fn run_daemon(
             loop {
                 interval.tick().await;
                 maint_state.flush_debounced_last_used();
-                let _ = maint_state.store.run_maintenance_sweep(stale_agent_mins, stale_claim_hours);
+                let _ = maint_state
+                    .store
+                    .run_maintenance_sweep(stale_agent_mins, stale_claim_hours);
             }
         });
     }
@@ -1906,49 +2738,67 @@ mod tests {
         let store = RelayStore::open(dir.path().join("relay.db")).unwrap();
         let state = DaemonState::new(store);
 
-        let r1 = dispatch_rpc(&state, RpcRequest {
-            op: "register".into(),
-            project: Some("/tmp/p".into()),
-            params: json!({"agentId": "captain", "role": "captain"}),
-        });
+        let r1 = dispatch_rpc(
+            &state,
+            RpcRequest {
+                op: "register".into(),
+                project: Some("/tmp/p".into()),
+                params: json!({"agentId": "captain", "role": "captain"}),
+            },
+        );
         assert!(r1.ok);
 
-        let r2 = dispatch_rpc(&state, RpcRequest {
-            op: "sandbox_upsert".into(),
-            project: Some("/tmp/p".into()),
-            params: json!({"id": "sbx-1", "spawnedBy": "captain", "tier": "cloudflare-container", "instanceType": "standard-2", "state": "running"}),
-        });
+        let r2 = dispatch_rpc(
+            &state,
+            RpcRequest {
+                op: "sandbox_upsert".into(),
+                project: Some("/tmp/p".into()),
+                params: json!({"id": "sbx-1", "spawnedBy": "captain", "tier": "cloudflare-container", "instanceType": "standard-2", "state": "running"}),
+            },
+        );
         assert!(r2.ok);
 
-        let r3 = dispatch_rpc(&state, RpcRequest {
-            op: "sandbox_list".into(),
-            project: Some("/tmp/p".into()),
-            params: json!({}),
-        });
+        let r3 = dispatch_rpc(
+            &state,
+            RpcRequest {
+                op: "sandbox_list".into(),
+                project: Some("/tmp/p".into()),
+                params: json!({}),
+            },
+        );
         assert!(r3.ok);
         assert_eq!(r3.result.unwrap()["sandboxes"].as_array().unwrap().len(), 1);
 
         // Attachment store -> fetch -> auditAttachments roundtrip
-        let att = dispatch_rpc(&state, RpcRequest {
-            op: "attach".into(),
-            project: Some("/tmp/p".into()),
-            params: json!({"filename": "spec.txt", "contentText": "hello attachment"}),
-        });
+        let att = dispatch_rpc(
+            &state,
+            RpcRequest {
+                op: "attach".into(),
+                project: Some("/tmp/p".into()),
+                params: json!({"filename": "spec.txt", "contentText": "hello attachment"}),
+            },
+        );
         assert!(att.ok);
         let sha = att.result.unwrap()["sha256"].as_str().unwrap().to_string();
-        let fetched = dispatch_rpc(&state, RpcRequest {
-            op: "fetch".into(),
-            project: Some("/tmp/p".into()),
-            params: json!({"sha256": sha}),
-        });
+        let fetched = dispatch_rpc(
+            &state,
+            RpcRequest {
+                op: "fetch".into(),
+                project: Some("/tmp/p".into()),
+                params: json!({"sha256": sha}),
+            },
+        );
         assert!(fetched.ok);
         assert_eq!(fetched.result.unwrap()["filename"], "spec.txt");
 
-        let audit = dispatch_rpc(&state, RpcRequest {
-            op: "auditAttachments".into(),
-            project: Some("/tmp/p".into()),
-            params: json!({}),
-        });
+        let audit = dispatch_rpc(
+            &state,
+            RpcRequest {
+                op: "auditAttachments".into(),
+                project: Some("/tmp/p".into()),
+                params: json!({}),
+            },
+        );
         assert!(audit.ok);
         assert_eq!(audit.result.unwrap()["verified"], 1);
 
@@ -1961,11 +2811,14 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = RelayStore::open(dir.path().join("gc-daemon.db")).unwrap();
         let state = DaemonState::new(store).with_group_commit(64);
-        let r = dispatch_rpc_async(&state, RpcRequest {
-            op: "send".into(),
-            project: Some("/tmp/gc-d".into()),
-            params: json!({"from": "cap", "to": "w1", "body": "via group commit"}),
-        })
+        let r = dispatch_rpc_async(
+            &state,
+            RpcRequest {
+                op: "send".into(),
+                project: Some("/tmp/gc-d".into()),
+                params: json!({"from": "cap", "to": "w1", "body": "via group commit"}),
+            },
+        )
         .await;
         assert!(r.ok);
         assert_eq!(r.result.unwrap()["message"]["body"], "via group commit");

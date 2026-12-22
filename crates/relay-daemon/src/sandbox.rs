@@ -21,7 +21,9 @@ pub fn exec_in_docker_or_ssh(target: &str, command: &str) -> anyhow::Result<Sand
             .args(["-o", "BatchMode=yes", host, command])
             .output()?
     } else {
-        anyhow::bail!("unsupported sandbox target '{target}' (use docker:<name> or ssh:<user@host>)");
+        anyhow::bail!(
+            "unsupported sandbox target '{target}' (use docker:<name> or ssh:<user@host>)"
+        );
     };
 
     Ok(SandboxExecResult {
@@ -63,7 +65,13 @@ mod tests {
     #[test]
     fn generates_remote_host_plan() {
         let plan = generate_remote_host_plan("relay.example.com", "/var/lib/agent-relay");
-        assert!(plan["systemdUnit"].as_str().unwrap().contains("agent-relay"));
-        assert!(plan["cloudflared"].as_str().unwrap().contains("relay.example.com"));
+        assert!(plan["systemdUnit"]
+            .as_str()
+            .unwrap()
+            .contains("agent-relay"));
+        assert!(plan["cloudflared"]
+            .as_str()
+            .unwrap()
+            .contains("relay.example.com"));
     }
 }

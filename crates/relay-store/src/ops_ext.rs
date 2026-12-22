@@ -216,7 +216,8 @@ impl RelayStore {
             params![id, scope.as_str(), room_id, child_norm, agent_id, now_str],
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
-        tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         Ok(Claim {
             id,
@@ -265,7 +266,12 @@ impl RelayStore {
     }
 
     /// Direction-locked handoff response: only `to_agent` can accept/reject; accept atomically transfers claims.
-    pub fn respond_handoff(&self, handoff_id: &str, responder: &str, accept: bool) -> Result<Handoff> {
+    pub fn respond_handoff(
+        &self,
+        handoff_id: &str,
+        responder: &str,
+        accept: bool,
+    ) -> Result<Handoff> {
         let mut conn = self.writer.lock();
         let tx = conn
             .transaction()
@@ -283,7 +289,17 @@ impl RelayStore {
                 "SELECT room_id, from_agent, to_agent, resources_json, reason, state, requested_at
                  FROM handoffs WHERE id = ?1",
                 params![handoff_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|e| RelayError::Storage(e.to_string()))?
@@ -322,7 +338,8 @@ impl RelayStore {
             params![new_state, responder, now_str, handoff_id],
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
-        tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         Ok(Handoff {
             id: handoff_id.to_string(),
@@ -374,7 +391,8 @@ impl RelayStore {
             .map_err(|e| RelayError::Storage(e.to_string()))?;
             id_map.insert(item.temp_id.clone(), real_id);
         }
-        tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
         Ok(parsed.len())
     }
 
@@ -429,7 +447,11 @@ impl RelayStore {
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
         let revision: i64 = conn
-            .query_row("SELECT revision FROM bulletins WHERE room_id = ?1", params![room_id], |r| r.get(0))
+            .query_row(
+                "SELECT revision FROM bulletins WHERE room_id = ?1",
+                params![room_id],
+                |r| r.get(0),
+            )
             .unwrap_or(1);
         Ok(Bulletin {
             room_id: room_id.to_string(),
@@ -468,7 +490,9 @@ impl RelayStore {
             "SELECT id, room_id, from_agent, urgency, title, body, choices_json, response_text, responded_by, responded_at, created_at
              FROM human_inbox WHERE room_id = ?1 ORDER BY created_at DESC"
         };
-        let mut stmt = conn.prepare(sql).map_err(|e| RelayError::Storage(e.to_string()))?;
+        let mut stmt = conn
+            .prepare(sql)
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
         let rows = stmt
             .query_map(params![room_id], |r| {
                 let choices_str: Option<String> = r.get(6)?;
@@ -528,7 +552,12 @@ impl RelayStore {
         Ok(out)
     }
 
-    pub fn issue_remote_token(&self, room_id: &str, role: &str, label: Option<&str>) -> Result<String> {
+    pub fn issue_remote_token(
+        &self,
+        room_id: &str,
+        role: &str,
+        label: Option<&str>,
+    ) -> Result<String> {
         let raw_token = format!("ar_{}", Uuid::new_v4().simple());
         let hash = sha256_hex(raw_token.as_bytes());
         let now_str = Utc::now().to_rfc3339();
@@ -556,13 +585,22 @@ impl RelayStore {
             .map_err(|e| RelayError::Storage(e.to_string()))?;
         if let Some((stored_hash, room_id, agent_id, role)) = row {
             if verify_token_constant_time(raw_token, &stored_hash) {
-                return Ok(Some(VerifiedToken { room_id, agent_id, role }));
+                return Ok(Some(VerifiedToken {
+                    room_id,
+                    agent_id,
+                    role,
+                }));
             }
         }
         Ok(None)
     }
 
-    pub fn upsert_fleet_node(&self, node_id: &str, hostname: &str, platform: &str) -> Result<FleetNode> {
+    pub fn upsert_fleet_node(
+        &self,
+        node_id: &str,
+        hostname: &str,
+        platform: &str,
+    ) -> Result<FleetNode> {
         let now = Utc::now();
         let now_str = now.to_rfc3339();
         let conn = self.writer.lock();
@@ -637,13 +675,27 @@ impl RelayStore {
         Ok(Value::Object(map))
     }
 
-    pub fn append_audit(&self, room_id: Option<&str>, actor: &str, action: &str, target: Option<&str>, details: Option<&Value>) -> Result<()> {
+    pub fn append_audit(
+        &self,
+        room_id: Option<&str>,
+        actor: &str,
+        action: &str,
+        target: Option<&str>,
+        details: Option<&Value>,
+    ) -> Result<()> {
         let conn = self.writer.lock();
         let now_str = Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO audit_log (room_id, actor, action, target, details_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![room_id, actor, action, target, details.map(|d| d.to_string()), now_str],
+            params![
+                room_id,
+                actor,
+                action,
+                target,
+                details.map(|d| d.to_string()),
+                now_str
+            ],
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
         Ok(())
@@ -681,13 +733,55 @@ mod ext_tests {
         let store = RelayStore::open(dir.path().join("relay.db")).unwrap();
         let room = store.ensure_room("/tmp/ext-repo", None).unwrap();
 
-        store.register_agent(&room.id, "alice", Some("claude"), None, AgentRole::Captain, None, None, false, None).unwrap();
-        store.register_agent(&room.id, "bob", Some("codex"), None, AgentRole::Worker, Some("alice"), None, false, None).unwrap();
+        store
+            .register_agent(
+                &room.id,
+                "alice",
+                Some("claude"),
+                None,
+                AgentRole::Captain,
+                None,
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        store
+            .register_agent(
+                &room.id,
+                "bob",
+                Some("codex"),
+                None,
+                AgentRole::Worker,
+                Some("alice"),
+                None,
+                false,
+                None,
+            )
+            .unwrap();
 
         // Claim -> narrow -> handoff -> accept transfers ownership
-        store.claim_resource(&room.id, ClaimScope::Project, "crates", "alice", None).unwrap();
-        store.claim_narrow(&room.id, ClaimScope::Project, "crates", "crates/relay-core", "alice").unwrap();
-        let h = store.request_handoff(&room.id, "alice", "bob", &["crates/relay-core".into()], Some("your turn")).unwrap();
+        store
+            .claim_resource(&room.id, ClaimScope::Project, "crates", "alice", None)
+            .unwrap();
+        store
+            .claim_narrow(
+                &room.id,
+                ClaimScope::Project,
+                "crates",
+                "crates/relay-core",
+                "alice",
+            )
+            .unwrap();
+        let h = store
+            .request_handoff(
+                &room.id,
+                "alice",
+                "bob",
+                &["crates/relay-core".into()],
+                Some("your turn"),
+            )
+            .unwrap();
         assert!(store.respond_handoff(&h.id, "alice", true).is_err()); // direction-locked
         let accepted = store.respond_handoff(&h.id, "bob", true).unwrap();
         assert_eq!(accepted.state, "accepted");
@@ -702,15 +796,24 @@ mod ext_tests {
         assert_eq!(store.list_work_items(&room.id).unwrap().len(), 4);
 
         // Remote token constant-time verification
-        let tok = store.issue_remote_token(&room.id, "collaborator", Some("ci")).unwrap();
+        let tok = store
+            .issue_remote_token(&room.id, "collaborator", Some("ci"))
+            .unwrap();
         let verified = store.verify_remote_token(&tok).unwrap().unwrap();
         assert_eq!(verified.room_id, room.id);
         assert_eq!(verified.role, "collaborator");
 
         // Fleet node & settings
-        store.upsert_fleet_node("mac-1", "serge-mbp", "macos-arm64").unwrap();
-        store.set_fleet_setting("default_model", &json!("claude-opus-4")).unwrap();
+        store
+            .upsert_fleet_node("mac-1", "serge-mbp", "macos-arm64")
+            .unwrap();
+        store
+            .set_fleet_setting("default_model", &json!("claude-opus-4"))
+            .unwrap();
         assert_eq!(store.list_fleet_nodes().unwrap().len(), 1);
-        assert_eq!(store.get_fleet_settings().unwrap()["default_model"], "claude-opus-4");
+        assert_eq!(
+            store.get_fleet_settings().unwrap()["default_model"],
+            "claude-opus-4"
+        );
     }
 }

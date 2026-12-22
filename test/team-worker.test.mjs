@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
+let DatabaseSync = null;
+try {
+  ({ DatabaseSync } = await import('node:sqlite'));
+} catch {}
+const SKIP_NO_SQLITE = !DatabaseSync ? 'node:sqlite requires Node 22.5+' : false;
 
 import { CloudflareSandboxProvider } from '../worker/sandbox-provider.mjs';
 import teamWorker, { authorizeRequest, dispatchSlackWebhook, verifyTeamJwt } from '../worker/team-worker.mjs';
@@ -150,7 +154,7 @@ test('BlaxelSandboxProvider and FlySpritesSandboxProvider lifecycle', async () =
   assert.equal((await fly.kill({ sandboxId: 'f-1' })).state, 'killed');
 });
 
-test('RoomDO full RPC parity backed by real SQLite', () => {
+test('RoomDO full RPC parity backed by real SQLite', { skip: SKIP_NO_SQLITE }, () => {
   const { room } = makeSqliteRoomDO();
 
   assert.equal(room.handleRpc({ op: 'register', params: { agentId: 'cap', role: 'captain' } }).ok, true);
@@ -348,7 +352,7 @@ test('UnkernelLocalProvider supports AF_VSOCK:1020 host commands, CowDisk N-way 
   assert.equal((await uk.kill({ sandboxId: 'uk-base' })).state, 'killed');
 });
 
-test('RoomDO supports lifo_exec, lifo_snapshot, lifo_restore, and sandbox_fork backed by SQLite', () => {
+test('RoomDO supports lifo_exec, lifo_snapshot, lifo_restore, and sandbox_fork backed by SQLite', { skip: SKIP_NO_SQLITE }, () => {
   const { room, sentEvents } = makeSqliteRoomDO();
 
   assert.equal(

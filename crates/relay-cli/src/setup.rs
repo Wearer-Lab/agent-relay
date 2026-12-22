@@ -26,7 +26,10 @@ pub fn run_setup(project_dir: &Path, codex_toml_path: Option<&Path>) -> anyhow::
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_else(|| json!({ "mcpServers": {} }));
-    if let Some(servers) = mcp_json.get_mut("mcpServers").and_then(Value::as_object_mut) {
+    if let Some(servers) = mcp_json
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+    {
         if !servers.contains_key("agent-relay") {
             servers.insert(
                 "agent-relay".into(),

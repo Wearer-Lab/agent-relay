@@ -36,7 +36,12 @@ pub fn validate_remote_op(op: &str, params: &Value) -> Result<()> {
             "operation '{op}' is denied over remote gateway"
         )));
     }
-    if op == "release" && params.get("force").and_then(Value::as_bool).unwrap_or(false) {
+    if op == "release"
+        && params
+            .get("force")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
         return Err(RelayError::Unauthorized(
             "release --force is denied over remote gateway".into(),
         ));

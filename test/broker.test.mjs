@@ -791,7 +791,8 @@ test('history sender, recipient and involvement filters cover broadcasts and com
 test('history time ranges bound messages on exclusive ISO timestamp edges', async t => {
   const f = await fixture(t);
   const real = await fs.realpath(f.project);
-  const at = n => `2026-10-09T00:00:0${n}.000Z`;
+  const baseMs = Date.now() - 60_000;
+  const at = n => new Date(baseMs + n * 1000).toISOString();
   const row = (messageId, cursor, createdAt) => ({ messageId, cursor, from: 'a', to: 'b', body: messageId,
     createdAt, recipients: ['b'], ackedBy: [], notified: [] });
   const agent = id => ({ agentId: id, runner: 'test', registeredAt: at(0), updatedAt: at(0), status: 'idle',
@@ -804,7 +805,7 @@ test('history time ranges bound messages on exclusive ISO timestamp edges', asyn
   const ids = async fields => (await f.rpc({ op: 'history', ...fields })).messages.map(m => m.messageId);
   assert.deepEqual(await ids({}), ['early', 'mid', 'late']);
   assert.deepEqual(await ids({ afterTs: at(1) }), ['mid', 'late']);
-  assert.deepEqual(await ids({ afterTs: '2026-10-09T00:00:00.999Z' }), ['early', 'mid', 'late']);
+  assert.deepEqual(await ids({ afterTs: new Date(baseMs + 999).toISOString() }), ['early', 'mid', 'late']);
   assert.deepEqual(await ids({ beforeTs: at(3) }), ['early', 'mid']);
   assert.deepEqual(await ids({ afterTs: at(1), beforeTs: at(3) }), ['mid']);
   assert.deepEqual(await ids({ beforeTs: at(1) }), []);
@@ -870,7 +871,7 @@ test('history scope reports matched totals, search origin and window label hones
 test('snapshot window reports limit, offset and total over all retained messages', async t => {
   const f = await fixture(t);
   const real = await fs.realpath(f.project);
-  const ts = '2026-10-09T00:00:00.000Z';
+  const ts = new Date().toISOString();
   const agent = id => ({ agentId: id, runner: 'test', registeredAt: ts, updatedAt: ts, status: 'idle',
     frozen: false, resources: [], task: null });
   const rows = Array.from({ length: 250 }, (_, i) => ({ messageId: 'm-' + i, cursor: i + 1, from: 'a', to: 'b',

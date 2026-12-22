@@ -389,10 +389,7 @@ mod tests {
 
     #[test]
     fn sha256_hex_is_deterministic() {
-        assert_eq!(
-            sha256_hex(b"agent-relay"),
-            sha256_hex(b"agent-relay")
-        );
+        assert_eq!(sha256_hex(b"agent-relay"), sha256_hex(b"agent-relay"));
         assert_eq!(sha256_hex(b"agent-relay").len(), 64);
     }
 }

@@ -177,7 +177,8 @@ pub fn dispatch_push_notifications(
                     continue;
                 }
             };
-            let encrypted_body = match encrypt_web_push_payload(plaintext.as_bytes(), p256dh, auth) {
+            let encrypted_body = match encrypt_web_push_payload(plaintext.as_bytes(), p256dh, auth)
+            {
                 Ok(b) => b,
                 Err(e) => {
                     warn!("web_push RFC 8291 encryption failed for {endpoint}: {e}");

@@ -25,10 +25,8 @@ pub async fn run_fleet_node(
     loop {
         let mut req = leader_ws_url.into_client_request()?;
         if let Some(tok) = bearer_token {
-            req.headers_mut().insert(
-                "Authorization",
-                format!("Bearer {tok}").parse()?,
-            );
+            req.headers_mut()
+                .insert("Authorization", format!("Bearer {tok}").parse()?);
         }
 
         match tokio_tungstenite::connect_async(req).await {

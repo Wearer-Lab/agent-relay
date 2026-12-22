@@ -97,8 +97,14 @@ pub fn parse_markdown_roadmap(markdown: &str) -> Vec<ParsedWorkItem> {
             last_idx = Some(items.len() - 1);
             current_epic = Some(id);
             current_task = None;
-        } else if trimmed.starts_with("- [ ] ") || trimmed.starts_with("- [x] ") || trimmed.starts_with("- [X] ") {
-            let indent = raw_line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        } else if trimmed.starts_with("- [ ] ")
+            || trimmed.starts_with("- [x] ")
+            || trimmed.starts_with("- [X] ")
+        {
+            let indent = raw_line
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .count();
             let done = trimmed.starts_with("- [x] ") || trimmed.starts_with("- [X] ");
             let title = trimmed[6..].trim().to_string();
             let id = format!("tk-{order}");
@@ -149,6 +155,9 @@ mod tests {
         assert_eq!(parsed[1].priority.as_deref(), Some("p0"));
         assert_eq!(parsed[3].state, "done");
         assert_eq!(parsed[4].kind, "todo");
-        assert_eq!(parsed[4].parent_temp_id.as_deref(), Some(parsed[3].temp_id.as_str()));
+        assert_eq!(
+            parsed[4].parent_temp_id.as_deref(),
+            Some(parsed[3].temp_id.as_str())
+        );
     }
 }

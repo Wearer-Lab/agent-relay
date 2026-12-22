@@ -163,11 +163,13 @@ impl GroupCommitWriter {
 
     /// Fire-and-forget delivery timestamp stamp (coalesced into the next WAL commit).
     pub fn mark_delivered_async(&self, room_id: String, agent_id: String, through_cursor: i64) {
-        let _ = self.tx.try_send(WriteOp::MarkDelivered(CoalescedMarkDelivered {
-            room_id,
-            agent_id,
-            through_cursor,
-        }));
+        let _ = self
+            .tx
+            .try_send(WriteOp::MarkDelivered(CoalescedMarkDelivered {
+                room_id,
+                agent_id,
+                through_cursor,
+            }));
     }
 }
 
@@ -254,8 +256,12 @@ impl RelayStore {
                     return batch
                         .iter()
                         .map(|op| match op {
-                            WriteOp::Send(_) => OpOutcome::Send(Err(RelayError::Storage(msg.clone()))),
-                            WriteOp::Ack(_) => OpOutcome::Ack(Err(RelayError::Storage(msg.clone()))),
+                            WriteOp::Send(_) => {
+                                OpOutcome::Send(Err(RelayError::Storage(msg.clone())))
+                            }
+                            WriteOp::Ack(_) => {
+                                OpOutcome::Ack(Err(RelayError::Storage(msg.clone())))
+                            }
                             WriteOp::MarkDelivered(_) => OpOutcome::MarkDelivered,
                         })
                         .collect();
@@ -392,7 +398,9 @@ impl RelayStore {
                                     created_at: now,
                                 })));
                             }
-                            Err(e) => out.push(OpOutcome::Send(Err(RelayError::Storage(e.to_string())))),
+                            Err(e) => {
+                                out.push(OpOutcome::Send(Err(RelayError::Storage(e.to_string()))))
+                            }
                         }
                     }
                     WriteOp::Ack(req) => {
@@ -422,7 +430,9 @@ impl RelayStore {
                                 ]);
                                 out.push(OpOutcome::Ack(Ok(changed)));
                             }
-                            Err(e) => out.push(OpOutcome::Ack(Err(RelayError::Storage(e.to_string())))),
+                            Err(e) => {
+                                out.push(OpOutcome::Ack(Err(RelayError::Storage(e.to_string()))))
+                            }
                         }
                     }
                     WriteOp::MarkDelivered(req) => {

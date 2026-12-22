@@ -229,7 +229,9 @@ impl RelayStore {
         .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         let read_through: i64 = conn
-            .prepare_cached("SELECT read_through_cursor FROM agents WHERE room_id = ?1 AND agent_id = ?2")
+            .prepare_cached(
+                "SELECT read_through_cursor FROM agents WHERE room_id = ?1 AND agent_id = ?2",
+            )
             .and_then(|mut s| s.query_row(params![room_id, agent_id], |r| r.get(0)))
             .unwrap_or(0);
 
@@ -404,7 +406,8 @@ impl RelayStore {
             .map_err(|e| RelayError::Storage(e.to_string()))?;
         }
 
-        tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         Ok(Message {
             cursor,
@@ -523,7 +526,8 @@ impl RelayStore {
         .execute(params![through_cursor, now_str, room_id, agent_id])
         .map_err(|e| RelayError::Storage(e.to_string()))?;
 
-        tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
         Ok(changed)
     }
 
@@ -601,9 +605,18 @@ impl RelayStore {
                 claimed_at = excluded.claimed_at",
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?
-        .execute(params![id, scope.as_str(), room_id, norm, agent_id, note, now_str])
+        .execute(params![
+            id,
+            scope.as_str(),
+            room_id,
+            norm,
+            agent_id,
+            note,
+            now_str
+        ])
         .map_err(|e| RelayError::Storage(e.to_string()))?;
-        tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
 
         Ok(Claim {
             id,
@@ -735,7 +748,10 @@ impl RelayStore {
     }
 
     /// Non-destructive migration of legacy v0.9 `state.json` into SQLite WAL.
-    pub fn migrate_from_v1_json(&self, state_json_path: impl AsRef<Path>) -> Result<(usize, usize)> {
+    pub fn migrate_from_v1_json(
+        &self,
+        state_json_path: impl AsRef<Path>,
+    ) -> Result<(usize, usize)> {
         let raw = std::fs::read_to_string(state_json_path.as_ref())
             .map_err(|e| RelayError::Storage(format!("read state.json failed: {e}")))?;
         let parsed: Value = serde_json::from_str(&raw)
@@ -769,12 +785,16 @@ impl RelayStore {
 
                 if let Some(messages) = proj_val.get("messages").and_then(|v| v.as_array()) {
                     for msg in messages {
-                        let from = msg.get("from").and_then(|v| v.as_str()).unwrap_or("unknown");
+                        let from = msg
+                            .get("from")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown");
                         let to = msg.get("to").and_then(|v| v.as_str()).unwrap_or("*");
                         let body = msg.get("body").and_then(|v| v.as_str()).unwrap_or("");
                         let summary = msg.get("summary").and_then(|v| v.as_str());
                         let mid = msg.get("id").and_then(|v| v.as_str());
-                        let _ = self.send_message(&room.id, from, to, body, summary, mid, None, None)?;
+                        let _ =
+                            self.send_message(&room.id, from, to, body, summary, mid, None, None)?;
                         imported_msgs += 1;
                     }
                 }
@@ -801,14 +821,43 @@ mod tests {
         let room = store.ensure_room("/tmp/demo-repo", None).unwrap();
 
         store
-            .register_agent(&room.id, "captain", Some("claude"), None, AgentRole::Captain, None, None, false, Some("orchestrating"))
+            .register_agent(
+                &room.id,
+                "captain",
+                Some("claude"),
+                None,
+                AgentRole::Captain,
+                None,
+                None,
+                false,
+                Some("orchestrating"),
+            )
             .unwrap();
         store
-            .register_agent(&room.id, "worker-1", Some("codex"), None, AgentRole::Worker, Some("captain"), None, false, Some("coding"))
+            .register_agent(
+                &room.id,
+                "worker-1",
+                Some("codex"),
+                None,
+                AgentRole::Worker,
+                Some("captain"),
+                None,
+                false,
+                Some("coding"),
+            )
             .unwrap();
 
         let msg = store
-            .send_message(&room.id, "captain", "worker-1", "Implement SQLite store", Some("task"), None, None, None)
+            .send_message(
+                &room.id,
+                "captain",
+                "worker-1",
+                "Implement SQLite store",
+                Some("task"),
+                None,
+                None,
+                None,
+            )
             .unwrap();
         let inbox = store.fetch_inbox(&room.id, "worker-1", 50).unwrap();
         assert_eq!(inbox.len(), 1);
@@ -823,7 +872,13 @@ mod tests {
         assert!(store.pending_by_recipient(&room.id).unwrap().is_empty());
 
         store
-            .claim_resource(&room.id, ClaimScope::Project, "crates/relay-store", "worker-1", Some("editing"))
+            .claim_resource(
+                &room.id,
+                ClaimScope::Project,
+                "crates/relay-store",
+                "worker-1",
+                Some("editing"),
+            )
             .unwrap();
         let conflict = store.claim_resource(
             &room.id,
@@ -835,7 +890,14 @@ mod tests {
         assert!(matches!(conflict, Err(RelayError::ClaimConflict { .. })));
 
         let esc = store
-            .ask_human(&room.id, "captain", Urgency::Decision, "Deploy to Cloudflare?", "Ready for Team RoomDO", &["Yes".into(), "No".into()])
+            .ask_human(
+                &room.id,
+                "captain",
+                Urgency::Decision,
+                "Deploy to Cloudflare?",
+                "Ready for Team RoomDO",
+                &["Yes".into(), "No".into()],
+            )
             .unwrap();
         assert!(store.respond_human(&esc.id, "serge", "Yes").unwrap());
     }

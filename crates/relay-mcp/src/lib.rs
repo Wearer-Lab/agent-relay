@@ -137,7 +137,10 @@ async fn forward_remote_tool(
         req = req.bearer_auth(tok);
     }
     match req.send().await {
-        Ok(resp) => resp.json::<Value>().await.unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+        Ok(resp) => resp
+            .json::<Value>()
+            .await
+            .unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
         Err(e) => json!({ "ok": false, "error": format!("remote MCP RPC failed: {e}") }),
     }
 }
@@ -145,20 +148,32 @@ async fn forward_remote_tool(
 /// Dispatch real sandbox provider operations (Docker/SSH local execution or HTTP cloud provider API)
 /// before persisting the updated sandbox state in SQLite.
 async fn dispatch_sandbox_provider(action: &str, args: &Value) -> Value {
-    let tier = args.get("tier").and_then(Value::as_str).unwrap_or("cloudflare-container");
+    let tier = args
+        .get("tier")
+        .and_then(Value::as_str)
+        .unwrap_or("cloudflare-container");
     let target = args.get("target").and_then(Value::as_str).unwrap_or("");
     let command = args.get("command").and_then(Value::as_str);
 
     // Local Docker / SSH Tier 3 execution
-    if (tier == "docker" || tier == "ssh" || target.starts_with("docker:") || target.starts_with("ssh:"))
+    if (tier == "docker"
+        || tier == "ssh"
+        || target.starts_with("docker:")
+        || target.starts_with("ssh:"))
         && !target.is_empty()
     {
         if let Some(container) = target.strip_prefix("docker:") {
             let mut cmd = Command::new("docker");
             match action {
-                "kill" => { cmd.args(["rm", "-f", container]); }
-                "snapshot" => { cmd.args(["pause", container]); }
-                "resume" => { cmd.args(["unpause", container]); }
+                "kill" => {
+                    cmd.args(["rm", "-f", container]);
+                }
+                "snapshot" => {
+                    cmd.args(["pause", container]);
+                }
+                "resume" => {
+                    cmd.args(["unpause", container]);
+                }
                 _ => {
                     let shell_cmd = command.unwrap_or("true");
                     cmd.args(["exec", container, "sh", "-lc", shell_cmd]);
@@ -175,7 +190,10 @@ async fn dispatch_sandbox_provider(action: &str, args: &Value) -> Value {
             };
         } else if let Some(host) = target.strip_prefix("ssh:") {
             let shell_cmd = command.unwrap_or("true");
-            return match Command::new("ssh").args(["-o", "BatchMode=yes", host, shell_cmd]).output() {
+            return match Command::new("ssh")
+                .args(["-o", "BatchMode=yes", host, shell_cmd])
+                .output()
+            {
                 Ok(out) => json!({
                     "provider": "ssh",
                     "exitCode": out.status.code().unwrap_or(-1),
@@ -245,7 +263,9 @@ pub async fn run_stdio_mcp(
             let out_clone = stdout.clone();
             let store_clone = store.clone();
             let proj_clone = project.clone();
-            let aid = agent_id_hint.clone().unwrap_or_else(|| "claude-agent".into());
+            let aid = agent_id_hint
+                .clone()
+                .unwrap_or_else(|| "claude-agent".into());
             tokio::spawn(async move {
                 let sub = json!({ "op": "subscribe", "project": proj_clone, "params": { "agentId": aid } });
                 let sub_line = format!("{sub}\n");
@@ -257,11 +277,19 @@ pub async fn run_stdio_mcp(
                     let mut lines = BufReader::new(r).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
                         if let Ok(evt) = serde_json::from_str::<Value>(&line) {
-                            if matches!(evt.get("type").and_then(Value::as_str), Some("message_created" | "MessageCreated")) {
+                            if matches!(
+                                evt.get("type").and_then(Value::as_str),
+                                Some("message_created" | "MessageCreated")
+                            ) {
                                 let to = evt.get("to").and_then(Value::as_str).unwrap_or("");
                                 if to == aid || to == "*" || to == "*all" {
-                                    if let Some(cursor) = evt.get("cursor").and_then(Value::as_i64) {
-                                        let _ = store_clone.mark_notified(cursor, &aid, "claude-channel");
+                                    if let Some(cursor) = evt.get("cursor").and_then(Value::as_i64)
+                                    {
+                                        let _ = store_clone.mark_notified(
+                                            cursor,
+                                            &aid,
+                                            "claude-channel",
+                                        );
                                     }
                                     let notif = json!({
                                         "jsonrpc": "2.0",
@@ -287,11 +315,20 @@ pub async fn run_stdio_mcp(
                         let mut lines = BufReader::new(r).lines();
                         while let Ok(Some(line)) = lines.next_line().await {
                             if let Ok(evt) = serde_json::from_str::<Value>(&line) {
-                                if matches!(evt.get("type").and_then(Value::as_str), Some("message_created" | "MessageCreated")) {
+                                if matches!(
+                                    evt.get("type").and_then(Value::as_str),
+                                    Some("message_created" | "MessageCreated")
+                                ) {
                                     let to = evt.get("to").and_then(Value::as_str).unwrap_or("");
                                     if to == aid || to == "*" || to == "*all" {
-                                        if let Some(cursor) = evt.get("cursor").and_then(Value::as_i64) {
-                                            let _ = store_clone.mark_notified(cursor, &aid, "claude-channel");
+                                        if let Some(cursor) =
+                                            evt.get("cursor").and_then(Value::as_i64)
+                                        {
+                                            let _ = store_clone.mark_notified(
+                                                cursor,
+                                                &aid,
+                                                "claude-channel",
+                                            );
                                         }
                                         let notif = json!({
                                             "jsonrpc": "2.0",
@@ -299,7 +336,8 @@ pub async fn run_stdio_mcp(
                                             "params": { "event": evt, "adapter": "claude-channel", "acked": false }
                                         });
                                         let mut guard = out_clone.lock().await;
-                                        let _ = guard.write_all(format!("{notif}\n").as_bytes()).await;
+                                        let _ =
+                                            guard.write_all(format!("{notif}\n").as_bytes()).await;
                                         let _ = guard.flush().await;
                                     }
                                 }
@@ -341,14 +379,29 @@ pub async fn run_stdio_mcp(
                 "result": { "tools": all_tool_definitions() }
             }),
             "tools/call" => {
-                let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
-                let args = req.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
+                let name = req
+                    .pointer("/params/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let args = req
+                    .pointer("/params/arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
 
                 // Lazy registration on first MCP call when agent_id_hint is provided
                 if name != "relay_register" && !lazy_registered.swap(true, Ordering::SeqCst) {
                     if let Some(ref aid) = agent_id_hint {
                         let _ = store.register_agent_checked(
-                            &room.id, aid, Some("mcp"), None, AgentRole::Worker, None, None, false, Some("lazy-registered"), false,
+                            &room.id,
+                            aid,
+                            Some("mcp"),
+                            None,
+                            AgentRole::Worker,
+                            None,
+                            None,
+                            false,
+                            Some("lazy-registered"),
+                            false,
                         );
                     }
                 }
@@ -357,7 +410,8 @@ pub async fn run_stdio_mcp(
                     if name == "relay_read_page" {
                         execute_tool(&store, &page_cache, &room.id, &project, name, &args)
                     } else {
-                        forward_remote_tool(base, remote_token.as_deref(), &project, name, &args).await
+                        forward_remote_tool(base, remote_token.as_deref(), &project, name, &args)
+                            .await
                     }
                 } else {
                     execute_tool_async(
@@ -416,8 +470,15 @@ pub async fn execute_tool_async(
 ) -> Value {
     match name {
         "relay_attach_codex" => {
-            let thread_id = args.get("threadId").and_then(Value::as_str).unwrap_or("default").to_string();
-            let ws_url = args.get("wsUrl").and_then(Value::as_str).map(ToString::to_string);
+            let thread_id = args
+                .get("threadId")
+                .and_then(Value::as_str)
+                .unwrap_or("default")
+                .to_string();
+            let ws_url = args
+                .get("wsUrl")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
             let aid = args
                 .get("agentId")
                 .and_then(Value::as_str)
@@ -459,11 +520,17 @@ pub async fn execute_tool_async(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            let timeout_secs = args.get("timeoutSecs").and_then(Value::as_u64).unwrap_or(30);
+            let timeout_secs = args
+                .get("timeoutSecs")
+                .and_then(Value::as_u64)
+                .unwrap_or(30);
             let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
             while tokio::time::Instant::now() < deadline {
                 if let Ok(items) = store.list_human_inbox(room_id, false) {
-                    if let Some(found) = items.into_iter().find(|e| e.id == esc_id && e.responded_at.is_some()) {
+                    if let Some(found) = items
+                        .into_iter()
+                        .find(|e| e.id == esc_id && e.responded_at.is_some())
+                    {
                         return json!({
                             "ok": true,
                             "waited": true,
@@ -481,7 +548,10 @@ pub async fn execute_tool_async(
                 "escalation": base.get("escalation").cloned().unwrap_or(Value::Null)
             })
         }
-        "relay_spawn_sandbox" | "relay_snapshot_sandbox" | "relay_resume_sandbox" | "relay_kill_sandbox" => {
+        "relay_spawn_sandbox"
+        | "relay_snapshot_sandbox"
+        | "relay_resume_sandbox"
+        | "relay_kill_sandbox" => {
             let action = match name {
                 "relay_snapshot_sandbox" => "snapshot",
                 "relay_resume_sandbox" => "resume",
@@ -509,16 +579,29 @@ pub fn execute_tool(
 ) -> Value {
     match name {
         "relay_register" | "relay_status" => {
-            let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
-            let role = AgentRole::parse(args.get("role").and_then(Value::as_str).unwrap_or("worker"));
+            let agent_id = args
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
+            let role =
+                AgentRole::parse(args.get("role").and_then(Value::as_str).unwrap_or("worker"));
             let parent = args.get("parentAgentId").and_then(Value::as_str);
             let session_id = args.get("sessionId").and_then(Value::as_str);
             let status = args.get("status").and_then(Value::as_str);
             let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
             match store.register_agent_checked(
-                room_id, agent_id, args.get("runner").and_then(Value::as_str), session_id,
-                role, parent, args.get("nodeId").and_then(Value::as_str),
-                args.get("ephemeral").and_then(Value::as_bool).unwrap_or(false), status, force,
+                room_id,
+                agent_id,
+                args.get("runner").and_then(Value::as_str),
+                session_id,
+                role,
+                parent,
+                args.get("nodeId").and_then(Value::as_str),
+                args.get("ephemeral")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                status,
+                force,
             ) {
                 Ok(a) => json!({ "ok": true, "agent": a }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
@@ -544,7 +627,10 @@ pub fn execute_tool(
             let to = args.get("to").and_then(Value::as_str).unwrap_or("*");
             let body = args.get("body").and_then(Value::as_str).unwrap_or("");
             match store.send_message_guarded(
-                room_id, from, to, body,
+                room_id,
+                from,
+                to,
+                body,
                 args.get("summary").and_then(Value::as_str),
                 args.get("messageId").and_then(Value::as_str),
                 args.get("replyTo").and_then(Value::as_str),
@@ -556,15 +642,28 @@ pub fn execute_tool(
             }
         }
         "relay_inbox" => {
-            let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
-            match store.fetch_inbox(room_id, agent_id, args.get("limit").and_then(Value::as_i64).unwrap_or(50)) {
+            let agent_id = args
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
+            match store.fetch_inbox(
+                room_id,
+                agent_id,
+                args.get("limit").and_then(Value::as_i64).unwrap_or(50),
+            ) {
                 Ok(msgs) => json!({ "ok": true, "messages": msgs }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
         }
         "relay_ack" => {
-            let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
-            let through = args.get("through").and_then(Value::as_i64).unwrap_or(i64::MAX);
+            let agent_id = args
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
+            let through = args
+                .get("through")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MAX);
             let nonce = args.get("sessionNonce").and_then(Value::as_str);
             match store.ack_with_nonce(room_id, agent_id, through, nonce) {
                 Ok(n) => json!({ "ok": true, "acked": n }),
@@ -573,7 +672,10 @@ pub fn execute_tool(
         }
         "relay_notified" => {
             let cursor = args.get("cursor").and_then(Value::as_i64).unwrap_or(0);
-            let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
+            let agent_id = args
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
             let adapter = args.get("adapter").and_then(Value::as_str).unwrap_or("mcp");
             match store.mark_notified(cursor, agent_id, adapter) {
                 Ok(()) => json!({ "ok": true }),
@@ -581,8 +683,16 @@ pub fn execute_tool(
             }
         }
         "relay_outbox" => {
-            let from = args.get("from").or_else(|| args.get("agentId")).and_then(Value::as_str).unwrap_or("agent");
-            match store.fetch_outbox(room_id, from, args.get("limit").and_then(Value::as_i64).unwrap_or(50)) {
+            let from = args
+                .get("from")
+                .or_else(|| args.get("agentId"))
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
+            match store.fetch_outbox(
+                room_id,
+                from,
+                args.get("limit").and_then(Value::as_i64).unwrap_or(50),
+            ) {
                 Ok(msgs) => json!({ "ok": true, "messages": msgs }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
@@ -594,13 +704,19 @@ pub fn execute_tool(
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
         }
-        "relay_history" => match store.message_history(room_id, args.get("limit").and_then(Value::as_i64).unwrap_or(50)) {
+        "relay_history" => match store.message_history(
+            room_id,
+            args.get("limit").and_then(Value::as_i64).unwrap_or(50),
+        ) {
             Ok(msgs) => json!({ "ok": true, "messages": msgs }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         },
         "relay_followup" => {
             let cursor = args.get("cursor").and_then(Value::as_i64).unwrap_or(0);
-            let agent = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
+            let agent = args
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
             match store.request_followup(cursor, agent, args.get("note").and_then(Value::as_str)) {
                 Ok(id) => json!({ "ok": true, "followupId": id }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
@@ -611,35 +727,65 @@ pub fn execute_tool(
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         },
         "relay_claim" => {
-            let scope = ClaimScope::parse(args.get("scope").and_then(Value::as_str).unwrap_or("project"));
+            let scope = ClaimScope::parse(
+                args.get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("project"),
+            );
             let resource = args.get("resource").and_then(Value::as_str).unwrap_or("");
-            let agent = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
-            match store.claim_resource(room_id, scope, resource, agent, args.get("note").and_then(Value::as_str)) {
+            let agent = args
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
+            match store.claim_resource(
+                room_id,
+                scope,
+                resource,
+                agent,
+                args.get("note").and_then(Value::as_str),
+            ) {
                 Ok(c) => json!({ "ok": true, "claim": c }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
         }
         "relay_claim_narrow" => {
-            let scope = ClaimScope::parse(args.get("scope").and_then(Value::as_str).unwrap_or("project"));
+            let scope = ClaimScope::parse(
+                args.get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("project"),
+            );
             let parent = args.get("parent").and_then(Value::as_str).unwrap_or("");
             let child = args.get("child").and_then(Value::as_str).unwrap_or("");
-            let agent = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
+            let agent = args
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
             match store.claim_narrow(room_id, scope, parent, child, agent) {
                 Ok(c) => json!({ "ok": true, "claim": c }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
         }
         "relay_release" => {
-            let scope = ClaimScope::parse(args.get("scope").and_then(Value::as_str).unwrap_or("project"));
+            let scope = ClaimScope::parse(
+                args.get("scope")
+                    .and_then(Value::as_str)
+                    .unwrap_or("project"),
+            );
             let resource = args.get("resource").and_then(Value::as_str).unwrap_or("");
-            let agent = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
+            let agent = args
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
             let force = args.get("force").and_then(Value::as_bool).unwrap_or(false);
             match store.release_resource(room_id, scope, resource, agent, force) {
                 Ok(r) => json!({ "ok": true, "released": r }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
         }
-        "relay_stale_claims" => match store.stale_claims(room_id, args.get("staleHours").and_then(Value::as_i64).unwrap_or(24)) {
+        "relay_stale_claims" => match store.stale_claims(
+            room_id,
+            args.get("staleHours").and_then(Value::as_i64).unwrap_or(24),
+        ) {
             Ok(c) => json!({ "ok": true, "staleClaims": c }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         },
@@ -650,10 +796,23 @@ pub fn execute_tool(
         "relay_handoff_request" => {
             let from = args.get("from").and_then(Value::as_str).unwrap_or("");
             let to = args.get("to").and_then(Value::as_str).unwrap_or("");
-            let res: Vec<String> = args.get("resources").and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+            let res: Vec<String> = args
+                .get("resources")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
-            match store.request_handoff(room_id, from, to, &res, args.get("reason").and_then(Value::as_str)) {
+            match store.request_handoff(
+                room_id,
+                from,
+                to,
+                &res,
+                args.get("reason").and_then(Value::as_str),
+            ) {
                 Ok(h) => json!({ "ok": true, "handoff": h }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
@@ -668,13 +827,23 @@ pub fn execute_tool(
             }
         }
         "relay_fetch" => {
-            let sha = args.get("sha256").or_else(|| args.get("messageId")).and_then(Value::as_str).unwrap_or("");
-            let att_dir = store.db_path().parent().unwrap_or_else(|| std::path::Path::new(".")).join("attachments");
+            let sha = args
+                .get("sha256")
+                .or_else(|| args.get("messageId"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let att_dir = store
+                .db_path()
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("attachments");
             match store.fetch_attachment_file(room_id, &att_dir, sha) {
                 Ok((filename, bytes)) => {
                     if let Some(out_dir) = args.get("out").and_then(Value::as_str) {
                         let dest = std::path::Path::new(out_dir).join(&filename);
-                        if let Some(parent) = dest.parent() { let _ = std::fs::create_dir_all(parent); }
+                        if let Some(parent) = dest.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
                         let _ = std::fs::write(&dest, &bytes);
                         json!({ "ok": true, "sha256": sha, "filename": filename, "sizeBytes": bytes.len(), "path": dest.display().to_string() })
                     } else {
@@ -685,7 +854,10 @@ pub fn execute_tool(
             }
         }
         "relay_group_agents" => {
-            let gid = args.get("groupId").and_then(Value::as_str).map(ToString::to_string)
+            let gid = args
+                .get("groupId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
                 .or_else(|| RelayStore::detect_group(std::path::Path::new(project)))
                 .unwrap_or_default();
             match store.group_agents(&gid) {
@@ -703,8 +875,16 @@ pub fn execute_tool(
         },
         "relay_branches" | "relay_branch" => {
             if let Some(branch) = args.get("claim").and_then(Value::as_str) {
-                let agent = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
-                match store.claim_branch(room_id, branch, agent, args.get("note").and_then(Value::as_str)) {
+                let agent = args
+                    .get("agentId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("agent");
+                match store.claim_branch(
+                    room_id,
+                    branch,
+                    agent,
+                    args.get("note").and_then(Value::as_str),
+                ) {
                     Ok(c) => json!({ "ok": true, "claim": c }),
                     Err(e) => json!({ "ok": false, "error": e.to_string() }),
                 }
@@ -727,7 +907,9 @@ pub fn execute_tool(
                     args.get("id").and_then(Value::as_str),
                     args.get("parentId").and_then(Value::as_str),
                     args.get("kind").and_then(Value::as_str).unwrap_or("task"),
-                    args.get("title").and_then(Value::as_str).unwrap_or("Untitled"),
+                    args.get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Untitled"),
                     args.get("state").and_then(Value::as_str).unwrap_or("open"),
                     args.get("owner").and_then(Value::as_str),
                     args.get("branch").and_then(Value::as_str),
@@ -735,7 +917,10 @@ pub fn execute_tool(
                     Ok(id) => json!({ "ok": true, "id": id }),
                     Err(e) => json!({ "ok": false, "error": e.to_string() }),
                 },
-                "complete" => match store.complete_work_item(room_id, args.get("id").and_then(Value::as_str).unwrap_or("")) {
+                "complete" => match store.complete_work_item(
+                    room_id,
+                    args.get("id").and_then(Value::as_str).unwrap_or(""),
+                ) {
                     Ok(done) => json!({ "ok": true, "completed": done }),
                     Err(e) => json!({ "ok": false, "error": e.to_string() }),
                 },
@@ -743,7 +928,10 @@ pub fn execute_tool(
                     Ok(p) => json!({ "ok": true, "progress": p }),
                     Err(e) => json!({ "ok": false, "error": e.to_string() }),
                 },
-                "import" => match store.import_markdown_roadmap(room_id, args.get("markdown").and_then(Value::as_str).unwrap_or("")) {
+                "import" => match store.import_markdown_roadmap(
+                    room_id,
+                    args.get("markdown").and_then(Value::as_str).unwrap_or(""),
+                ) {
                     Ok(n) => json!({ "ok": true, "imported": n }),
                     Err(e) => json!({ "ok": false, "error": e.to_string() }),
                 },
@@ -753,14 +941,22 @@ pub fn execute_tool(
                 },
             }
         }
-        "relay_roadmap" => match (store.list_work_items(room_id), store.work_tree_progress(room_id)) {
-            (Ok(items), Ok(progress)) => json!({ "ok": true, "items": items, "progress": progress }),
+        "relay_roadmap" => match (
+            store.list_work_items(room_id),
+            store.work_tree_progress(room_id),
+        ) {
+            (Ok(items), Ok(progress)) => {
+                json!({ "ok": true, "items": items, "progress": progress })
+            }
             (Err(e), _) | (_, Err(e)) => json!({ "ok": false, "error": e.to_string() }),
         },
         "relay_bulletin" | "relay_bulletin_get" => {
             if name == "relay_bulletin" {
                 if let Some(body) = args.get("body").and_then(Value::as_str) {
-                    let author = args.get("author").and_then(Value::as_str).unwrap_or("captain");
+                    let author = args
+                        .get("author")
+                        .and_then(Value::as_str)
+                        .unwrap_or("captain");
                     return match store.set_bulletin(room_id, author, body) {
                         Ok(b) => json!({ "ok": true, "bulletin": b }),
                         Err(e) => json!({ "ok": false, "error": e.to_string() }),
@@ -773,22 +969,37 @@ pub fn execute_tool(
             }
         }
         "relay_bulletin_ack" => {
-            let agent_id = args.get("agentId").and_then(Value::as_str).unwrap_or("agent");
-            let rev = args.get("revision").or_else(|| args.get("version")).and_then(Value::as_i64).unwrap_or(1);
+            let agent_id = args
+                .get("agentId")
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
+            let rev = args
+                .get("revision")
+                .or_else(|| args.get("version"))
+                .and_then(Value::as_i64)
+                .unwrap_or(1);
             match store.ack_bulletin(room_id, agent_id, rev) {
                 Ok(()) => json!({ "ok": true, "acked": true, "revision": rev }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
         }
-        "relay_processes" | "relay_processes_list" => match store.list_processes_with_liveness(room_id) {
-            Ok(p) => json!({ "ok": true, "processes": p }),
-            Err(e) => json!({ "ok": false, "error": e.to_string() }),
-        },
+        "relay_processes" | "relay_processes_list" => {
+            match store.list_processes_with_liveness(room_id) {
+                Ok(p) => json!({ "ok": true, "processes": p }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            }
+        }
         "relay_usage" => match store.usage_stats(room_id) {
             Ok(u) => json!({ "ok": true, "usage": u }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         },
-        "relay_compact" => match store.compact_room(room_id, args.get("retentionDays").and_then(Value::as_i64).unwrap_or(14), None) {
+        "relay_compact" => match store.compact_room(
+            room_id,
+            args.get("retentionDays")
+                .and_then(Value::as_i64)
+                .unwrap_or(14),
+            None,
+        ) {
             Ok(r) => json!({ "ok": true, "report": r }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         },
@@ -804,33 +1015,71 @@ pub fn execute_tool(
             "threadId": args.get("threadId").and_then(Value::as_str).unwrap_or("default")
         }),
         "relay_ask_human" | "relay_notify_human" => {
-            let from = args.get("from").and_then(Value::as_str).unwrap_or("captain");
+            let from = args
+                .get("from")
+                .and_then(Value::as_str)
+                .unwrap_or("captain");
             let urgency = if name == "relay_notify_human" {
                 Urgency::Info
             } else {
-                Urgency::parse(args.get("urgency").and_then(Value::as_str).unwrap_or("decision"))
+                Urgency::parse(
+                    args.get("urgency")
+                        .and_then(Value::as_str)
+                        .unwrap_or("decision"),
+                )
             };
-            let title = args.get("title").and_then(Value::as_str).unwrap_or("Attention needed");
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Attention needed");
             let body = args.get("body").and_then(Value::as_str).unwrap_or("");
-            let choices: Vec<String> = args.get("choices").and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
+            let choices: Vec<String> = args
+                .get("choices")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
                 .unwrap_or_default();
             match store.ask_human(room_id, from, urgency, title, body, &choices) {
                 Ok(e) => json!({ "ok": true, "escalation": e }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
         }
-        "relay_spawn_sandbox" | "relay_snapshot_sandbox" | "relay_resume_sandbox" | "relay_kill_sandbox" => {
+        "relay_spawn_sandbox"
+        | "relay_snapshot_sandbox"
+        | "relay_resume_sandbox"
+        | "relay_kill_sandbox" => {
             let id = args.get("id").and_then(Value::as_str).unwrap_or("sbx-1");
-            let by = args.get("spawnedBy").and_then(Value::as_str).unwrap_or("captain");
-            let tier = args.get("tier").and_then(Value::as_str).unwrap_or("cloudflare-container");
-            let instance = args.get("instanceType").and_then(Value::as_str).unwrap_or("standard-1");
+            let by = args
+                .get("spawnedBy")
+                .and_then(Value::as_str)
+                .unwrap_or("captain");
+            let tier = args
+                .get("tier")
+                .and_then(Value::as_str)
+                .unwrap_or("cloudflare-container");
+            let instance = args
+                .get("instanceType")
+                .and_then(Value::as_str)
+                .unwrap_or("standard-1");
             let state = match name {
                 "relay_snapshot_sandbox" => "snapshotted",
                 "relay_kill_sandbox" => "killed",
                 _ => "running",
             };
-            match store.upsert_sandbox(id, room_id, by, tier, instance, state, args.get("snapshotId").and_then(Value::as_str), args.get("endpointUrl").and_then(Value::as_str)) {
+            match store.upsert_sandbox(
+                id,
+                room_id,
+                by,
+                tier,
+                instance,
+                state,
+                args.get("snapshotId").and_then(Value::as_str),
+                args.get("endpointUrl").and_then(Value::as_str),
+            ) {
                 Ok(s) => json!({ "ok": true, "sandbox": s }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
             }
@@ -862,7 +1111,14 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = RelayStore::open(dir.path().join("relay.db")).unwrap();
         let room = store.ensure_room("/tmp/mcp", None).unwrap();
-        let r = execute_tool(&store, &cache, &room.id, "/tmp/mcp", "relay_register", &json!({"agentId":"cap","role":"captain"}));
+        let r = execute_tool(
+            &store,
+            &cache,
+            &room.id,
+            "/tmp/mcp",
+            "relay_register",
+            &json!({"agentId":"cap","role":"captain"}),
+        );
         assert_eq!(r["ok"], true);
     }
 
@@ -879,7 +1135,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(150)).await;
             let items = store_bg.list_human_inbox(&rid, true).unwrap();
             if let Some(first) = items.first() {
-                store_bg.respond_human(&first.id, "serge", "approved").unwrap();
+                store_bg
+                    .respond_human(&first.id, "serge", "approved")
+                    .unwrap();
             }
         });
 

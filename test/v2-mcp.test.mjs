@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 
-const BIN = process.env.AGENT_RELAY_BIN || path.resolve('target/release/agent-relay');
+const DEFAULT_BIN = path.resolve('target/release', process.platform === 'win32' ? 'agent-relay.exe' : 'agent-relay');
+const BIN = process.env.AGENT_RELAY_BIN || DEFAULT_BIN;
+const SKIP_NO_BIN = !process.env.AGENT_RELAY_BIN && !fs.existsSync(BIN) ? 'Rust v2 binary not built (set AGENT_RELAY_BIN or run cargo build --release)' : false;
 
 function createMcpClient(proc) {
   let nextId = 1;
@@ -71,7 +73,7 @@ function udsRpc(sockPath, payload) {
   });
 }
 
-test('v2 MCP stdio server: initialize, tools/list, coordination tools, pagination, and unknown tool handling', async (t) => {
+test('v2 MCP stdio server: initialize, tools/list, coordination tools, pagination, and unknown tool handling', { skip: SKIP_NO_BIN }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-mcp-'));
   const dbPath = path.join(tmp, 'relay.db');
   const project = path.join(tmp, 'proj');
@@ -169,7 +171,7 @@ test('v2 MCP stdio server: initialize, tools/list, coordination tools, paginatio
   assert.match(unknown.error, /unknown tool/i);
 });
 
-test('v2 MCP --channel mode pushes notifications/claude/channel over UDS without auto-acking', async (t) => {
+test('v2 MCP --channel mode pushes notifications/claude/channel over UDS without auto-acking', { skip: SKIP_NO_BIN }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-mcp-chan-'));
   const dbPath = path.join(tmp, 'relay.db');
   const udsPath = path.join(tmp, 'relay.sock');

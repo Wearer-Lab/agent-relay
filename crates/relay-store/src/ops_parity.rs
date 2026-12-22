@@ -161,19 +161,17 @@ impl RelayStore {
             }
         }
         self.send_message(
-            room_id,
-            from_agent,
-            to_target,
-            body,
-            summary,
-            message_id,
-            reply_to,
-            cloud_json,
+            room_id, from_agent, to_target, body, summary, message_id, reply_to, cloud_json,
         )
     }
 
     /// Outbox view: messages sent by `from_agent` with per-message delivery/ack counts.
-    pub fn fetch_outbox(&self, room_id: &str, from_agent: &str, limit: i64) -> Result<Vec<OutboxEntry>> {
+    pub fn fetch_outbox(
+        &self,
+        room_id: &str,
+        from_agent: &str,
+        limit: i64,
+    ) -> Result<Vec<OutboxEntry>> {
         let conn = self.reader();
         let mut stmt = conn
             .prepare(
@@ -305,7 +303,13 @@ impl RelayStore {
         Ok(rows)
     }
 
-    pub fn move_work_item(&self, room_id: &str, id: &str, new_parent_id: Option<&str>, sort_order: i64) -> Result<bool> {
+    pub fn move_work_item(
+        &self,
+        room_id: &str,
+        id: &str,
+        new_parent_id: Option<&str>,
+        sort_order: i64,
+    ) -> Result<bool> {
         let conn = self.writer.lock();
         let now_str = Utc::now().to_rfc3339();
         let n = conn
@@ -368,7 +372,9 @@ impl RelayStore {
             )
             .unwrap_or(0)
         };
-        let db_bytes = std::fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+        let db_bytes = std::fs::metadata(&self.db_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
         Ok(json!({
             "dbPath": self.db_path.display().to_string(),
             "dbBytes": db_bytes,
@@ -415,8 +421,13 @@ impl RelayStore {
 
         if let Some(agents) = snapshot.get("agents").and_then(Value::as_array) {
             for a in agents {
-                if let Some(aid) = a.get("agent_id").or_else(|| a.get("agentId")).and_then(Value::as_str) {
-                    let role = AgentRole::parse(a.get("role").and_then(Value::as_str).unwrap_or("worker"));
+                if let Some(aid) = a
+                    .get("agent_id")
+                    .or_else(|| a.get("agentId"))
+                    .and_then(Value::as_str)
+                {
+                    let role =
+                        AgentRole::parse(a.get("role").and_then(Value::as_str).unwrap_or("worker"));
                     let _ = self.register_agent(
                         &room.id,
                         aid,
@@ -434,11 +445,31 @@ impl RelayStore {
         }
         if let Some(messages) = snapshot.get("messages").and_then(Value::as_array) {
             for m in messages {
-                let from = m.get("from_agent").or_else(|| m.get("from")).and_then(Value::as_str).unwrap_or("unknown");
-                let to = m.get("to_target").or_else(|| m.get("to")).and_then(Value::as_str).unwrap_or("*");
+                let from = m
+                    .get("from_agent")
+                    .or_else(|| m.get("from"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let to = m
+                    .get("to_target")
+                    .or_else(|| m.get("to"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("*");
                 let body = m.get("body").and_then(Value::as_str).unwrap_or("");
-                let mid = m.get("message_id").or_else(|| m.get("messageId")).and_then(Value::as_str);
-                let _ = self.send_message(&room.id, from, to, body, m.get("summary").and_then(Value::as_str), mid, None, None);
+                let mid = m
+                    .get("message_id")
+                    .or_else(|| m.get("messageId"))
+                    .and_then(Value::as_str);
+                let _ = self.send_message(
+                    &room.id,
+                    from,
+                    to,
+                    body,
+                    m.get("summary").and_then(Value::as_str),
+                    mid,
+                    None,
+                    None,
+                );
                 restored_messages += 1;
             }
         }
@@ -446,10 +477,20 @@ impl RelayStore {
             for c in claims {
                 if let (Some(res), Some(aid)) = (
                     c.get("resource").and_then(Value::as_str),
-                    c.get("agent_id").or_else(|| c.get("agentId")).and_then(Value::as_str),
+                    c.get("agent_id")
+                        .or_else(|| c.get("agentId"))
+                        .and_then(Value::as_str),
                 ) {
-                    let scope = ClaimScope::parse(c.get("scope").and_then(Value::as_str).unwrap_or("project"));
-                    let _ = self.claim_resource(&room.id, scope, res, aid, c.get("note").and_then(Value::as_str));
+                    let scope = ClaimScope::parse(
+                        c.get("scope").and_then(Value::as_str).unwrap_or("project"),
+                    );
+                    let _ = self.claim_resource(
+                        &room.id,
+                        scope,
+                        res,
+                        aid,
+                        c.get("note").and_then(Value::as_str),
+                    );
                     restored_claims += 1;
                 }
             }
@@ -473,7 +514,11 @@ impl RelayStore {
         let mut corrupted = Vec::new();
         let rows = stmt
             .query_map(params![room_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
             })
             .map_err(|e| RelayError::Storage(e.to_string()))?;
         for row in rows {
@@ -540,7 +585,13 @@ impl RelayStore {
     }
 
     /// Update agent transport metadata (e.g. instant UDS EOF disconnect).
-    pub fn update_agent_transport(&self, room_id: &str, agent_id: &str, transport: &Value, mark_dormant: bool) -> Result<()> {
+    pub fn update_agent_transport(
+        &self,
+        room_id: &str,
+        agent_id: &str,
+        transport: &Value,
+        mark_dormant: bool,
+    ) -> Result<()> {
         let conn = self.writer.lock();
         let now_str = Utc::now().to_rfc3339();
         if mark_dormant {
@@ -596,7 +647,9 @@ impl RelayStore {
             return Ok(0);
         }
         let mut conn = self.writer.lock();
-        let tx = conn.transaction().map_err(|e| RelayError::Storage(e.to_string()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
         let mut n = 0usize;
         for (hash, ts) in hashes_to_ts {
             n += tx
@@ -606,7 +659,8 @@ impl RelayStore {
                 )
                 .map_err(|e| RelayError::Storage(e.to_string()))?;
         }
-        tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
         Ok(n)
     }
 
@@ -667,7 +721,9 @@ impl RelayStore {
                 .collect();
             let child_blockers: Vec<&relay_core::HumanEscalation> = open_esc
                 .iter()
-                .filter(|e| e.from_agent == cap.agent_id || child_ids.contains(&e.from_agent.as_str()))
+                .filter(|e| {
+                    e.from_agent == cap.agent_id || child_ids.contains(&e.from_agent.as_str())
+                })
                 .collect();
             out.push(json!({
                 "captain": cap,
@@ -785,98 +841,147 @@ impl RelayStore {
                         agent_id,
                         agent_val.get("runner").and_then(Value::as_str),
                         agent_val.get("sessionId").and_then(Value::as_str),
-                        AgentRole::parse(agent_val.get("role").and_then(Value::as_str).unwrap_or("worker")),
+                        AgentRole::parse(
+                            agent_val
+                                .get("role")
+                                .and_then(Value::as_str)
+                                .unwrap_or("worker"),
+                        ),
                         agent_val.get("parentAgentId").and_then(Value::as_str),
                         None,
-                        agent_val.get("ephemeral").and_then(Value::as_bool).unwrap_or(false),
+                        agent_val
+                            .get("ephemeral")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                         agent_val.get("status").and_then(Value::as_str),
                     );
                     report.agents += 1;
                 }
             } else if let Some(agents) = proj_val.get("agents").and_then(Value::as_array) {
                 for agent_val in agents {
-                    if let Some(agent_id) = agent_val.get("agentId").or_else(|| agent_val.get("id")).and_then(Value::as_str) {
+                    if let Some(agent_id) = agent_val
+                        .get("agentId")
+                        .or_else(|| agent_val.get("id"))
+                        .and_then(Value::as_str)
+                    {
                         let _ = self.register_agent(
                             &room.id,
                             agent_id,
                             agent_val.get("runner").and_then(Value::as_str),
                             agent_val.get("sessionId").and_then(Value::as_str),
-                            AgentRole::parse(agent_val.get("role").and_then(Value::as_str).unwrap_or("worker")),
+                            AgentRole::parse(
+                                agent_val
+                                    .get("role")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("worker"),
+                            ),
                             agent_val.get("parentAgentId").and_then(Value::as_str),
                             None,
-                            agent_val.get("ephemeral").and_then(Value::as_bool).unwrap_or(false),
+                            agent_val
+                                .get("ephemeral")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
                             agent_val.get("status").and_then(Value::as_str),
                         );
                         report.agents += 1;
                     }
                 }
             }
-                if let Some(messages) = proj_val.get("messages").and_then(Value::as_array) {
-                    for msg in messages {
-                        let from = msg.get("from").and_then(Value::as_str).unwrap_or("unknown");
-                        let to = msg.get("to").and_then(Value::as_str).unwrap_or("*");
-                        let body = msg.get("body").and_then(Value::as_str).unwrap_or("");
-                        let _ = self.send_message(
+            if let Some(messages) = proj_val.get("messages").and_then(Value::as_array) {
+                for msg in messages {
+                    let from = msg.get("from").and_then(Value::as_str).unwrap_or("unknown");
+                    let to = msg.get("to").and_then(Value::as_str).unwrap_or("*");
+                    let body = msg.get("body").and_then(Value::as_str).unwrap_or("");
+                    let _ = self.send_message(
+                        &room.id,
+                        from,
+                        to,
+                        body,
+                        msg.get("summary").and_then(Value::as_str),
+                        msg.get("id").and_then(Value::as_str),
+                        msg.get("replyTo").and_then(Value::as_str),
+                        msg.get("cloud"),
+                    );
+                    report.messages += 1;
+                }
+            }
+            if let Some(claims) = proj_val.get("claims").and_then(Value::as_object) {
+                for (resource, claim_val) in claims {
+                    if let Some(agent_id) = claim_val
+                        .get("agentId")
+                        .or_else(|| claim_val.get("owner"))
+                        .and_then(Value::as_str)
+                    {
+                        let scope = ClaimScope::parse(
+                            claim_val
+                                .get("scope")
+                                .and_then(Value::as_str)
+                                .unwrap_or("project"),
+                        );
+                        let _ = self.claim_resource(
+                            &room.id,
+                            scope,
+                            resource,
+                            agent_id,
+                            claim_val.get("note").and_then(Value::as_str),
+                        );
+                        report.claims += 1;
+                    }
+                }
+            }
+            if let Some(handoffs) = proj_val.get("handoffs").and_then(Value::as_array) {
+                for h in handoffs {
+                    if let (Some(from), Some(to)) = (
+                        h.get("from").and_then(Value::as_str),
+                        h.get("to").and_then(Value::as_str),
+                    ) {
+                        let res: Vec<String> = h
+                            .get("resources")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(ToString::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let _ = self.request_handoff(
                             &room.id,
                             from,
                             to,
-                            body,
-                            msg.get("summary").and_then(Value::as_str),
-                            msg.get("id").and_then(Value::as_str),
-                            msg.get("replyTo").and_then(Value::as_str),
-                            msg.get("cloud"),
+                            &res,
+                            h.get("reason").and_then(Value::as_str),
                         );
-                        report.messages += 1;
+                        report.handoffs += 1;
                     }
                 }
-                if let Some(claims) = proj_val.get("claims").and_then(Value::as_object) {
-                    for (resource, claim_val) in claims {
-                        if let Some(agent_id) = claim_val.get("agentId").or_else(|| claim_val.get("owner")).and_then(Value::as_str) {
-                            let scope = ClaimScope::parse(claim_val.get("scope").and_then(Value::as_str).unwrap_or("project"));
-                            let _ = self.claim_resource(&room.id, scope, resource, agent_id, claim_val.get("note").and_then(Value::as_str));
-                            report.claims += 1;
-                        }
+            }
+            if let Some(items) = proj_val.get("workItems").and_then(Value::as_array) {
+                for w in items {
+                    if let Some(title) = w.get("title").and_then(Value::as_str) {
+                        let _ = self.upsert_work_item(
+                            &room.id,
+                            w.get("id").and_then(Value::as_str),
+                            w.get("parentId").and_then(Value::as_str),
+                            w.get("kind").and_then(Value::as_str).unwrap_or("task"),
+                            title,
+                            w.get("state").and_then(Value::as_str).unwrap_or("open"),
+                            w.get("owner").and_then(Value::as_str),
+                            w.get("branch").and_then(Value::as_str),
+                        );
+                        report.work_items += 1;
                     }
                 }
-                if let Some(handoffs) = proj_val.get("handoffs").and_then(Value::as_array) {
-                    for h in handoffs {
-                        if let (Some(from), Some(to)) = (
-                            h.get("from").and_then(Value::as_str),
-                            h.get("to").and_then(Value::as_str),
-                        ) {
-                            let res: Vec<String> = h
-                                .get("resources")
-                                .and_then(Value::as_array)
-                                .map(|a| a.iter().filter_map(Value::as_str).map(ToString::to_string).collect())
-                                .unwrap_or_default();
-                            let _ = self.request_handoff(&room.id, from, to, &res, h.get("reason").and_then(Value::as_str));
-                            report.handoffs += 1;
-                        }
-                    }
+            }
+            if let Some(b) = proj_val.get("bulletin").and_then(Value::as_object) {
+                if let Some(body) = b.get("body").and_then(Value::as_str) {
+                    let author = b
+                        .get("author")
+                        .and_then(Value::as_str)
+                        .unwrap_or("migrated");
+                    let _ = self.set_bulletin(&room.id, author, body);
                 }
-                if let Some(items) = proj_val.get("workItems").and_then(Value::as_array) {
-                    for w in items {
-                        if let Some(title) = w.get("title").and_then(Value::as_str) {
-                            let _ = self.upsert_work_item(
-                                &room.id,
-                                w.get("id").and_then(Value::as_str),
-                                w.get("parentId").and_then(Value::as_str),
-                                w.get("kind").and_then(Value::as_str).unwrap_or("task"),
-                                title,
-                                w.get("state").and_then(Value::as_str).unwrap_or("open"),
-                                w.get("owner").and_then(Value::as_str),
-                                w.get("branch").and_then(Value::as_str),
-                            );
-                            report.work_items += 1;
-                        }
-                    }
-                }
-                if let Some(b) = proj_val.get("bulletin").and_then(Value::as_object) {
-                    if let Some(body) = b.get("body").and_then(Value::as_str) {
-                        let author = b.get("author").and_then(Value::as_str).unwrap_or("migrated");
-                        let _ = self.set_bulletin(&room.id, author, body);
-                    }
-                }
+            }
         }
 
         // Import sibling remote-tokens.json if present
@@ -890,7 +995,9 @@ impl RelayStore {
                             let now_str = Utc::now().to_rfc3339();
                             for t in arr {
                                 if let (Some(hash), Some(room_id)) = (
-                                    t.get("tokenHash").or_else(|| t.get("hash")).and_then(Value::as_str),
+                                    t.get("tokenHash")
+                                        .or_else(|| t.get("hash"))
+                                        .and_then(Value::as_str),
                                     t.get("roomId").and_then(Value::as_str),
                                 ) {
                                     let _ = conn.execute(
@@ -918,9 +1025,15 @@ impl RelayStore {
     }
 
     /// Group-committed batch send for high-throughput multi-agent bursts (>20,000+ ops/s).
-    pub fn send_messages_batch(&self, room_id: &str, batch: &[(&str, &str, &str)]) -> Result<Vec<i64>> {
+    pub fn send_messages_batch(
+        &self,
+        room_id: &str,
+        batch: &[(&str, &str, &str)],
+    ) -> Result<Vec<i64>> {
         let mut conn = self.writer.lock();
-        let tx = conn.transaction().map_err(|e| RelayError::Storage(e.to_string()))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
         let now_str = Utc::now().to_rfc3339();
         let mut cursors = Vec::with_capacity(batch.len());
 
@@ -957,7 +1070,8 @@ impl RelayStore {
             )
             .map_err(|e| RelayError::Storage(e.to_string()))?;
         }
-        tx.commit().map_err(|e| RelayError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| RelayError::Storage(e.to_string()))?;
         Ok(cursors)
     }
 
@@ -1272,17 +1386,64 @@ mod parity_tests {
         let room = store.ensure_room("/tmp/parity", None).unwrap();
 
         store
-            .register_agent_checked(&room.id, "cap", Some("claude"), Some("sess-1"), AgentRole::Captain, None, None, false, None, false)
+            .register_agent_checked(
+                &room.id,
+                "cap",
+                Some("claude"),
+                Some("sess-1"),
+                AgentRole::Captain,
+                None,
+                None,
+                false,
+                None,
+                false,
+            )
             .unwrap();
-        let hijacked = store.register_agent_checked(&room.id, "cap", Some("claude"), Some("sess-2"), AgentRole::Captain, None, None, false, None, false);
+        let hijacked = store.register_agent_checked(
+            &room.id,
+            "cap",
+            Some("claude"),
+            Some("sess-2"),
+            AgentRole::Captain,
+            None,
+            None,
+            false,
+            None,
+            false,
+        );
         assert!(hijacked.is_err());
 
-        assert!(store.send_message_guarded(&room.id, "cap", "*", "hello?", None, None, None, None, false).is_err());
+        assert!(store
+            .send_message_guarded(&room.id, "cap", "*", "hello?", None, None, None, None, false)
+            .is_err());
 
         store
-            .register_agent_checked(&room.id, "w1", Some("codex"), Some("sess-w1"), AgentRole::Worker, Some("cap"), None, false, None, false)
+            .register_agent_checked(
+                &room.id,
+                "w1",
+                Some("codex"),
+                Some("sess-w1"),
+                AgentRole::Worker,
+                Some("cap"),
+                None,
+                false,
+                None,
+                false,
+            )
             .unwrap();
-        store.send_message_guarded(&room.id, "cap", "w1", "build it", Some("task"), None, None, None, false).unwrap();
+        store
+            .send_message_guarded(
+                &room.id,
+                "cap",
+                "w1",
+                "build it",
+                Some("task"),
+                None,
+                None,
+                None,
+                false,
+            )
+            .unwrap();
 
         let outbox = store.fetch_outbox(&room.id, "cap", 10).unwrap();
         assert_eq!(outbox.len(), 1);
@@ -1293,9 +1454,23 @@ mod parity_tests {
         assert_eq!(rollup[0]["workers"].as_array().unwrap().len(), 1);
 
         for i in 0..5 {
-            store.send_message_guarded(&room.id, "cap", "*all", &format!("ann {i}"), None, None, None, None, false).unwrap();
+            store
+                .send_message_guarded(
+                    &room.id,
+                    "cap",
+                    "*all",
+                    &format!("ann {i}"),
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .unwrap();
         }
-        assert!(store.send_message_guarded(&room.id, "cap", "*all", "ann 6", None, None, None, None, false).is_err());
+        assert!(store
+            .send_message_guarded(&room.id, "cap", "*all", "ann 6", None, None, None, None, false)
+            .is_err());
 
         let snap = store.export_room(&room.id).unwrap();
         let restored = store.restore_room("/tmp/parity-restored", &snap).unwrap();
@@ -1321,7 +1496,11 @@ mod parity_tests {
         assert_eq!(rep.claims, 1);
         assert!(dir.path().join("state.json.v1-backup").exists());
 
-        let batch = vec![("cap", "w1", "b1"), ("cap", "w1", "b2"), ("cap", "w1", "b3")];
+        let batch = vec![
+            ("cap", "w1", "b1"),
+            ("cap", "w1", "b2"),
+            ("cap", "w1", "b3"),
+        ];
         let cursors = store.send_messages_batch(&room.id, &batch).unwrap();
         assert_eq!(cursors.len(), 3);
 
@@ -1344,7 +1523,8 @@ mod parity_tests {
             let w = writer.clone();
             let rid = room.id.clone();
             handles.push(tokio::spawn(async move {
-                w.send(rid, "cap".into(), "w1".into(), format!("msg-{i}")).await
+                w.send(rid, "cap".into(), "w1".into(), format!("msg-{i}"))
+                    .await
             }));
         }
         for h in handles {
