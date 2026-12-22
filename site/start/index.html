@@ -264,6 +264,62 @@
   </div>
 </section>
 
+<section class="sec" id="sandboxes" aria-labelledby="sandboxes-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-no" aria-hidden="true">06</span>
+      <div>
+        <p class="kicker">Lifo · Unkernel · Cloudflare Team Cloud</p>
+        <h2 id="sandboxes-title">Deploy cloud agents &amp; sandboxes</h2>
+      </div>
+      <p>Run isolated agent sandboxes locally with <strong>Lifo</strong> or <strong>Unkernel</strong>, or deploy the always-on <strong>Cloudflare Team Cloud</strong> Worker (<code>wrangler.team.jsonc</code>) so cloud agents and sandboxes run even when your laptop sleeps.</p>
+    </div>
+
+    <ol class="steps">
+      <li class="rv">
+        <h3>Run locally with Lifo or Unkernel</h3>
+        <p>Start the v2 daemon with embedded <code>/pwa</code> (includes <code>lifo-browser</code>), or launch a local Node Lifo shell / Unkernel Linux 7.x Wasm VM.</p>
+        <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>local Tier 1 &amp; Tier 2</span></div>
+<pre><span class="p">$</span> agent-relay daemon --http 127.0.0.1:47820 --control
+<span class="c"># Open /pwa for lifo-browser terminal &amp; preview</span>
+<span class="p">$</span> npx lifo-sh
+<span class="c"># Local lifo-node shell with host mounts</span>
+<span class="c"># Unkernel guests call /run/kw/bin/agent-relay</span>
+<span class="c"># over AF_VSOCK:1020 with zero tokens or network</span></pre></div>
+      </li>
+      <li class="rv">
+        <h3>Deploy Cloudflare Team Cloud</h3>
+        <p>Set your GitHub OAuth &amp; webhook secrets once, then deploy <code>worker/team-worker.mjs</code> with <code>RoomDO</code> SQLite Durable Objects and <code>@cloudflare/sandbox</code>.</p>
+        <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>Cloudflare Workers + DO</span></div>
+<pre><span class="p">$</span> npx --yes wrangler@4 secret put \
+    GITHUB_CLIENT_ID --config wrangler.team.jsonc
+<span class="p">$</span> npx --yes wrangler@4 secret put \
+    GITHUB_CLIENT_SECRET --config wrangler.team.jsonc
+<span class="p">$</span> npx --yes wrangler@4 secret put \
+    SESSION_SECRET --config wrangler.team.jsonc
+<span class="p">$</span> npx --yes wrangler@4 deploy \
+    --config wrangler.team.jsonc</pre></div>
+      </li>
+      <li class="rv">
+        <h3>Point agents at your sandbox API</h3>
+        <p>Export the sandbox URL &amp; bearer token (or target local <code>docker:</code> / <code>ssh:</code>) so any MCP or <code>SKILL.md</code> agent can create, snapshot, and fork sandboxes.</p>
+        <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>dispatch from any agent</span></div>
+<pre><span class="p">$</span> export AGENT_RELAY_SANDBOX_API_URL="$TEAM_WORKER_URL"
+<span class="p">$</span> export AGENT_RELAY_SANDBOX_API_TOKEN="&lt;token&gt;"
+<span class="c"># Tier 1: lifo-durable-object · Tier 2: unkernel-wasm</span>
+<span class="c"># Tier 3: cloudflare-sandbox · docker:&lt;id&gt; · ssh:&lt;host&gt;</span></pre></div>
+      </li>
+    </ol>
+
+    <div class="v2-actions rv">
+      <a class="cta" href="../skills/cloud-sandboxes/SKILL.md" download="cloud-sandboxes-SKILL.md">Download cloud-sandboxes SKILL.md
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </a>
+      <a class="cta ghost" href="../#skills">Browse all downloadable skills</a>
+    </div>
+  </div>
+</section>
+
 <section class="final" aria-labelledby="final-title">
   <div class="wrap">
     <div>

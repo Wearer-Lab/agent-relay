@@ -721,6 +721,9 @@ footer { padding: clamp(44px, 6vh, 64px) 0 clamp(40px, 5vh, 60px); border-top: 1
 
 .v2-gains { margin-top: 24px; }
 .v2-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.skill-card { display: flex; flex-direction: column; }
+.skill-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: auto; padding-top: 18px; }
+.skill-actions .cta { padding: 9px 16px; font-size: 13px; }
 
 @keyframes v2Pulse { 0% { box-shadow: 0 0 0 0 rgba(79, 227, 162, .7); } 70%, 100% { box-shadow: 0 0 0 9px transparent; } }
 @keyframes v2Sheen { 0%, 62% { transform: translateX(-160%); } 100% { transform: translateX(340%); } }

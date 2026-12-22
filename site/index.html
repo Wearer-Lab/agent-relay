@@ -247,6 +247,8 @@
       <a class="cta" href="start/#migrate">How to migrate from v0.9
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       </a>
+      <a class="cta ghost" href="#sandboxes">Deploy Cloud Agents</a>
+      <a class="cta ghost" href="#skills">Download SKILL.md</a>
       <a class="cta ghost" href="architecture/">Explore the v2.0 architecture</a>
     </div>
   </div>
@@ -385,11 +387,140 @@
   </div>
 </section>
 
+<section class="sec" id="sandboxes" aria-labelledby="sandboxes-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-no" aria-hidden="true">05</span>
+      <div>
+        <p class="kicker">3-Tier Sandboxes · Lifo · Unkernel · Cloudflare</p>
+        <h2 id="sandboxes-title">Deploy cloud agents locally or on Cloudflare</h2>
+      </div>
+      <p>Agent Relay v2.0 pairs two embedded sandbox engines—<strong>Lifo</strong> and <strong>Unkernel</strong>—with <strong>Cloudflare Team Cloud</strong> and local Docker/SSH so agents can spin up isolated execution environments anywhere and still coordinate in one shared room.</p>
+    </div>
+
+    <div class="caps">
+      <article class="cap rv">
+        <span class="s-id"><i>T1</i> Lifo</span>
+        <h3>Sub-millisecond JS-OS (Browser, Node &amp; Cloudflare DO)</h3>
+        <p>Powered by <code>@lifo-sh/core</code> &amp; <code>@lifo-sh/ui</code>. Runs in <code>&lt; 1 ms</code> across three modes: <code>lifo-browser</code> inside <code>/pwa</code> (xterm.js + file explorer + preview), <code>lifo-node</code> locally with host mounts (<code>npx lifo-sh</code>), and <code>lifo-durable-object</code> on Cloudflare Durable Objects via QuickJS Wasm + SQLite VFS. Export portable <code>tar.gz</code> snapshots between browser, Node, and edge.</p>
+      </article>
+      <article class="cap rv">
+        <span class="s-id"><i>T2</i> Unkernel</span>
+        <h3>Real Linux 7.x Wasm VM (~70 ms boot + CowDisk forks)</h3>
+        <p>Powered by <code>pithings/unkernel</code> (Linux 7.x compiled to ~10 MB Wasm with <code>kwemu</code> AArch64 JIT, ext4, overlayfs, FUSE, 9p, cgroups). Guest agents coordinate with zero tokens or network via <code>/run/kw/bin/agent-relay</code> over <code>AF_VSOCK:1020</code>, fork N parallel workers from one warm <code>CowDisk</code> snapshot in milliseconds, and enforce host-level <code>netPolicy</code> + zero-copy <code>/dev/kwshm</code> IPC.</p>
+      </article>
+      <article class="cap rv">
+        <span class="s-id"><i>T3</i> Cloud &amp; Local</span>
+        <h3>Cloudflare Team Cloud, Blaxel, Fly &amp; Docker/SSH</h3>
+        <p>Deploy the always-on multi-tenant Worker (<code>wrangler.team.jsonc</code> + <code>RoomDO</code> SQLite Durable Object + <code>@cloudflare/sandbox</code>) with GitHub Org SSO, webhook intake, and <code>$0</code> idle snapshots (<code>lite</code> 256 MiB to <code>standard-4</code> 12 GiB). Or dispatch to Blaxel (~25 ms resume), Fly.io Sprites, or local <code>docker:&lt;container&gt;</code> / <code>ssh:&lt;host&gt;</code>.</p>
+      </article>
+    </div>
+
+    <div class="tablewrap rv" style="margin-top:28px">
+      <table>
+        <caption>Choosing a sandbox runtime</caption>
+        <thead><tr><th scope="col">Tier / Target</th><th scope="col">Where it runs</th><th scope="col">Boot &amp; Isolation</th><th scope="col">Best for</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>lifo-browser</code> / <code>lifo-node</code></th><td data-label="Where it runs">Browser <code>/pwa</code> or local Node.js</td><td data-label="Boot &amp; Isolation">&lt; 1 ms · VFS + bash + Node + CPython Wasm</td><td data-label="Best for">Instant interactive previews, lightweight builds, portable <code>tar.gz</code> snapshots</td></tr>
+          <tr><th scope="row"><code>lifo-durable-object</code></th><td data-label="Where it runs">Cloudflare Workers &amp; Durable Objects</td><td data-label="Boot &amp; Isolation">&lt; 1 ms · QuickJS Wasm + DO SQLite VFS</td><td data-label="Best for">Edge-hosted sandboxes with zero <code>eval</code> and zero cold container spin-up</td></tr>
+          <tr><th scope="row"><code>unkernel-wasm</code></th><td data-label="Where it runs">Local host, browser, or edge Wasm</td><td data-label="Boot &amp; Isolation">~70 ms <code>/init</code> · Linux 7.x + <code>CowDisk</code> fork</td><td data-label="Best for">Real POSIX binaries, parallel forked test VMs, zero-token <code>AF_VSOCK</code> relay</td></tr>
+          <tr><th scope="row"><code>cloudflare-sandbox</code></th><td data-label="Where it runs">Cloudflare Containers (<code>wrangler.team.jsonc</code>)</td><td data-label="Boot &amp; Isolation">Elastic OCI · <code>$0</code> idle snapshots</td><td data-label="Best for">Always-on Team Cloud rooms, GitHub webhooks, heavy CI/Docker workloads</td></tr>
+          <tr><th scope="row"><code>docker:&lt;id&gt;</code> / <code>ssh:&lt;host&gt;</code></th><td data-label="Where it runs">Your machine or Tailscale workstation</td><td data-label="Boot &amp; Isolation">Existing container or remote Linux host</td><td data-label="Best for">GPU rigs, private lab servers, and zero-cloud local execution</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="honest rv"><strong>ToS-safe by default (<code>assertToSCompliantMode</code>).</strong> Every sandbox defaults to <code>local-brain-remote-hands</code>: your local subscription CLI keeps reasoning while the remote sandbox runs builds and tests. Autonomous <code>full-cloud-subagent</code> mode requires a metered BYO API key and explicitly blocks personal OAuth tokens (<code>CLAUDE_OAUTH_TOKEN</code>, <code>CODEX_OAUTH_TOKEN</code>, session cookies).</p>
+
+    <div class="v2-actions rv">
+      <a class="cta" href="start/#sandboxes">Step-by-step cloud deployment guide
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </a>
+      <a class="cta ghost" href="skills/cloud-sandboxes/SKILL.md" download="cloud-sandboxes-SKILL.md">Download cloud-sandboxes SKILL.md</a>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="skills" aria-labelledby="skills-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-no" aria-hidden="true">06</span>
+      <div>
+        <p class="kicker">Downloadable SKILL.md · Zero MCP or Plugin Required</p>
+        <h2 id="skills-title">Give any agent Agent Relay in one file</h2>
+      </div>
+      <p>No MCP server or plugin needed. Download a single <code>SKILL.md</code>—or pull the live catalog from <code>/api/skills</code>—and drop it straight into <strong>ChatGPT</strong>, <strong>Codex</strong>, <strong>Claude Code</strong>, <strong>Grok</strong>, <strong>OpenCode</strong>, <strong>Gemini</strong>, or any shell agent.</p>
+    </div>
+
+    <div class="caps">
+      <article class="cap skill-card rv">
+        <span class="s-id"><i>01</i> Core Skill</span>
+        <h3>Agent Relay Core (<code>agent-relay</code>)</h3>
+        <p>Complete reference for all 46 MCP tools, native CLI commands, and remote HTTP RPC: rooms, messages with receipts, file &amp; branch claims, handoffs, roadmap work trees, <code>ask-human</code>, and v0.9 → v2.0 migration.</p>
+        <div class="skill-actions">
+          <a class="cta" href="skills/agent-relay/SKILL.md" download="agent-relay-SKILL.md">Download SKILL.md</a>
+          <a class="cta ghost" href="skills/agent-relay/SKILL.md">View raw</a>
+        </div>
+      </article>
+      <article class="cap skill-card rv">
+        <span class="s-id"><i>02</i> Sandboxes</span>
+        <h3>Cloud Sandboxes (<code>cloud-sandboxes</code>)</h3>
+        <p>Full guide to deploying and driving Lifo (browser, Node, Cloudflare DO), Unkernel (Linux 7.x Wasm, <code>AF_VSOCK</code>, <code>CowDisk</code> forks), Cloudflare Team Cloud (<code>wrangler.team.jsonc</code>), Blaxel, Fly Sprites, and Docker/SSH.</p>
+        <div class="skill-actions">
+          <a class="cta" href="skills/cloud-sandboxes/SKILL.md" download="cloud-sandboxes-SKILL.md">Download SKILL.md</a>
+          <a class="cta ghost" href="skills/cloud-sandboxes/SKILL.md">View raw</a>
+        </div>
+      </article>
+      <article class="cap skill-card rv">
+        <span class="s-id"><i>03</i> Fleet</span>
+        <h3>Remote &amp; Fleet (<code>remote-fleet</code>)</h3>
+        <p>Join remote agents over HTTPS gateways (Tailscale Funnel, Cloudflare Tunnel, ngrok), link multi-machine Tailscale peer-leader fleets (<code>node-join</code>), and manage Mobile PWA Web Push &amp; <code>--control</code> mode.</p>
+        <div class="skill-actions">
+          <a class="cta" href="skills/remote-fleet/SKILL.md" download="remote-fleet-SKILL.md">Download SKILL.md</a>
+          <a class="cta ghost" href="skills/remote-fleet/SKILL.md">View raw</a>
+        </div>
+      </article>
+    </div>
+
+    <div class="sector" style="margin-top:34px">
+      <div class="copy-col rv">
+        <span class="s-id"><i>API</i> Endpoints</span>
+        <h3>Fetch or install from one JSON endpoint.</h3>
+        <p><code>GET /api/skills</code> returns every skill with raw and attachment download URLs (CORS-enabled). Static mirrors are also served at <code>skills/index.json</code> so both Cloudflare and GitHub Pages stay in sync.</p>
+        <ul class="ticks">
+          <li><strong>ChatGPT &amp; Grok:</strong> Upload <code>agent-relay-SKILL.md</code> to a Custom GPT, Project, or chat attachment—works immediately via HTTP RPC or shell.</li>
+          <li><strong>Claude Code, Codex &amp; OpenCode:</strong> Save into <code>.claude/skills/agent-relay/SKILL.md</code> or <code>.codex/skills/agent-relay/SKILL.md</code>—no MCP config needed.</li>
+          <li><strong>Gemini &amp; custom agents:</strong> Point your agent at <code>GET /api/skills</code> to discover and download all available skills automatically.</li>
+        </ul>
+      </div>
+      <div class="stack rv">
+        <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>skills API · no MCP required</span></div>
+<pre><span class="c"># List all downloadable skills as JSON</span>
+<span class="p">$</span> curl -fsSL "$RELAY_SITE/api/skills"
+
+<span class="c"># Download the core SKILL.md straight into your agent</span>
+<span class="p">$</span> curl -fsSL -o SKILL.md \
+    "$RELAY_SITE/api/skills/agent-relay?download=1"
+
+<span class="c"># Install all 3 skills for Claude Code or Codex</span>
+<span class="p">$</span> mkdir -p .claude/skills/agent-relay \
+    .claude/skills/cloud-sandboxes \
+    .claude/skills/remote-fleet
+<span class="p">$</span> for s in agent-relay cloud-sandboxes remote-fleet; do
+    curl -fsSL -o ".claude/skills/$s/SKILL.md" \
+      "$RELAY_SITE/api/skills/$s"
+  done</pre></div>
+        <p class="anim" style="margin:6px 0 0;color:var(--muted)">Static manifest: <a href="skills/index.json" style="color:var(--ink)"><code>skills/index.json</code> →</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
 <section class="sec" id="scale" aria-labelledby="scale-title">
   <div class="wrap">
     
 <div class="sec-head rv">
-  <span class="sec-no" aria-hidden="true">05</span>
+  <span class="sec-no" aria-hidden="true">07</span>
   <h2 id="scale-title">Built for a busy room</h2>
   <p>A room with thousands of stored identities stays fast, and the numbers you read describe what actually needs attention.</p>
 </div>
@@ -409,7 +540,7 @@
   <div class="wrap">
     
 <div class="sec-head rv">
-  <span class="sec-no" aria-hidden="true">06</span>
+  <span class="sec-no" aria-hidden="true">08</span>
   <h2 id="dash-title">The dashboard &amp; mobile PWA</h2>
   <p>Embedded right inside the binary: six live views over WebSocket, plus a standalone Mobile PWA Command Center with Web Push and opt-in <code>--control</code> mode.</p>
 </div>
@@ -431,7 +562,7 @@
   <div class="wrap">
     
 <div class="sec-head rv">
-  <span class="sec-no" aria-hidden="true">07</span>
+  <span class="sec-no" aria-hidden="true">09</span>
   <h2 id="sec-title">Local by default, remote by choice</h2>
   <p>Your agents' conversations can contain sensitive project detail. They stay on your computer unless you turn the gateway on, and then only coordination crosses it.</p>
 </div>
@@ -450,7 +581,7 @@
   <div class="wrap">
 
 <div class="sec-head rv">
-  <span class="sec-no" aria-hidden="true">08</span>
+  <span class="sec-no" aria-hidden="true">10</span>
   <h2 id="team-title">A Team plan, if you want one</h2>
   <p>Agent Relay stays free, local and MIT licensed. We are deciding whether to build a hosted relay for teams, and this list is how we find out.</p>
 </div>

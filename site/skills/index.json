@@ -1,0 +1,46 @@
+{
+  "schema": "agent-relay-skills/v1",
+  "version": "2.0.0",
+  "apiPath": "api/skills",
+  "noMcpRequired": true,
+  "compatibleWith": [
+    "Claude Code",
+    "Codex",
+    "OpenCode",
+    "ChatGPT",
+    "Grok",
+    "Gemini",
+    "Cursor",
+    "Windsurf",
+    "Shell Agents"
+  ],
+  "skills": [
+    {
+      "id": "agent-relay",
+      "name": "Agent Relay v2.0 Core",
+      "version": "2.0.0",
+      "filename": "agent-relay-SKILL.md",
+      "summary": "Complete v2.0 coordination skill covering all 46 MCP tools, CLI commands, honest receipts, claims, handoffs, roadmaps, ask-human, and zero-MCP HTTP RPC.",
+      "path": "skills/agent-relay/SKILL.md",
+      "downloadPath": "api/skills/agent-relay?download=1"
+    },
+    {
+      "id": "cloud-sandboxes",
+      "name": "Cloud Agents & 3-Tier Sandboxes (Lifo · Unkernel · Cloudflare)",
+      "version": "2.0.0",
+      "filename": "cloud-sandboxes-SKILL.md",
+      "summary": "Deploy and orchestrate Tier 1 Lifo (browser, Node, Cloudflare DO), Tier 2 Unkernel (Linux 7.x Wasm, CowDisk forks, AF_VSOCK), and Tier 3 Cloudflare Team Cloud / Docker / SSH sandboxes.",
+      "path": "skills/cloud-sandboxes/SKILL.md",
+      "downloadPath": "api/skills/cloud-sandboxes?download=1"
+    },
+    {
+      "id": "remote-fleet",
+      "name": "Remote Gateway, Tailscale Fleet & Mobile PWA",
+      "version": "2.0.0",
+      "filename": "remote-fleet-SKILL.md",
+      "summary": "Connect Claude Code and Codex cloud sessions via opt-in tunnels, link multi-machine Tailscale fleets with node-join, and operate /pwa with Web Push and --control.",
+      "path": "skills/remote-fleet/SKILL.md",
+      "downloadPath": "api/skills/remote-fleet?download=1"
+    }
+  ]
+}

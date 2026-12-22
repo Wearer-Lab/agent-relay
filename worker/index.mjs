@@ -15,13 +15,88 @@ const AGENTS = new Set(['claude', 'codex', 'opencode', 'other']);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_BODY = 8 * 1024;
 
+const SKILL_IDS = new Set(['agent-relay', 'cloud-sandboxes', 'remote-fleet']);
+const CORS_HEADERS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+  'access-control-allow-headers': 'Content-Type',
+};
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/api/waitlist') return waitlist(request, env);
+    if (url.pathname === '/api/skills' || url.pathname === '/api/skills/') {
+      return skillsCatalog(request, env);
+    }
+    if (url.pathname.startsWith('/api/skills/')) {
+      return skillDownload(request, env);
+    }
     return env.ASSETS.fetch(request);
   },
 };
+
+export async function skillsCatalog(request, env) {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return Response.json({ ok: false, error: 'Method not allowed' }, { status: 405, headers: { Allow: 'GET, HEAD, OPTIONS', ...CORS_HEADERS } });
+  }
+  const url = new URL(request.url);
+  const manifestRes = await env.ASSETS.fetch(new Request(new URL('/skills/index.json', url.origin)));
+  if (!manifestRes.ok) {
+    return Response.json({ ok: false, error: 'Skills catalog not found' }, { status: 404, headers: CORS_HEADERS });
+  }
+  const manifest = await manifestRes.json();
+  const origin = url.origin;
+  const enriched = {
+    ...manifest,
+    origin,
+    apiEndpoint: `${origin}/api/skills`,
+    skills: (manifest.skills || []).map((s) => ({
+      ...s,
+      rawUrl: `${origin}/${s.path}`,
+      downloadUrl: `${origin}/api/skills/${encodeURIComponent(s.id)}?download=1`,
+    })),
+  };
+  return Response.json(enriched, {
+    status: 200,
+    headers: { 'cache-control': 'public, max-age=300', ...CORS_HEADERS },
+  });
+}
+
+export async function skillDownload(request, env) {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return new Response('Method not allowed', { status: 405, headers: { Allow: 'GET, HEAD, OPTIONS', ...CORS_HEADERS } });
+  }
+  const url = new URL(request.url);
+  const rawId = decodeURIComponent(url.pathname.slice('/api/skills/'.length)).replace(/\/+$/, '').replace(/\.md$/i, '');
+  if (!SKILL_IDS.has(rawId)) {
+    return Response.json(
+      { ok: false, error: `Unknown skill '${rawId}'`, available: [...SKILL_IDS] },
+      { status: 404, headers: CORS_HEADERS },
+    );
+  }
+  const assetRes = await env.ASSETS.fetch(new Request(new URL(`/skills/${rawId}/SKILL.md`, url.origin)));
+  if (!assetRes.ok) {
+    return Response.json({ ok: false, error: 'Skill file missing' }, { status: 404, headers: CORS_HEADERS });
+  }
+  const body = await assetRes.text();
+  const forceDownload = url.searchParams.get('download') === '1' || url.searchParams.get('download') === 'true';
+  const headers = {
+    'content-type': 'text/markdown; charset=utf-8',
+    'cache-control': 'public, max-age=300',
+    ...CORS_HEADERS,
+  };
+  if (forceDownload) {
+    headers['content-disposition'] = `attachment; filename="${rawId}-SKILL.md"`;
+  }
+  return new Response(body, { status: 200, headers });
+}
 
 export async function waitlist(request, env, now = new Date()) {
   if (request.method !== 'POST') {
