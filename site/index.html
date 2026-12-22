@@ -262,14 +262,14 @@
   <p>A room with thousands of stored identities stays fast, and the numbers you read describe what actually needs attention.</p>
 </div>
     <div class="caps">
-      <article class="cap rv"><span class="s-id"><i>1</i> Writes</span><h3>ACID SQLite WAL writes</h3><p>Mutations commit to a normalized SQLite WAL database (<code>relay.db</code>) with a dedicated writer and concurrent readers. On Apple silicon (1,400 agents / 9,000 seed messages), single-op mixed throughput is 9,471 ops/s and group-commit bursts hit 43,446 ops/s (up from 117.9 ops/s in v0.9).</p></article>
-      <article class="cap rv"><span class="s-id"><i>2</i> Archive</span><h3>Compaction and archive</h3><p>Finished history moves into fsynced JSONL archive files and runs SQLite incremental vacuum; the maintenance sweep expires stale deliveries and claims automatically. First-run upgrade migrates legacy <code>state.json</code> non-destructively.</p></article>
+      <article class="cap rv"><span class="s-id"><i>1</i> Writes</span><h3>ACID SQLite WAL writes</h3><p>Mutations commit to a normalized SQLite WAL database (<code>relay.db</code>) with a group-commit writer and 4-connection read pool. On Apple silicon (1,400 agents / 9,000 seed messages), mixed single-op throughput hits 13,422.7 ops/s (<code>send</code> p50 0.045 ms) and group-commit bursts hit 73,809.5 ops/s (up from 117.9 ops/s in v0.9).</p></article>
+      <article class="cap rv"><span class="s-id"><i>2</i> Push IPC</span><h3>Sub-millisecond UDS &amp; Named Pipes</h3><p>Local agents talk over a private <code>0600</code> Unix Domain Socket (or Windows Named Pipe) with persistent push streams and instant EOF disconnect detection. UDS RPC p50 is 0.05–0.12 ms, and the single 8.0 MB Rust binary cold-starts in 4.87 ms.</p></article>
       <article class="cap rv"><span class="s-id"><i>3</i> Liveness</span><h3>Connected is a claim, not a fact</h3><p>An identity counts as live only while its transport report is fresh (five minutes by default) or it was seen in that window, so <code>*</code> stops reaching stale sessions. A stale claim names its owner's state (left, retired, idle or missing) and its age.</p></article>
       <article class="cap rv"><span class="s-id"><i>4</i> Backlog</span><h3>Deliveries expire, sweeps are dry runs</h3><p>A broadcast delivery expires after seven days, a direct one after thirty, and lands in the archive with its reason. <code>pending --by state</code> splits the backlog; <code>leave --stale</code> and <code>retire --stale</code> change nothing until <code>--apply</code>, and log every applied run.</p></article>
       <article class="cap rv"><span class="s-id"><i>5</i> Receipts</span><h3>Delivered is not handled</h3><p>Delivered means an adapter or a poll fetched the body. Handled means the agent acked. An optional session nonce records which session read it; an ack without one still counts, and the receipt says the session is unbound.</p></article>
-      <article class="cap rv"><span class="s-id"><i>6</i> Schema 2</span><h3>A broadcast is stored once</h3><p><code>agent-relay migrate --to 2</code> keeps one row per broadcast and a read cursor per agent. On the room from the 2026-10-25 investigation, delivery rows went from 671,074 to 243,746 and the ledger from 42.54 to 15.34 MiB.</p></article>
+      <article class="cap rv"><span class="s-id"><i>6</i> Fleet</span><h3>Peer-Leader Fleet &amp; Migration</h3><p>Connect secondary dev machines over Tailscale with <code>agent-relay node-join</code>, and migrate legacy v0.9 <code>state.json</code> ledgers non-destructively into SQLite WAL on first run (preserving <code>state.json.v1-backup</code>).</p></article>
     </div>
-    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">CI runs the full suite on macOS, Linux and Windows with Node 20 and 22. The figures above are from the machines and rooms named; yours will differ. <a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/large-rooms.md" style="color:var(--ink)">Large rooms</a> · <a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/runbook-backlog.md" style="color:var(--ink)">Runbook for a stuck backlog</a></p>
+    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Verified across 84 black-box v2 tests and 19 Rust workspace tests on macOS, Linux, and Windows. The figures above are from the Apple silicon benchmark room; yours will differ. <a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/large-rooms.md" style="color:var(--ink)">Large rooms</a> · <a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/runbook-backlog.md" style="color:var(--ink)">Runbook for a stuck backlog</a></p>
   </div>
 </section>
 
@@ -278,20 +278,20 @@
     
 <div class="sec-head rv">
   <span class="sec-no" aria-hidden="true">05</span>
-  <h2 id="dash-title">The dashboard, on your screen</h2>
-  <p>Every agent is a row, every branch is a branch, every message is a thread. Six views, strictly read-only.</p>
+  <h2 id="dash-title">The dashboard &amp; mobile PWA</h2>
+  <p>Embedded right inside the binary: six live views over WebSocket, plus a standalone Mobile PWA Command Center with Web Push and opt-in <code>--control</code> mode.</p>
 </div>
     <figure class="frame rv">
-      <div class="frame-bar"><i></i><i></i><i></i><span>agent-relay dashboard · 127.0.0.1 · read-only</span></div>
+      <div class="frame-bar"><i></i><i></i><i></i><span>agent-relay dashboard · 127.0.0.1:47820 · embedded + /pwa</span></div>
       <picture><img src="assets/dash-overview-dark.webp" width="1440" height="1000" alt="Overview: gauges for running agents, pending acknowledgements, claims, branch flags and roadmap progress, a registry hygiene bar and a needs-attention board." decoding="async"></picture>
     </figure>
     <ul class="keys rv" aria-label="Dashboard shortcuts">
       <li><kbd>1</kbd>–<kbd>6</kbd> switch views</li>
       <li><kbd>/</kbd> search messages</li>
       <li><kbd>p</kbd> pause updates</li>
-      <li>Works down to phone width</li>
+      <li><code>/pwa</code> Mobile Command Center + Web Push</li>
     </ul>
-    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Run <code>agent-relay dashboard</code> from any directory. It finds every project room on your local broker, refreshes every three seconds, never sends, claims or acknowledges anything. <a href="dashboard/" style="color:var(--ink)">Tour the six views →</a></p>
+    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Run <code>agent-relay dashboard</code> from any directory. It finds every project room on your local daemon, streams updates over <code>/api/v1/ws</code>, and stays read-only unless you opt into <code>daemon --control</code>. <a href="dashboard/" style="color:var(--ink)">Tour the dashboard &amp; PWA →</a></p>
   </div>
 </section>
 

@@ -272,17 +272,17 @@
     <div class="sec-head rv">
       <span class="sec-no" aria-hidden="true">03</span>
       <h2 id="v2-engine-title">v2 Rust + SQLite WAL engine</h2>
-      <p>Agent Relay v2 replaces the single JSON ledger with a single native Rust binary backed by SQLite WAL, Unix domain sockets (or Windows Named Pipes), and an embedded dashboard + Control Tower PWA.</p>
+      <p>Agent Relay v2 compiles the store, push-first Unix Domain Socket (<code>0600</code>) / Windows Named Pipe daemon, Remote Gateway, Peer-Leader Fleet (<code>node-join</code>), 46-tool MCP server, and embedded Dashboard + Mobile PWA into a single 8.0 MB static Rust binary. For teams, <code>worker/</code> adds Cloudflare Durable Objects (<code>RoomDO</code>) and a 3-tier <code>SandboxProvider</code> (Lifo browser, Unkernel Wasm Linux, and Cloudflare Containers / Docker / SSH).</p>
     </div>
     <div class="tablewrap rv">
       <table>
-        <caption>Verified v2 benchmarks (Apple Silicon macOS, 1,400 agents / 9,000 seed messages)</caption>
+        <caption>Verified v2 benchmarks (Apple Silicon macOS, release build, 1,400 agents / 9,000 seed messages)</caption>
         <thead><tr><th scope="col">Workload</th><th scope="col">Result</th><th scope="col">Notes</th></tr></thead>
         <tbody>
-          <tr><th scope="row">Single-op SQLite WAL</th><td data-label="Result">9,471.1 ops/s</td><td data-label="Notes">Indexed SQLite WAL with zero full-state rewrites.</td></tr>
-          <tr><th scope="row">Group-commit burst (2,000 sends)</th><td data-label="Result">43,446.5 ops/s</td><td data-label="Notes">p50 21.8 ms / p99 45.0 ms under concurrent multi-agent load.</td></tr>
-          <tr><th scope="row">Dashboard HTML &amp; snapshot</th><td data-label="Result">1.40 ms / 1.77 ms p50</td><td data-label="Notes">Embedded assets with ETag 304 and incremental WebSocket deltas.</td></tr>
-          <tr><th scope="row">Remote RPC (Bearer auth)</th><td data-label="Result">11.18 ms p50</td><td data-label="Notes">Constant-time SHA-256 token lookup with single-agent identity binding.</td></tr>
+          <tr><th scope="row">Group-commit burst (2,000 sends)</th><td data-label="Result">73,809.5 ops/s</td><td data-label="Notes">p50 10.357 ms / p99 25.978 ms via batched <code>GroupCommitWriter</code> transactions.</td></tr>
+          <tr><th scope="row">Mixed single-op SQLite WAL</th><td data-label="Result">13,422.7 ops/s</td><td data-label="Notes"><code>send</code> p50 0.045 ms / p99 0.148 ms; <code>claim</code> p99 0.112 ms; <code>ack</code> p50 0.026 ms.</td></tr>
+          <tr><th scope="row">Local UDS RPC &amp; CLI cold-start</th><td data-label="Result">0.05–0.12 ms / 4.87 ms</td><td data-label="Notes">UDS RPC p50 (<code>agents</code> 0.05 ms, <code>send</code> 0.12 ms); CLI <code>--help</code> 9.4x faster than Node.</td></tr>
+          <tr><th scope="row">Embedded Dashboard &amp; Remote RPC</th><td data-label="Result">1.40 ms / 11.18 ms p50</td><td data-label="Notes"><code>rust-embed</code> assets with <code>ETag</code> 304, <code>/api/v1/ws</code> push, and constant-time SHA-256 Bearer auth.</td></tr>
         </tbody>
       </table>
     </div>

@@ -231,10 +231,13 @@ event. Repeating a cancelled request makes no further change. Accepted and decli
 handoffs stay closed. The `cancelled` state requires a broker with this capability;
 do not downgrade an updated ledger to a broker that only accepts the older states.
 
-## Agent Relay v2 Engine Notes (Rust + SQLite WAL + UDS/WS)
+## Agent Relay v2 Engine Notes (Rust + SQLite WAL + UDS/Named Pipes/WS)
 
-`v2.0.0` replaces the full-snapshot `state.json` write path with embedded SQLite WAL (`PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, `PRAGMA user_version = 4`, 24 tables), a 4-connection round-robin read-only WAL pool, and an `mpsc` `GroupCommitWriter` (`crates/relay-store/src/group_commit.rs`):
+`v2.0.0` replaces the full-snapshot `state.json` write path with embedded SQLite WAL (`PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, `PRAGMA user_version = 4`, 24 tables), a 4-connection round-robin read-only WAL pool, and a Track 1 `mpsc` `GroupCommitWriter` with cached prepared statements and batched transactions (`crates/relay-store/src/group_commit.rs`):
 
-- **Transport**: Push-first Unix Domain Socket (`relay.sock`, mode `0600`) / Windows Named Pipe (`\\.\pipe\agent-relay`) with persistent `subscribe` streams and instant EOF disconnect detection, plus Axum HTTP/WebSocket (`/rpc`, `/api/v1/*`, `/api/v1/ws`, `/remote/rpc`, `/remote/ws`).
-- **Measured v2 vs. v0.9.1 (1,400 agents, 9,000 messages on Apple silicon)**: 9,471–10,935 ops/s single-op (~145x) and 43,446.5 ops/s concurrent group-commit (~628x) vs. 69.2 ops/s baseline; `send` p50 0.059 ms / p99 0.200 ms; `inbox` p50 0.020 ms / p99 0.110 ms.
-- **Migration**: First-run auto-migration (`migrate_from_v1_full`) imports legacy `state.json` + `remote-tokens.json` into `relay.db` while preserving `state.json.v1-backup`.
+- **Transport**: Push-first Unix Domain Socket (`relay.sock`, mode `0600`) on macOS/Linux and Windows Named Pipe (`\\.\pipe\agent-relay`) with persistent `subscribe` streams and instant EOF disconnect detection, plus Axum HTTP/WebSocket (`/rpc`, `/api/v1/*`, `/api/v1/ws`, `/remote/rpc`, `/remote/ws`).
+- **Measured v2 vs. v0.9.1 (1,400 agents, 9,000 messages on Apple silicon, release build)**:
+  - Group-commit burst (2,000 concurrent sends): **73,809.5 ops/s**, p50 **10.357 ms**, p99 **25.978 ms**.
+  - Mixed single-op: **13,422.7 ops/s** (>110x vs. v0.9's `117.9 ops/s`); `send` p50 **0.045 ms** / p99 **0.148 ms**; `claim` p99 **0.112 ms**; `ack` p50 **0.026 ms** / p99 **1.403 ms**; `pending` p50 **0.396 ms** / p99 **0.874 ms**.
+  - Local UDS RPC p50: `agents` **0.05 ms**, `ack` **0.06 ms**, `inbox` **0.08 ms**, `send` **0.12 ms**; CLI `--help` **4.87 ms** vs. 45.83 ms Node (**9.4x** faster).
+- **Migration**: First-run auto-migration (`migrate_from_v1_full` / `agent-relay migrate --from <dir>`) imports legacy `state.json` + `remote-tokens.json` into `relay.db` while preserving `state.json.v1-backup`.

@@ -12,12 +12,12 @@ the navigation between them is ordinary relative links.
 
 | URL | File | What it covers |
 | --- | --- | --- |
-| `/` | `index.html` | The hero, the numbers, the three incidents the shared room prevents, the five capabilities, cloud agents through the gateway (pairing, tunnel providers, the remote dashboard, the always-on host plan), reliability at scale with the measured benchmark figures, the dashboard and the local-by-default promise. |
-| `/product/` | `product/index.html` | The five jobs in depth: messages (stored, notified, delivered, handled), claims, branches, the roadmap and registry hygiene (liveness, delivery expiry, `pending --by`, stale sweeps), with the commands behind each. |
-| `/dashboard/` | `dashboard/index.html` | The six dashboard views, the keyboard map, what the dashboard refuses to do, the cloud runner badge and the remote dashboard link. |
-| `/architecture/` | `architecture/index.html` | Runners, adapters, the local broker and the read-only observer, the four ways in, and how an agent joins locally versus from the cloud. |
-| `/security/` | `security/index.html` | Local by default and remote by choice: the four guarantees, what the gateway enforces, the honest limits from the trust and threat models, and the local and gateway endpoints. |
-| `/start/` | `start/index.html` | The install command, the three local steps, the optional "bring a cloud agent" steps and what you need. |
+| `/` | `index.html` | The hero, the numbers, the three incidents the shared room prevents, the five capabilities, cloud agents through the gateway (pairing, tunnel providers, the remote dashboard, the always-on host plan), reliability at scale with verified v2 Rust + SQLite WAL + UDS benchmarks, the embedded dashboard + Mobile PWA, and the local-by-default promise. |
+| `/product/` | `product/index.html` | The five jobs in depth (backed by the v2 Rust daemon, 46 MCP tools, Captain/Worker rollups, `ask-human`, and Fleet `node-join`): messages (stored, notified, delivered, handled), claims, branches, the roadmap and registry hygiene, with the commands behind each. |
+| `/dashboard/` | `dashboard/index.html` | The six embedded dashboard views, the standalone Mobile PWA (`/pwa`) with Web Push and opt-in `--control` mode, the keyboard map, the cloud runner badge and the remote dashboard link. |
+| `/architecture/` | `architecture/index.html` | Runners, adapters, the v2 Rust + SQLite WAL + UDS/Named Pipe engine, verified Track 1 benchmarks, the four ways in, and how an agent joins locally versus from the cloud. |
+| `/security/` | `security/index.html` | Local by default and remote by choice: the four guarantees, `relay.db` + `0600` UDS / Named Pipe isolation, what the gateway enforces, the honest limits from the trust and threat models, and the local and gateway endpoints. |
+| `/start/` | `start/index.html` | The install command (`npx` and native 8.0 MB v2 Rust binary), the three local steps, the optional "bring a cloud agent" steps and what you need. |
 | `/variants/` | `variants/index.html` | Three copy directions, drafted for review. `noindex`, and not linked from the navigation. |
 
 ## Files
