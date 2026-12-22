@@ -136,8 +136,8 @@
           <text x="550" y="300">registry + presence</text>
         </g>
         <line x1="550" y1="324" x2="712" y2="324" stroke="rgba(255,255,255,.16)"/>
-        <text class="d-s inv" x="550" y="352">one private JSON</text>
-        <text class="d-s inv" x="550" y="372">ledger on disk</text>
+        <text class="d-s inv" x="550" y="352">SQLite WAL database</text>
+        <text class="d-s inv" x="550" y="372">relay.db on disk</text>
         <text class="d-s inv" x="550" y="400">single writer lease</text>
 
         <rect class="d-box" x="796" y="150" width="194" height="172"/>
@@ -183,7 +183,7 @@
           <text x="26" y="600">work-item tree</text><text x="190" y="600">registry + presence</text>
         </g>
         <line x1="26" y1="616" x2="334" y2="616" stroke="rgba(255,255,255,.16)"/>
-        <text class="d-s inv" style="font-size:11.5px" x="26" y="640">one private JSON ledger on disk</text>
+        <text class="d-s inv" style="font-size:11.5px" x="26" y="640">SQLite WAL database (relay.db)</text>
         <text class="d-s inv" style="font-size:11.5px" x="26" y="658">single writer lease</text>
         <path class="d-line ro" d="M180 676V720" marker-end="url(#twr)"/>
         <text class="d-note" x="192" y="704">reads</text>
@@ -264,6 +264,28 @@
       </table>
     </div>
     <p style="margin-top:14px;color:var(--muted);font-size:13px">Full details and the validation matrix are in the <a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/validation.md" style="color:var(--ink)">repository docs</a>.</p>
+  </div>
+</section>
+
+<section class="sec" id="v2-engine" aria-labelledby="v2-engine-title">
+  <div class="wrap">
+    <div class="sec-head rv">
+      <span class="sec-no" aria-hidden="true">03</span>
+      <h2 id="v2-engine-title">v2 Rust + SQLite WAL engine</h2>
+      <p>Agent Relay v2 compiles the store, push-first Unix Domain Socket (<code>0600</code>) / Windows Named Pipe daemon, Remote Gateway, Peer-Leader Fleet (<code>node-join</code>), 46-tool MCP server, and embedded Dashboard + Mobile PWA into a single 8.0 MB static Rust binary. For teams, <code>worker/</code> adds Cloudflare Durable Objects (<code>RoomDO</code>) and a 3-tier <code>SandboxProvider</code> (Lifo browser, Unkernel Wasm Linux, and Cloudflare Containers / Docker / SSH).</p>
+    </div>
+    <div class="tablewrap rv">
+      <table>
+        <caption>Verified v2 benchmarks (Apple Silicon macOS, release build, 1,400 agents / 9,000 seed messages)</caption>
+        <thead><tr><th scope="col">Workload</th><th scope="col">Result</th><th scope="col">Notes</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Group-commit burst (2,000 sends)</th><td data-label="Result">73,809.5 ops/s</td><td data-label="Notes">p50 10.357 ms / p99 25.978 ms via batched <code>GroupCommitWriter</code> transactions.</td></tr>
+          <tr><th scope="row">Mixed single-op SQLite WAL</th><td data-label="Result">13,422.7 ops/s</td><td data-label="Notes"><code>send</code> p50 0.045 ms / p99 0.148 ms; <code>claim</code> p99 0.112 ms; <code>ack</code> p50 0.026 ms.</td></tr>
+          <tr><th scope="row">Local UDS RPC &amp; CLI cold-start</th><td data-label="Result">0.05–0.12 ms / 4.87 ms</td><td data-label="Notes">UDS RPC p50 (<code>agents</code> 0.05 ms, <code>send</code> 0.12 ms); CLI <code>--help</code> 9.4x faster than Node.</td></tr>
+          <tr><th scope="row">Embedded Dashboard &amp; Remote RPC</th><td data-label="Result">1.40 ms / 11.18 ms p50</td><td data-label="Notes"><code>rust-embed</code> assets with <code>ETag</code> 304, <code>/api/v1/ws</code> push, and constant-time SHA-256 Bearer auth.</td></tr>
+        </tbody>
+      </table>
+    </div>
   </div>
 </section>
 

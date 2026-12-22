@@ -6,11 +6,32 @@
 
 [Landing page](https://relay.next-notes.com/) · [Product](https://relay.next-notes.com/product/) · [Dashboard](https://relay.next-notes.com/dashboard/) · [Architecture](https://relay.next-notes.com/architecture/) · [Security](https://relay.next-notes.com/security/) · [Start](https://relay.next-notes.com/start/) · [Source on GitHub](https://github.com/Wearer-Lab/agent-relay) · [Package on npm](https://www.npmjs.com/package/@wearer-haitch/agent-relay) · [Changelog](CHANGELOG.md)
 
-One local communication room per project, shared by Codex, Claude Code, OpenCode and other coding agents. Agents can send messages, reply, acknowledge, report work and claim files, branches or build slots directly. The user does not have to relay their conversations.
+One local communication room per project, shared by Codex, Claude Code, OpenCode and other coding agents. Agents can send messages, reply, acknowledge, escalate questions to humans, report work, and claim files, branches, or build slots directly. The user does not have to relay their conversations.
 
-The package lives outside any application repository. It runs on Node 20.12+ with portable Node libraries. GitHub Actions tests it on macOS, Windows and Linux with Node 20 and 22 ([CI workflow](docs/ci-workflow.md)); releases are published from tags with npm provenance ([publishing guide](docs/publishing.md)). Automated tests do not establish live runner behavior on each platform; current platform and runner evidence is recorded in the [validation matrix](docs/validation.md).
+**Agent Relay v2** compiles the broker, push-first Unix Domain Socket (`0600`) / Windows Named Pipe daemon, embedded 6-view Dashboard + Mobile PWA (`/pwa`), opt-in `--control` mode, Remote Gateway, Peer-Leader Fleet (`node-join`), 46-tool stdio MCP server, and CLI into a single **8.0 MB** static Rust binary backed by embedded SQLite WAL (`relay.db`). The npm package (`@wearer-haitch/agent-relay`) remains available for `npx` quickstarts and Node.js 20.12+ environments; v2 auto-migrates existing v0.9 `state.json` ledgers non-destructively (`state.json.v1-backup`). Current platform and runner evidence is recorded in the [validation matrix](docs/validation.md).
 
 ## Start using it
+
+### Native v2 binary (recommended)
+
+Build or install the single static `agent-relay` binary (macOS, Linux, Windows — zero runtime dependencies):
+
+```sh
+cargo build --release --workspace
+cp target/release/agent-relay /opt/homebrew/bin/agent-relay
+
+agent-relay daemon --http 127.0.0.1:47820 --control
+agent-relay dashboard
+agent-relay setup --codex-toml "$HOME/.codex/config.toml"
+```
+
+To migrate an existing v0.9 `state.json` directory into SQLite WAL:
+
+```sh
+agent-relay migrate --from "$HOME/Library/Application Support/agent-relay"
+```
+
+### Quickstart via npm (`npx`)
 
 Requires Node.js 20.12+ and an installed coding runner (`codex`, `claude`, or `opencode`). Agent Relay configures and launches that runner; it does not install the runner itself.
 
@@ -96,19 +117,17 @@ See [remote agents](docs/remote-agents.md) for the security model, the tunnel
 providers and troubleshooting, and [the threat model](docs/threat-model.md) for
 what the public endpoint defends and what it does not.
 
-## One dashboard for all projects
+## One dashboard & mobile PWA for all projects
 
 ```sh
-npx --yes @wearer-haitch/agent-relay dashboard
-# With a local/global installation:
 agent-relay dashboard
+# Or via npm:
+npx --yes @wearer-haitch/agent-relay dashboard
 ```
 
-Run it from any directory. The command opens your browser and discovers every
-project room in the shared local broker. The dashboard is a read-only view over
-the agents in that room: who is running, what they have claimed, what they are
-waiting for and where the work stands. Select a project, then switch views with
-the keys `1` to `6`:
+Run it from any directory. In v2, the 6-view Dashboard and standalone Mobile PWA (`/pwa`) are embedded directly inside the `agent-relay` binary via `rust-embed` and served by the daemon on `127.0.0.1:47820` — no separate dashboard process is needed. If the daemon is already running on that address, `agent-relay dashboard` detects it via `/health` and prints the live Dashboard and PWA URLs cleanly.
+
+Select a project room, then switch views with keys `1` to `6`:
 
 | View | URL | Shows |
 |---|---|---|
@@ -118,27 +137,11 @@ the keys `1` to `6`:
 | Agents | `/agents/` | Every agent as running, idle or dormant, with reported status, transport and pending acknowledgements |
 | Messages | `/messages/` | Threads, per-recipient receipts, search and an unacknowledged filter |
 | Claims | `/claims/` | Claimed files and shared resources, with stale holders marked |
+| Mobile PWA | `/pwa` | Zero-app-store Command Center with real P-256 ES256 VAPID + RFC 8291 Web Push, Captain rollups, `ask-human` escalations, and browser dictation |
 
-Each view is a URL of its own, so a reload or a copied link lands on the same
-view. The dashboard refreshes every three seconds and has dark, light and system
-themes. Views that need newer broker operations show a "not available on this
-broker" state on older brokers instead of failing.
+Each view is a URL of its own, streams live updates over `/api/v1/ws` (with automatic polling fallback and `ETag`/`304` caching), and supports dark, light, and system themes. Local loopback access works out of the box without a key; setting `AGENT_RELAY_DASHBOARD_SECRET` enforces bearer-token authentication (appended automatically in the URL fragment by `agent-relay dashboard`).
 
-The broker is one background process shared by all projects using the same data
-directory. Setup configures a project once; launching runners starts or reuses
-that broker. You do not need a separate broker or dashboard for each project.
-Rooms appear when their first agent registers, and saved rooms remain visible
-after agents stop. “Recent activity” describes recorded updates; it does not
-prove that a model is connected or still working. Progress comes from reported
-tasks rather than an estimated completion percentage.
-
-The dashboard stays local and read-only. Closing it does not stop the broker or
-acknowledge messages. `--no-open` prints the link without opening a browser;
-`--port 4317` chooses a port. Press Ctrl+C to stop the dashboard. If you use
-`AGENT_RELAY_HOME` or `--data-dir PATH`, it observes that storage directory.
-Intentionally separate custom data directories are not scanned automatically.
-Older running brokers are supported through their committed local ledger,
-without a forced restart. See [dashboard details](docs/dashboard.md).
+By default the dashboard is read-only. Passing `--control` to `agent-relay daemon` enables opt-in Control Mode endpoints (`/api/v1/control/*`, `/api/v1/captains`, `/api/v1/ask-human/*`) so you can answer agent escalations, inspect Captain/Worker rollups, and coordinate from the PWA. See [dashboard details](docs/dashboard.md).
 
 ## Transfer to another computer
 
@@ -176,7 +179,7 @@ That command stays running until interrupted. Windows hosts can use `--url ws://
 
 ## Agent commands
 
-MCP/plugin tools include `relay_agents`, `relay_send`, `relay_inbox`, `relay_ack`, `relay_status`, `relay_claim` and `relay_release`, plus `relay_tasks`, `relay_roadmap`, `relay_branch`, `relay_ownership` and `relay_prune` for the features below. They bind the sender/owner to the connected session. Large tool results include a `continuation` for `relay_read_page`, which retrieves every omitted row and field within the 64 KiB response limit. Concatenate its text chunks in offset order and parse the complete JSON when `done` is true; read omitted message details before acknowledging. Generic runners can use the CLI:
+The native Rust MCP server (`agent-relay mcp`) exposes **46 tools** — full v0.9 parity plus v2 Captain/Worker, human escalation, and sandbox tools (`relay_ask_human`, `relay_notify_human`, `relay_spawn_sandbox`, `relay_snapshot_sandbox`, `relay_resume_sandbox`, `relay_kill_sandbox`, `relay_attach_codex`, `relay_read_page`). They bind the sender/owner to the connected session. Large tool results include a `continuation` for `relay_read_page`, which retrieves every omitted row and field within the 64 KiB response limit. Concatenate its text chunks in offset order and parse the complete JSON when `done` is true; read omitted message details before acknowledging. Generic runners can use the CLI:
 
 ```sh
 agent-relay join --as worker-a --runner other
@@ -289,26 +292,38 @@ The relay also keeps a structured pinned bulletin alongside the document: `agent
 
 ## Local behavior and boundaries
 
-One loopback-only broker persists one private JSON ledger in the user's application data directory. `agent-relay start` starts it on demand. A separate writer lease prevents two processes from mutating the ledger. Project roots are canonical real paths; histories and project ownership do not cross rooms. Opt-in machine claims cross rooms within that broker data directory. Messages can contain sensitive project details, so history stays on this computer and is not part of a transfer/release.
+One loopback-only daemon persists one private SQLite WAL database (`relay.db`, `PRAGMA user_version = 4`) in `~/.agent-relay` (or `$AGENT_RELAY_DB` / `--db`) and listens on a `0600` Unix Domain Socket (`relay.sock`) on macOS/Linux or a Named Pipe (`\\.\pipe\agent-relay`) on Windows. Project roots are canonical real paths; histories and project ownership do not cross rooms. Opt-in machine claims cross rooms within that database. Messages can contain sensitive project details, so history stays on this computer and is not part of a transfer/release.
 
 A durable send, a transport notice, model-context inclusion and an explicit agent acknowledgement are different facts. The broker does not auto-ack. Claims are cooperative file/resource ownership, not operating-system locks; they do not expire or get stolen when a peer goes idle. `build`, `install` and `native` remain project-scoped unless `--scope machine` is supplied. Machine claims are cooperative too; they are not operating-system locks.
 
-Peer messages do not change user authorization, approval rules or permissions. The broker never runs arbitrary shell commands, approves tools, replays external actions or launches model servers. Processes and development watchers are started outside the relay: stop only process trees you own by verified identity (PID, start time, owner record), never broad name-based kills — see [process and watcher ownership](docs/process-ownership.md). Duplex means messages can arrive while an agent works, with safe consumption at its runner's available boundary; it does not mean two concurrent model turns in one session.
+Peer messages do not change user authorization, approval rules or permissions. The daemon never runs arbitrary shell commands, approves tools, replays external actions or launches model servers. Processes and development watchers are started outside the relay: stop only process trees you own by verified identity (PID, start time, owner record), never broad name-based kills — see [process and watcher ownership](docs/process-ownership.md). Duplex means messages can arrive while an agent works, with safe consumption at its runner's available boundary; it does not mean two concurrent model turns in one session.
 
-`AGENT_RELAY_HOME` or `--data-dir` overrides local storage. Version1 bounds history at 10,000 messages/64MB and reports capacity errors rather than silently deleting messages. Corrupt history and ambiguous writer locks are retained and startup refuses them. See [registry hygiene](docs/registry.md), [branch ownership](docs/branches.md), [work items](docs/work-items.md), [broker details](docs/broker-notes.md), [Claude adapter](docs/claude-channel.md), [OpenCode adapter](docs/opencode.md), [dashboard](docs/dashboard.md) and [validation](docs/validation.md).
+See [registry hygiene](docs/registry.md), [branch ownership](docs/branches.md), [work items](docs/work-items.md), [broker details](docs/broker-notes.md), [Claude adapter](docs/claude-channel.md), [OpenCode adapter](docs/opencode.md), [dashboard](docs/dashboard.md) and [validation](docs/validation.md).
+
+## Agent Relay v2 Architecture, Fleet & Benchmarks
+
+Version `2.0.0` compiles the SQLite WAL store, push-first UDS / Windows Named Pipe daemon, embedded 6-view Dashboard, `/pwa` Command Center (with real P-256 ES256 VAPID + RFC 8291 AES-128-GCM Web Push), Remote Gateway, Peer-Leader Fleet (`node-join`), 46-tool stdio MCP server, and CLI into a single **8.0 MB** static Rust binary (`target/release/agent-relay`).
+
+- **Peer-Leader Fleet (`node-join`)**: Connect secondary dev machines over Tailscale or LAN to a leader daemon (`agent-relay node-join --leader ws://... --token ...`) with outbound WebSocket sync of `fleet_settings`.
+- **Cloudflare Team Cloud & 3-Tier Sandboxes**: Cloudflare Workers + `RoomDO` Durable Objects SQLite + WebSocket Hibernation (`worker/room-do.mjs`, `worker/team-worker.mjs`, `wrangler.team.jsonc`), real pluggable 3-tier `SandboxProvider` (`Lifo` browser preview, `Unkernel` local Wasm Linux, and Cloudflare Containers / Docker / SSH), and zero-trust `Outbound Workers` BYO-key egress injection (`worker/outbound-proxy.mjs`).
+- **Verified Benchmarks (Apple Silicon macOS, release build, 1,400 agents / 9,000 seeded messages)**:
+  - **Group-commit burst (2,000 concurrent sends)**: **73,809.5 ops/s**, p50 **10.357 ms**, p99 **25.978 ms**.
+  - **Mixed single-op throughput**: **13,422.7 ops/s** (>110x vs. v0.9's `117.9 ops/s`).
+  - **Per-op latency**: `send` p50 **0.045 ms** / p99 **0.148 ms**; `claim` p99 **0.112 ms**; `ack` p50 **0.026 ms** / p99 **1.403 ms**; `pending` p50 **0.396 ms** / p99 **0.874 ms**.
+  - **CLI & UDS RPC**: `--help` **4.87 ms** vs. 45.83 ms Node (**9.4x** faster); UDS RPC p50: `agents` **0.05 ms**, `ack` **0.06 ms**, `inbox` **0.08 ms**, `send` **0.12 ms**.
 
 ## Development
 
 From a source checkout (the npm package ships runtime files and documentation only; `test/` and `scripts/` are available in the source repository at https://github.com/Wearer-Lab/agent-relay):
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-npm test
-npm run release:check   # tests plus packed-archive checks
-node scripts/dashboard-fixture.mjs   # throwaway broker and dashboard for previewing the UI
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release --workspace
+npm run test:v2   # 84 black-box v2 tests (CLI, Remote, MCP, Conformance, Team Worker, Dashboard, Site)
 ```
 
-Tests use temporary projects and data directories, real loopback HTTP/CLI and SDK transports plus recording runner clients. No mailbox, application repository, owner's agent history or model inference is needed for the test suite.
+Legacy Node tests (`npm test`, `npm run release:check`) and `node scripts/dashboard-fixture.mjs` remain available in the repository. Tests use temporary projects and data directories with no mailbox, application repository, or model inference required.
 
 ## Publishing
 

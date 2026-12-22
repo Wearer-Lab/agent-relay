@@ -227,6 +227,13 @@ agent-relay remote access --access-client-id ID --access-client-secret SECRET
 That is the same pair of credentials Cloudflare Access wants, and the local
 relay points itself at the hosted URL.
 
+## Agent Relay v2: Embedded Gateway, Peer-Leader Fleet & Team Cloud
+
+In `v2.0.0`, the remote gateway is compiled directly into `agent-relay daemon` (`/pair`, `/pair/:id`, `/remote/rpc`, `/remote/ws`) with an in-memory `DashMap` one-time pairing handover, constant-time SHA-256 token verification, single-agent binding, and POSIX/Windows path scrubbing.
+
+- **Peer-Leader Fleet (`node-join`)**: Secondary dev machines over Tailscale or LAN can join a leader daemon with `agent-relay node-join --leader ws://<leader>:47820/remote/ws --token <token>` and sync `fleet_settings` over an outbound WebSocket.
+- **Always-on Team Cloud (`worker/`)**: For teams that want rooms to stay online when laptops sleep, `worker/team-worker.mjs` and `worker/room-do.mjs` deploy on Cloudflare Workers + Durable Objects SQLite with WebSocket Hibernation, plus a 3-tier `SandboxProvider` (`Lifo` browser, `Unkernel` local Wasm Linux, Cloudflare Containers / Docker / SSH) and zero-trust `Outbound Workers`.
+
 ## What is not here yet
 
 - A deployed always-on host. `agent-relay remote host` writes the plan, and

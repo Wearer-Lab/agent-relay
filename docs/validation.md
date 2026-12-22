@@ -1,5 +1,24 @@
 # Validation
 
+## Agent Relay v2.0.0 validation (Rust + SQLite WAL + UDS/Named Pipes)
+
+Run the v2 verification suite from a source checkout:
+
+```sh
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release --workspace
+npm run test:v2
+```
+
+Verified on Apple Silicon macOS (2026-12-21, release binary `8.0 MB`):
+
+- **Rust workspace**: `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), `cargo test --workspace` (**19/19** passing across `relay-core`, `relay-store`, `relay-daemon`, `relay-mcp`, `relay-cli`).
+- **Black-box v2 suite (`npm run test:v2`)**: **84/84** passing across CLI, Remote Gateway, MCP (46 tools), Conformance, Team Worker (`RoomDO` + `Lifo`/`Unkernel`/`SandboxProvider` + `Outbound Workers`), Embedded Dashboard, and static website (`test/site.test.mjs`).
+- **Live macOS E2E**: **65/65** CLI & MCP commands verified against a live SQLite WAL store + **17/17** live daemon, UDS (`0600`), HTTP, Dashboard, PWA (`/pwa`), P-256 ES256 VAPID + RFC 8291 Web Push, `--control` (`ask-human`, `/api/v1/captains`), Remote Gateway (`/pair`), Fleet (`node-join`), and `watch` checks passing.
+
+## Legacy v0.9 npm validation
+
 Run the repeatable release checks:
 
 ```sh

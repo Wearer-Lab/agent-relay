@@ -359,3 +359,11 @@ The published package ships neither the tests nor the fixtures.
   trust boundary: a local agent runs with the user's own rights.
 - The cloud environment itself, which holds the token and decides what the
   agent may read.
+
+## Agent Relay v2 Rust Gateway & Cloud Sandbox Controls
+
+In `v2.0.0`, the remote gateway is compiled directly into `crates/relay-daemon` (`/remote/rpc`, `/remote/ws`, `/pair`, `/pair/:id`) and `crates/relay-core/src/security.rs`, preserving every mitigation above:
+
+- Constant-time SHA-256 token verification (`subtle::ConstantTimeEq`), single-agent token binding (`bind_token_agent`), `ALLOWED_REMOTE_OPS`, `force_release` refusal, POSIX/Windows path scrubbing (`scrub_paths`), per-token/per-IP token-bucket rate limiting (`429` + `Retry-After`), CF-Access header verification, and an in-memory `DashMap` one-time pairing handover (eliminating `remote-handover.sock` and on-disk plaintext tokens).
+- Local IPC uses a `0600` Unix Domain Socket (`relay.sock`) on macOS/Linux and a local Named Pipe (`\\.\pipe\agent-relay`) on Windows. The embedded dashboard runs read-only by default on `127.0.0.1:47820` (with optional `AGENT_RELAY_DASHBOARD_SECRET` bearer enforcement), while `--control` is strictly opt-in. Mobile PWA Web Push uses real P-256 ES256 VAPID signatures (RFC 8292) and AES-128-GCM payload encryption (RFC 8291).
+- In Team Cloud (`worker/sandbox-provider.mjs` + `worker/outbound-proxy.mjs`), `assertToSCompliantMode` rejects injecting personal Claude/Codex OAuth tokens into remote sandboxes, real `Lifo` (browser) and `Unkernel` (Wasm Linux) providers isolate execution, and `Outbound Workers` inject BYO API keys only for allowlisted LLM API hosts.

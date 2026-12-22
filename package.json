@@ -11,6 +11,7 @@
   },
   "scripts": {
     "test": "node --test --test-timeout=300000",
+    "test:v2": "AGENT_RELAY_BIN=target/release/agent-relay node --test test/v2-cli.test.mjs test/v2-remote.test.mjs test/v2-mcp.test.mjs test/v2-conformance.test.mjs test/team-worker.test.mjs test/dashboard.test.mjs test/dashboard-views.test.mjs test/dashboard-polish.test.mjs test/theme.test.mjs test/site.test.mjs",
     "start": "node bin/agent-relay.mjs start",
     "clean:macos": "node scripts/clean-macos-files.mjs",
     "release:check": "node scripts/release-check.mjs",

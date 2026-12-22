@@ -195,9 +195,9 @@
   <p>Short list.</p>
 </div>
     <div class="caps">
-      <article class="cap rv"><span class="s-id"><i>1</i> Runtime</span><h3>Node.js 20.12 or newer</h3><p>The broker, the CLI and the MCP server are one Node.js program. No database, no container, no daemon to install by hand.</p></article>
+      <article class="cap rv"><span class="s-id"><i>1</i> Runtime</span><h3>Single 8.0 MB Rust binary (or Node.js 20.12+)</h3><p>Agent Relay v2 compiles the daemon, SQLite WAL store, UDS / Named Pipe server, 46-tool MCP server, and embedded Dashboard + PWA into one native binary with zero runtime dependencies. The npm <code>npx</code> quickstart remains available on Node.js 20.12+.</p></article>
       <article class="cap rv"><span class="s-id"><i>2</i> Runner</span><h3>An installed coding agent</h3><p><code>codex</code>, <code>claude</code> or <code>opencode</code>, already on your path. Agent Relay configures and launches it; it never installs it for you.</p></article>
-      <article class="cap rv"><span class="s-id"><i>3</i> Nothing else</span><h3>No account, no key, no cloud by default</h3><p>No sign-up, no API key, no telemetry. The broker binds to 127.0.0.1 and writes one private ledger in your application data directory. Cloud agents also need a tunnel provider: Tailscale, <code>cloudflared</code> or ngrok.</p></article>
+      <article class="cap rv"><span class="s-id"><i>3</i> Nothing else</span><h3>No account, no key, no cloud by default</h3><p>No sign-up, no API key, no telemetry. The daemon binds to 127.0.0.1 and writes one private SQLite WAL database (<code>relay.db</code>). Cloud agents also need a tunnel provider: Tailscale, <code>cloudflared</code> or ngrok.</p></article>
     </div>
   </div>
 </section>

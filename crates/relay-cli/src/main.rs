@@ -1,0 +1,1240 @@
+mod setup;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::Command;
+
+use clap::{Parser, Subcommand};
+use futures_util::StreamExt;
+use relay_core::{AgentRole, ClaimScope, Urgency};
+use relay_store::RelayStore;
+use serde_json::{json, Value};
+use sysinfo::{Disks, System};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+#[derive(Parser)]
+#[command(name = "agent-relay", version, about = "Agent Relay v2 — Rust + SQLite WAL + UDS/WS + Cloudflare Team Cloud")]
+struct Cli {
+    /// Path to relay.db
+    #[arg(long, env = "AGENT_RELAY_DB", default_value = ".agent-relay/relay.db")]
+    db: PathBuf,
+
+    /// Path to local Unix Domain Socket / Windows Named Pipe
+    #[arg(long, env = "AGENT_RELAY_SOCK", default_value = ".agent-relay/relay.sock")]
+    uds: PathBuf,
+
+    /// Auto-spawn local daemon via UDS/Named Pipe when not running
+    #[arg(long, env = "AGENT_RELAY_AUTO_SPAWN", default_value_t = false)]
+    auto_spawn: bool,
+
+    /// Optional remote/Team Cloud URL (switches CLI seamlessly to HTTPS/WS mode)
+    #[arg(long, env = "AGENT_RELAY_URL")]
+    url: Option<String>,
+
+    /// Bearer token for remote/Team Cloud mode
+    #[arg(long, env = "AGENT_RELAY_TOKEN")]
+    token: Option<String>,
+
+    /// Project room path
+    #[arg(long, env = "AGENT_RELAY_PROJECT", default_value = ".")]
+    project: String,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Start the unified UDS + HTTP/WS + Embedded Dashboard + PWA daemon
+    Daemon {
+        #[arg(long, default_value = "127.0.0.1:47820")]
+        http: SocketAddr,
+        /// Enable opt-in interactive Command Center controls
+        #[arg(long, default_value_t = false)]
+        control: bool,
+    },
+    /// Native OS hardware gate (<2ms CPU/RAM/swap/load/disk check with cloud spillover hint)
+    Gate {
+        /// Maximum swap used in GiB before failing gate
+        #[arg(long)]
+        max_swap_gb: Option<f64>,
+        /// Maximum 1-minute load average before failing gate
+        #[arg(long)]
+        max_load: Option<f64>,
+        /// Minimum free disk space in GiB before failing gate
+        #[arg(long)]
+        min_free_gb: Option<f64>,
+        /// Filesystem path to check free disk space on
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
+    /// Idempotently configure AGENTS.md, CLAUDE.md, .mcp.json, OpenCode plugin, and Codex TOML
+    Setup {
+        #[arg(long)]
+        codex_toml: Option<PathBuf>,
+    },
+    /// Diagnostics and health check for SQLite WAL, UDS, git worktrees, and remote endpoint
+    Doctor,
+    /// Migrate legacy v0.9 state.json (+ remote-tokens.json) into relay.db non-destructively
+    Migrate {
+        #[arg(long)]
+        from: PathBuf,
+    },
+    /// Register an agent in the room (alias: join)
+    #[command(alias = "join")]
+    Register {
+        agent_id: String,
+        #[arg(long, default_value = "worker")]
+        role: String,
+        #[arg(long)]
+        parent: Option<String>,
+        #[arg(long)]
+        runner: Option<String>,
+        #[arg(long)]
+        session_id: Option<String>,
+    },
+    /// List agents in the room
+    Agents,
+    /// Mark agent dormant or retired
+    Leave {
+        agent_id: String,
+        #[arg(long, default_value_t = false)]
+        retire: bool,
+    },
+    /// Prune retired/ephemeral agents holding no claims or open work
+    Prune,
+    /// Send a durable message (supports optional --attach <file>, --summary, --message-id)
+    Send {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        body: String,
+        #[arg(long)]
+        attach: Option<PathBuf>,
+        #[arg(long)]
+        summary: Option<String>,
+        #[arg(long, alias = "id")]
+        message_id: Option<String>,
+    },
+    /// Fetch a content-addressed attachment by SHA-256
+    Fetch {
+        sha256: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Audit attachment hashes in SQLite against files on disk
+    AuditAttachments,
+    /// Fetch unread messages for an agent
+    Inbox {
+        agent_id: String,
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// Acknowledge handled messages up to cursor
+    Ack {
+        agent_id: String,
+        #[arg(long, default_value_t = i64::MAX)]
+        through: i64,
+        #[arg(long)]
+        nonce: Option<String>,
+    },
+    /// Show SQL-aggregated pending backlog breakdown
+    Pending,
+    /// Claim a file, branch, or machine resource (e.g. --scope machine browser)
+    Claim {
+        #[arg(long)]
+        agent: String,
+        #[arg(long, default_value = "project")]
+        scope: String,
+        resource: String,
+    },
+    /// Release a held claim
+    Release {
+        #[arg(long)]
+        agent: String,
+        #[arg(long, default_value = "project")]
+        scope: String,
+        resource: String,
+        #[arg(long, default_value_t = false)]
+        force: bool,
+    },
+    /// Request or respond to a claim handoff
+    Handoff {
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: Option<String>,
+        #[arg(long)]
+        resource: Option<String>,
+        #[arg(long)]
+        respond_id: Option<String>,
+        #[arg(long)]
+        responder: Option<String>,
+        #[arg(long, default_value_t = true)]
+        accept: bool,
+    },
+    /// Show local git worktree + branch ownership (zero GitHub API calls)
+    Ownership,
+    /// Import a Markdown roadmap file into the work tree
+    WorkImport {
+        file: PathBuf,
+    },
+    /// List work items and recursive CTE progress rollup (alias: work)
+    #[command(alias = "work")]
+    Tasks,
+    /// Compact old acked messages to JSONL and vacuum SQLite
+    Compact {
+        #[arg(long, default_value_t = 14)]
+        days: i64,
+    },
+    /// Export full room state as JSON
+    Export,
+    /// Issue a scoped remote/team bearer token (stored only as SHA-256 hash)
+    TokenIssue {
+        #[arg(long, default_value = "collaborator")]
+        role: String,
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Escalate a decision/blocker to the human inbox
+    AskHuman {
+        #[arg(long)]
+        from: String,
+        #[arg(long, default_value = "decision")]
+        urgency: String,
+        #[arg(long)]
+        title: String,
+        body: String,
+    },
+    /// Stream live room events over UDS (or remote WebSocket when AGENT_RELAY_URL is set)
+    Watch {
+        #[arg(long, default_value = "watcher")]
+        agent: String,
+    },
+    /// Join a Peer-Leader daemon as a fleet node (Phase 9)
+    NodeJoin {
+        leader_ws_url: String,
+        #[arg(long, default_value = "node-local")]
+        node_id: String,
+        #[arg(long, default_value_t = false)]
+        once: bool,
+    },
+    /// Launch daemon (if needed), register agent, and optionally exec runner (codex|claude|opencode)
+    Launch {
+        agent_id: String,
+        #[arg(long, default_value = "worker")]
+        role: String,
+        #[arg(long)]
+        runner: Option<String>,
+        /// Actually spawn the runner command in the foreground
+        #[arg(long, default_value_t = false)]
+        exec: bool,
+        #[arg(long, default_value = "127.0.0.1:47820")]
+        http: SocketAddr,
+    },
+    /// Start the embedded Dashboard + PWA HTTP/WS server
+    Dashboard {
+        #[arg(long, default_value = "127.0.0.1:47820")]
+        http: SocketAddr,
+        #[arg(long, default_value_t = false)]
+        control: bool,
+    },
+    /// View, update, or acknowledge the room bulletin
+    Bulletin {
+        #[arg(long)]
+        set: Option<String>,
+        #[arg(long, default_value = "captain")]
+        author: String,
+        #[arg(long)]
+        ack_agent: Option<String>,
+        #[arg(long)]
+        revision: Option<i64>,
+    },
+    /// Show messages sent by an agent with delivery/ack counts
+    Outbox {
+        agent_id: String,
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// Show delivery receipt for a specific message cursor
+    Receipt {
+        cursor: i64,
+    },
+    /// Show recent room message history
+    History {
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+    },
+    /// Restore room state from a JSON export snapshot file
+    Restore {
+        file: PathBuf,
+    },
+    /// Show SQLite WAL storage usage and table row counts
+    Usage,
+    /// Atomically narrow a broad held claim to a child resource path
+    ClaimNarrow {
+        #[arg(long)]
+        agent: String,
+        #[arg(long, default_value = "project")]
+        scope: String,
+        #[arg(long)]
+        parent: String,
+        #[arg(long)]
+        child: String,
+    },
+    /// Remote gateway management: status | tokens | approve | deny | revoke | host | persist | tunnel | on | off | add | test | dashboard | access | room-add
+    Remote {
+        /// Sub-action: status | tokens | approve | deny | revoke | host | persist | tunnel | on | off | add | test | dashboard | access | room-add
+        action: String,
+        #[arg(long, default_value = "relay.example.com")]
+        hostname: String,
+        #[arg(long, default_value = "cloudflare")]
+        provider: String,
+        #[arg(long, default_value_t = 47820)]
+        port: u16,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        prefix: Option<String>,
+        #[arg(long, default_value = "collaborator")]
+        role: String,
+        #[arg(long)]
+        alias: Option<String>,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Manage or attach sandboxes (`sandbox attach|exec|list`)
+    Sandbox {
+        /// Action: attach | exec | list
+        action: String,
+        /// Target in `docker:<container>` or `ssh:<user@host>` format
+        #[arg(long)]
+        target: Option<String>,
+        /// Shell command to execute in sandbox
+        #[arg(long, default_value = "true")]
+        command: String,
+    },
+    /// Execute or attach a local Docker/SSH sandbox (alias for `sandbox attach`)
+    #[command(alias = "sandbox-attach")]
+    SandboxExec {
+        /// Target in `docker:<container>` or `ssh:<user@host>` format
+        target: String,
+        command: String,
+    },
+    /// Update agent status, role, or parent link
+    Status {
+        agent_id: String,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value = "worker")]
+        role: String,
+        #[arg(long)]
+        parent: Option<String>,
+    },
+    /// Permanently retire an agent from the room
+    Retire {
+        agent_id: String,
+    },
+    /// Show open blockers and pending handoffs
+    Blocked,
+    /// Claim or list branch ownership (alias: branch)
+    #[command(alias = "branch")]
+    Branches {
+        #[arg(long)]
+        claim: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Detect git repository common-dir group_id for worktree coordination
+    DetectGroup,
+    /// List all agents across rooms sharing a git group_id
+    GroupAgents {
+        #[arg(long)]
+        group_id: Option<String>,
+    },
+    /// Request a follow-up on a delivered/unacked message cursor
+    Followup {
+        #[arg(long)]
+        cursor: i64,
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// List all handoffs in the room
+    Handoffs,
+    /// Request a direction-locked claim handoff
+    HandoffRequest {
+        #[arg(long)]
+        from: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        reason: Option<String>,
+        resources: Vec<String>,
+    },
+    /// Respond to a pending claim handoff
+    HandoffRespond {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        responder: String,
+        #[arg(long, default_value_t = true)]
+        accept: bool,
+    },
+    /// Cancel pending handoffs whose sender is no longer live
+    HandoffCancelOrphan,
+    /// Register or list local agent PIDs with native OS liveness
+    Processes {
+        #[arg(long, default_value_t = false)]
+        register: bool,
+        #[arg(long)]
+        pid: Option<i64>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        command: Option<String>,
+    },
+    /// Create or update a work item
+    TaskUpsert {
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        parent_id: Option<String>,
+        #[arg(long, default_value = "task")]
+        kind: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "open")]
+        state: String,
+        #[arg(long)]
+        owner: Option<String>,
+        #[arg(long)]
+        branch: Option<String>,
+    },
+    /// Mark a work item complete
+    TaskComplete {
+        #[arg(long)]
+        id: String,
+    },
+    /// Reconcile/mark a message cursor as notified
+    Reconcile {
+        #[arg(long)]
+        cursor: i64,
+        #[arg(long)]
+        agent: String,
+        #[arg(long, default_value = "codex-reconciled")]
+        adapter: String,
+    },
+    /// Print version (pass --detail for structured JSON)
+    Version {
+        #[arg(long, default_value_t = false)]
+        detail: bool,
+    },
+    /// Diagnose a Codex App Server socket or WebSocket endpoint without launching anything
+    DiagnoseCodex {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+    },
+    /// Start stdio MCP server (pass --channel for Claude Channel push)
+    Mcp {
+        #[arg(long, default_value_t = false)]
+        channel: bool,
+        #[arg(long)]
+        agent: Option<String>,
+    },
+}
+
+fn local_http_origin(port: u16) -> String {
+    let scheme = "http";
+    format!("{scheme}://127.0.0.1:{port}")
+}
+
+/// Automatic first-run upgrade: if legacy `state.json` exists next to `relay.db` and `relay.db` does not exist yet,
+/// migrate automatically while preserving `state.json.v1-backup`.
+fn auto_migrate_if_needed(db_path: &PathBuf) {
+    if db_path.exists() {
+        return;
+    }
+    if let Some(parent) = db_path.parent() {
+        let legacy = parent.join("state.json");
+        if legacy.exists() {
+            if let Ok(store) = RelayStore::open(db_path) {
+                let _ = store.migrate_from_v1_full(&legacy);
+            }
+        }
+    }
+}
+
+async fn remote_http_rpc(base_url: &str, token: Option<&str>, payload: &Value) -> anyhow::Result<Value> {
+    let client = reqwest::Client::new();
+    let endpoint = format!("{}/remote/rpc", base_url.trim_end_matches('/'));
+    let mut req = client.post(endpoint).json(payload);
+    if let Some(tok) = token {
+        req = req.bearer_auth(tok);
+    }
+    let resp: Value = req.send().await?.json().await?;
+    Ok(resp)
+}
+
+async fn remote_ws_watch(base_url: &str, token: Option<&str>) -> anyhow::Result<()> {
+    let trimmed = base_url.trim_end_matches('/');
+    let ws_base = if let Some(rest) = trimmed.strip_prefix("https:") {
+        format!("wss:{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http:") {
+        format!("ws:{rest}")
+    } else {
+        trimmed.to_string()
+    };
+    let ws_url = if token.is_some() {
+        format!("{ws_base}/remote/ws")
+    } else {
+        format!("{ws_base}/api/v1/ws")
+    };
+    let mut req = ws_url.into_client_request()?;
+    if let Some(tok) = token {
+        req.headers_mut().insert("Authorization", format!("Bearer {tok}").parse()?);
+    }
+    let (ws_stream, _) = tokio_tungstenite::connect_async(req).await?;
+    let (_, mut read) = ws_stream.split();
+    while let Some(Ok(msg)) = read.next().await {
+        if let WsMsg::Text(txt) = msg {
+            println!("{txt}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    if std::env::var_os("RUST_LOG").is_some()
+        || matches!(cli.command, Commands::Daemon { .. } | Commands::Dashboard { .. })
+    {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
+    auto_migrate_if_needed(&cli.db);
+
+    // Seamless endpoint switching when AGENT_RELAY_URL is set (Phase 10: RPC, Watch WS, and MCP)
+    if let Some(ref remote_url) = cli.url {
+        match &cli.command {
+            Commands::Watch { .. } => {
+                remote_ws_watch(remote_url, cli.token.as_deref()).await?;
+                return Ok(());
+            }
+            Commands::Mcp { channel, agent } => {
+                relay_mcp::run_stdio_mcp(
+                    cli.db,
+                    cli.project,
+                    Some(cli.uds),
+                    Some(remote_url.clone()),
+                    cli.token.clone(),
+                    *channel,
+                    agent.clone(),
+                )
+                .await?;
+                return Ok(());
+            }
+            _ => {
+                let maybe_payload = match &cli.command {
+                    Commands::Register { agent_id, role, parent, runner, session_id } => Some(json!({
+                        "op": "register", "project": cli.project,
+                        "params": { "agentId": agent_id, "role": role, "parentAgentId": parent, "runner": runner, "sessionId": session_id }
+                    })),
+                    Commands::Agents => Some(json!({ "op": "agents", "project": cli.project, "params": {} })),
+                    Commands::Pending => Some(json!({ "op": "pending", "project": cli.project, "params": {} })),
+                    Commands::Send { from, to, body, .. } => Some(json!({ "op": "send", "project": cli.project, "params": { "from": from, "to": to, "body": body } })),
+                    Commands::Inbox { agent_id, limit } => Some(json!({ "op": "inbox", "project": cli.project, "params": { "agentId": agent_id, "limit": limit } })),
+                    Commands::Ack { agent_id, through, nonce } => Some(json!({ "op": "ack", "project": cli.project, "params": { "agentId": agent_id, "through": through, "sessionNonce": nonce } })),
+                    Commands::Claim { agent, scope, resource } => Some(json!({ "op": "claim", "project": cli.project, "params": { "agentId": agent, "scope": scope, "resource": resource } })),
+                    Commands::Release { agent, scope, resource, force } => Some(json!({ "op": "release", "project": cli.project, "params": { "agentId": agent, "scope": scope, "resource": resource, "force": force } })),
+                    Commands::AskHuman { from, urgency, title, body } => Some(json!({ "op": "ask_human", "project": cli.project, "params": { "from": from, "urgency": urgency, "title": title, "body": body } })),
+                    Commands::Tasks => Some(json!({ "op": "work_list", "project": cli.project, "params": {} })),
+                    Commands::History { limit } => Some(json!({ "op": "history", "project": cli.project, "params": { "limit": limit } })),
+                    Commands::Outbox { agent_id, limit } => Some(json!({ "op": "outbox", "project": cli.project, "params": { "from": agent_id, "limit": limit } })),
+                    Commands::Receipt { cursor } => Some(json!({ "op": "receipt", "project": cli.project, "params": { "cursor": cursor } })),
+                    _ => None,
+                };
+                if let Some(payload) = maybe_payload {
+                    let res = remote_http_rpc(remote_url, cli.token.as_deref(), &payload).await?;
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    match cli.command {
+        Commands::Daemon { http, control } => {
+            relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
+        }
+        Commands::Gate { max_swap_gb, max_load, min_free_gb, path } => {
+            let mut sys = System::new_all();
+            sys.refresh_memory();
+            let total_mb = sys.total_memory() / (1024 * 1024);
+            let avail_mb = sys.available_memory() / (1024 * 1024);
+            let used_swap_gb = sys.used_swap() as f64 / (1024.0 * 1024.0 * 1024.0);
+            let load_avg = System::load_average().one;
+            let cpus = sys.cpus().len();
+
+            let canon = std::fs::canonicalize(&path).unwrap_or(path.clone());
+            let disks = Disks::new_with_refreshed_list();
+            let free_disk_gb = disks
+                .list()
+                .iter()
+                .filter(|d| canon.starts_with(d.mount_point()))
+                .max_by_key(|d| d.mount_point().as_os_str().len())
+                .map(|d| d.available_space() as f64 / (1024.0 * 1024.0 * 1024.0))
+                .unwrap_or(0.0);
+
+            let mut reasons = Vec::new();
+            if let Some(limit) = max_swap_gb {
+                if used_swap_gb > limit {
+                    reasons.push(format!("swap {used_swap_gb:.2} GiB exceeds --max-swap-gb {limit:.2}"));
+                }
+            }
+            if let Some(limit) = max_load {
+                if load_avg > limit {
+                    reasons.push(format!("load {load_avg:.2} exceeds --max-load {limit:.2}"));
+                }
+            }
+            if let Some(limit) = min_free_gb {
+                if free_disk_gb < limit {
+                    reasons.push(format!("free disk {free_disk_gb:.2} GiB below --min-free-gb {limit:.2}"));
+                }
+            }
+
+            let ok = reasons.is_empty();
+            let recommend_cloud = !ok || avail_mb < 2048 || cpus <= 2;
+            println!(
+                "{}",
+                json!({
+                    "ok": ok,
+                    "cpus": cpus,
+                    "totalMemoryMb": total_mb,
+                    "availableMemoryMb": avail_mb,
+                    "usedSwapGb": (used_swap_gb * 100.0).round() / 100.0,
+                    "loadAvg1m": (load_avg * 100.0).round() / 100.0,
+                    "freeDiskGb": (free_disk_gb * 100.0).round() / 100.0,
+                    "path": canon.display().to_string(),
+                    "recommendCloudSpillover": recommend_cloud,
+                    "breaches": reasons
+                })
+            );
+            if !ok {
+                std::process::exit(1);
+            }
+        }
+        Commands::Setup { codex_toml } => {
+            let res = setup::run_setup(std::path::Path::new(&cli.project), codex_toml.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::Doctor => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let usage = store.usage_stats(&room.id)?;
+            let uds_live = cli.uds.exists();
+            println!(
+                "{}",
+                json!({
+                    "ok": true,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "storage": "sqlite-wal",
+                    "udsSocketExists": uds_live,
+                    "usage": usage
+                })
+            );
+        }
+        Commands::Migrate { from } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let rep = store.migrate_from_v1_full(&from)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        Commands::Register { agent_id, role, parent, runner, session_id } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let agent = store.register_agent_checked(
+                &room.id, &agent_id, runner.as_deref(), session_id.as_deref(),
+                AgentRole::parse(&role), parent.as_deref(), None, false, None, false,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&agent)?);
+        }
+        Commands::Agents => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&store.list_agents(&room.id)?)?);
+        }
+        Commands::Leave { agent_id, retire } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let ok = store.leave_or_retire(&room.id, &agent_id, retire)?;
+            println!("{}", json!({ "ok": ok, "retired": retire }));
+        }
+        Commands::Prune => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", json!({ "pruned": store.prune_safe(&room.id)? }));
+        }
+        Commands::Send { from, to, body, attach, summary, message_id } => {
+            let mut attachment_meta = None;
+            if let Some(ref file_path) = attach {
+                let bytes = std::fs::read(file_path)?;
+                let filename = file_path.file_name().and_then(|n| n.to_str()).unwrap_or("attachment.bin");
+                let store = RelayStore::open_cli(&cli.db)?;
+                let room = store.ensure_room(&cli.project, None)?;
+                let att_dir = cli.db.parent().unwrap_or_else(|| std::path::Path::new(".")).join("attachments");
+                attachment_meta = Some(store.store_attachment_file(&room.id, &att_dir, filename, &bytes, None)?);
+            }
+
+            // Phase 3: Fast UDS single-frame path (with optional auto-spawn); direct WAL fallback otherwise
+            let payload = json!({ "op": "send", "project": cli.project, "params": { "from": from, "to": to, "body": body, "summary": summary, "messageId": message_id } });
+            if cli.auto_spawn {
+                if let Ok(resp) = relay_daemon::uds_client::uds_rpc_or_spawn(&cli.uds, &cli.db, &payload).await {
+                    println!("{}", serde_json::to_string_pretty(&json!({ "rpc": resp, "attachment": attachment_meta }))?);
+                    return Ok(());
+                }
+            } else if cli.uds.exists() {
+                if let Ok(resp) = relay_daemon::uds_client::uds_rpc(&cli.uds, &payload).await {
+                    println!("{}", serde_json::to_string_pretty(&json!({ "rpc": resp, "attachment": attachment_meta }))?);
+                    return Ok(());
+                }
+            }
+
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let msg = store.send_message(&room.id, &from, &to, &body, summary.as_deref(), message_id.as_deref(), None, None)?;
+            if let Some(att) = attachment_meta {
+                println!("{}", serde_json::to_string_pretty(&json!({ "message": msg, "attachment": att }))?);
+            } else {
+                println!("{}", serde_json::to_string_pretty(&msg)?);
+            }
+        }
+        Commands::Fetch { sha256, out } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let att_dir = cli.db.parent().unwrap_or_else(|| std::path::Path::new(".")).join("attachments");
+            let (filename, bytes) = store.fetch_attachment_file(&room.id, &att_dir, &sha256)?;
+            if let Some(out_dir) = out {
+                std::fs::create_dir_all(&out_dir)?;
+                let dest = out_dir.join(&filename);
+                std::fs::write(&dest, &bytes)?;
+                println!("{}", json!({ "ok": true, "sha256": sha256, "filename": filename, "sizeBytes": bytes.len(), "path": dest.display().to_string() }));
+            } else {
+                println!("{}", json!({ "ok": true, "sha256": sha256, "filename": filename, "sizeBytes": bytes.len() }));
+            }
+        }
+        Commands::AuditAttachments => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let att_dir = cli.db.parent().unwrap_or_else(|| std::path::Path::new(".")).join("attachments");
+            println!("{}", serde_json::to_string_pretty(&store.audit_attachments(&room.id, &att_dir)?)?);
+        }
+        Commands::Inbox { agent_id, limit } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&store.fetch_inbox(&room.id, &agent_id, limit)?)?);
+        }
+        Commands::Ack { agent_id, through, nonce } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let n = store.ack_with_nonce(&room.id, &agent_id, through, nonce.as_deref())?;
+            println!("{}", json!({ "acked": n }));
+        }
+        Commands::Pending => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&store.pending_split(&room.id)?)?);
+        }
+        Commands::Claim { agent, scope, resource } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let claim = store.claim_resource(&room.id, ClaimScope::parse(&scope), &resource, &agent, None)?;
+            println!("{}", serde_json::to_string_pretty(&claim)?);
+        }
+        Commands::Release { agent, scope, resource, force } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let released = store.release_resource(&room.id, ClaimScope::parse(&scope), &resource, &agent, force)?;
+            println!("{}", json!({ "released": released }));
+        }
+        Commands::Handoff { from, to, resource, respond_id, responder, accept } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            if let Some(id) = respond_id {
+                let h = store.respond_handoff(&id, responder.as_deref().unwrap_or(""), accept)?;
+                println!("{}", serde_json::to_string_pretty(&h)?);
+            } else {
+                let res = resource.map(|r| vec![r]).unwrap_or_default();
+                let h = store.request_handoff(&room.id, from.as_deref().unwrap_or(""), to.as_deref().unwrap_or(""), &res, None)?;
+                println!("{}", serde_json::to_string_pretty(&h)?);
+            }
+        }
+        Commands::Ownership => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let rows = store.branch_ownership(&room.id, std::path::Path::new(&cli.project))?;
+            println!("{}", serde_json::to_string_pretty(&rows)?);
+        }
+        Commands::WorkImport { file } => {
+            let md = std::fs::read_to_string(&file)?;
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let count = store.import_markdown_roadmap(&room.id, &md)?;
+            println!("{}", json!({ "ok": true, "imported": count, "file": file }));
+        }
+        Commands::Tasks => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let items = store.list_work_items(&room.id)?;
+            let prog = store.work_tree_progress(&room.id)?;
+            println!("{}", serde_json::to_string_pretty(&json!({ "progress": prog, "items": items }))?);
+        }
+        Commands::Compact { days } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let rep = store.compact_room(&room.id, days, cli.db.parent())?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        Commands::Export => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&store.export_room(&room.id)?)?);
+        }
+        Commands::TokenIssue { role, label } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let token = store.issue_remote_token(&room.id, &role, label.as_deref())?;
+            println!("{}", json!({ "ok": true, "token": token, "role": role, "roomId": room.id }));
+        }
+        Commands::AskHuman { from, urgency, title, body } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let esc = store.ask_human(&room.id, &from, Urgency::parse(&urgency), &title, &body, &[])?;
+            println!("{}", serde_json::to_string_pretty(&esc)?);
+        }
+        Commands::Watch { agent } => {
+            relay_daemon::uds_client::uds_subscribe(&cli.uds, &cli.project, &agent, 0, |evt| {
+                println!("{evt}");
+            })
+            .await?;
+        }
+        Commands::NodeJoin { leader_ws_url, node_id, once } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let host = System::host_name().unwrap_or_else(|| "unknown".into());
+            let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+            relay_daemon::fleet::run_fleet_node(
+                &leader_ws_url,
+                cli.token.as_deref(),
+                &node_id,
+                &host,
+                &platform,
+                store,
+                once,
+            )
+            .await?;
+        }
+        Commands::Launch { agent_id, role, runner, exec, http } => {
+            let payload = json!({
+                "op": "register",
+                "project": cli.project,
+                "params": { "agentId": agent_id, "role": role, "runner": runner, "status": "launched" }
+            });
+            let daemon_spawned = if cli.auto_spawn || cli.uds.exists() {
+                relay_daemon::uds_client::uds_rpc_or_spawn(&cli.uds, &cli.db, &payload).await.is_ok()
+            } else {
+                false
+            };
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let agent = store.register_agent_checked(
+                &room.id, &agent_id, runner.as_deref(), None, AgentRole::parse(&role), None, None, false, Some("launched"), false,
+            )?;
+            let scheme = "http";
+            let dashboard = format!("{scheme}://{http}/");
+            if exec {
+                if let Some(ref bin) = runner {
+                    let status = Command::new(bin)
+                        .env("AGENT_RELAY_PROJECT", &cli.project)
+                        .env("AGENT_RELAY_DB", cli.db.display().to_string())
+                        .env("AGENT_RELAY_SOCK", cli.uds.display().to_string())
+                        .status()?;
+                    if !status.success() {
+                        std::process::exit(status.code().unwrap_or(1));
+                    }
+                    return Ok(());
+                }
+            }
+            println!("{}", serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "agent": agent,
+                "daemonActive": daemon_spawned || cli.uds.exists(),
+                "uds": cli.uds.display().to_string(),
+                "dashboardUrl": dashboard
+            }))?);
+        }
+        Commands::Dashboard { http, control } => {
+            let scheme = "http";
+            let origin = format!("{scheme}://{http}");
+            let health_url = format!("{origin}/health");
+            let already_running = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(500))
+                .build()
+                .ok()
+                .map(|client| async move {
+                    match client.get(&health_url).send().await {
+                        Ok(resp) if resp.status().is_success() => {
+                            resp.json::<Value>()
+                                .await
+                                .ok()
+                                .and_then(|v| v.get("ok").and_then(Value::as_bool))
+                                .unwrap_or(false)
+                        }
+                        _ => false,
+                    }
+                });
+            if let Some(fut) = already_running {
+                if fut.await {
+                    let dash_url = match std::env::var("AGENT_RELAY_DASHBOARD_SECRET").ok() {
+                        Some(secret) if !secret.is_empty() => format!("{origin}/#{secret}"),
+                        _ => format!("{origin}/"),
+                    };
+                    println!("Agent Relay dashboard is already running:");
+                    println!("  Dashboard: {dash_url}");
+                    println!("  PWA:       {origin}/pwa");
+                    return Ok(());
+                }
+            }
+            relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
+        }
+        Commands::Bulletin { set, author, ack_agent, revision } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            if let Some(body) = set {
+                let b = store.set_bulletin(&room.id, &author, &body)?;
+                println!("{}", serde_json::to_string_pretty(&b)?);
+            } else if let Some(agent_id) = ack_agent {
+                let rev = revision.unwrap_or(1);
+                store.ack_bulletin(&room.id, &agent_id, rev)?;
+                println!("{}", json!({ "acked": true, "agentId": agent_id, "revision": rev }));
+            } else {
+                println!("{}", serde_json::to_string_pretty(&store.get_bulletin(&room.id)?)?);
+            }
+        }
+        Commands::Outbox { agent_id, limit } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&store.fetch_outbox(&room.id, &agent_id, limit)?)?);
+        }
+        Commands::Receipt { cursor } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&store.get_receipt(&room.id, cursor)?)?);
+        }
+        Commands::History { limit } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&store.message_history(&room.id, limit)?)?);
+        }
+        Commands::Restore { file } => {
+            let raw = std::fs::read_to_string(&file)?;
+            let snap: Value = serde_json::from_str(&raw)?;
+            let store = RelayStore::open_cli(&cli.db)?;
+            let rep = store.restore_room(&cli.project, &snap)?;
+            println!("{}", serde_json::to_string_pretty(&rep)?);
+        }
+        Commands::Usage => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&store.usage_stats(&room.id)?)?);
+        }
+        Commands::ClaimNarrow { agent, scope, parent, child } => {
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let claim = store.claim_narrow(&room.id, ClaimScope::parse(&scope), &parent, &child, &agent)?;
+            println!("{}", serde_json::to_string_pretty(&claim)?);
+        }
+        Commands::Remote { action, hostname, provider, port, id, prefix, role, alias, path } => match action.as_str() {
+            "status" => {
+                let store = RelayStore::open_cli(&cli.db)?;
+                let room = store.ensure_room(&cli.project, None)?;
+                let pairings = store.list_pairings(&room.id)?;
+                let tokens = store.list_remote_tokens(&room.id)?;
+                let settings = store.get_fleet_settings()?;
+                println!("{}", serde_json::to_string_pretty(&json!({
+                    "roomId": room.id,
+                    "udsExists": cli.uds.exists(),
+                    "pairings": pairings,
+                    "tokens": tokens,
+                    "remoteSettings": settings
+                }))?);
+            }
+            "on" => {
+                let store = RelayStore::open_cli(&cli.db)?;
+                store.set_fleet_setting("remote_enabled", &json!(true))?;
+                store.set_fleet_setting("remote_hostname", &json!(hostname))?;
+                println!("{}", serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "remoteEnabled": true,
+                    "hostname": hostname,
+                    "localPort": port,
+                    "dashboardUrl": format!("{}/", local_http_origin(port))
+                }))?);
+            }
+            "off" => {
+                let store = RelayStore::open_cli(&cli.db)?;
+                store.set_fleet_setting("remote_enabled", &json!(false))?;
+                println!("{}", serde_json::to_string_pretty(&json!({ "ok": true, "remoteEnabled": false }))?);
+            }
+            "add" | "room-add" => {
+                let store = RelayStore::open_cli(&cli.db)?;
+                let target_path = path.unwrap_or_else(|| PathBuf::from(&cli.project));
+                let target_str = target_path.display().to_string();
+                let room_alias = alias.unwrap_or_else(|| {
+                    target_path.file_name().and_then(|n| n.to_str()).unwrap_or("default").to_string()
+                });
+                let git_origin = Command::new("git")
+                    .args(["remote", "get-url", "origin"])
+                    .current_dir(&target_path)
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+                let room = store.ensure_room(&target_str, RelayStore::detect_group(&target_path).as_deref())?;
+                store.set_fleet_setting(
+                    &format!("remote_room:{room_alias}"),
+                    &json!({ "alias": room_alias, "path": target_str, "roomId": room.id, "gitOrigin": git_origin }),
+                )?;
+                println!("{}", serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "alias": room_alias,
+                    "path": target_str,
+                    "roomId": room.id,
+                    "gitOrigin": git_origin
+                }))?);
+            }
+            "test" => {
+                let target_url = cli.url.clone().unwrap_or_else(|| local_http_origin(port));
+                let health_url = format!("{}/health", target_url.trim_end_matches('/'));
+                let res = reqwest::Client::new().get(&health_url).send().await;
+                match res {
+                    Ok(r) => println!("{}", serde_json::to_string_pretty(&json!({
+                        "ok": r.status().is_success(),
+                        "url": health_url,
+                        "status": r.status().as_u16()
+                    }))?),
+                    Err(e) => println!("{}", serde_json::to_string_pretty(&json!({
+                        "ok": false,
+                        "url": health_url,
+                        "error": e.to_string()
+                    }))?),
+                }
+            }
+            "dashboard" => {
+                let secret = std::env::var("AGENT_RELAY_DASHBOARD_SECRET").ok();
+                let origin = local_http_origin(port);
+                let url = match secret {
+                    Some(s) => format!("{origin}/#{s}"),
+                    None => format!("{origin}/"),
+                };
+                println!("{}", serde_json::to_string_pretty(&json!({ "dashboardUrl": url, "pwaUrl": format!("{origin}/pwa") }))?);
+            }
+            "access" => {
+                let configured = std::env::var("AGENT_RELAY_CF_ACCESS_CLIENT_ID").is_ok()
+                    && std::env::var("AGENT_RELAY_CF_ACCESS_CLIENT_SECRET").is_ok();
+                println!("{}", serde_json::to_string_pretty(&json!({
+                    "cloudflareAccessConfigured": configured,
+                    "requiredEnvVars": ["AGENT_RELAY_CF_ACCESS_CLIENT_ID", "AGENT_RELAY_CF_ACCESS_CLIENT_SECRET"]
+                }))?);
+            }
+            "tokens" => {
+                let store = RelayStore::open_cli(&cli.db)?;
+                let room = store.ensure_room(&cli.project, None)?;
+                println!("{}", serde_json::to_string_pretty(&store.list_remote_tokens(&room.id)?)?);
+            }
+            "approve" => {
+                let pid = id.ok_or_else(|| anyhow::anyhow!("--id <pairingId> required"))?;
+                let store = RelayStore::open_cli(&cli.db)?;
+                let token = store.approve_pairing(&pid, &role)?;
+                println!("{}", serde_json::to_string_pretty(&json!({ "approved": true, "pairingId": pid, "token": token }))?);
+            }
+            "deny" => {
+                let pid = id.ok_or_else(|| anyhow::anyhow!("--id <pairingId> required"))?;
+                let store = RelayStore::open_cli(&cli.db)?;
+                let denied = store.deny_pairing(&pid)?;
+                println!("{}", serde_json::to_string_pretty(&json!({ "denied": denied, "pairingId": pid }))?);
+            }
+            "revoke" => {
+                let pfx = prefix.ok_or_else(|| anyhow::anyhow!("--prefix <tokenHashPrefix> required"))?;
+                let store = RelayStore::open_cli(&cli.db)?;
+                let room = store.ensure_room(&cli.project, None)?;
+                let n = store.revoke_remote_token(&room.id, &pfx)?;
+                println!("{}", serde_json::to_string_pretty(&json!({ "revoked": n }))?);
+            }
+            "host" => {
+                let data_dir = cli.db.parent().map(|p| p.display().to_string()).unwrap_or_else(|| "/var/lib/agent-relay".into());
+                println!("{}", serde_json::to_string_pretty(&relay_daemon::sandbox::generate_remote_host_plan(&hostname, &data_dir))?);
+            }
+            "persist" => {
+                let exe = std::env::current_exe()?.display().to_string();
+                let data_dir = cli.db.parent().map(|p| p.display().to_string()).unwrap_or_else(|| ".agent-relay".into());
+                println!("{}", serde_json::to_string_pretty(&relay_daemon::tunnels::generate_persist_manifests(&exe, &data_dir, port))?);
+            }
+            "tunnel" => {
+                let mut child = relay_daemon::tunnels::spawn_tunnel(
+                    relay_daemon::tunnels::TunnelProvider::parse(&provider),
+                    port,
+                    None,
+                )?;
+                let _ = child.wait();
+            }
+            other => anyhow::bail!("unknown remote action '{other}' (use status|tokens|approve|deny|revoke|host|persist|tunnel|on|off|add|room-add|test|dashboard|access)"),
+        },
+        Commands::Sandbox { action, target, command } => match action.as_str() {
+            "attach" | "exec" => {
+                let t = target.ok_or_else(|| anyhow::anyhow!("--target docker:<container>|ssh:<user@host> required"))?;
+                let res = relay_daemon::sandbox::exec_in_docker_or_ssh(&t, &command)?;
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            }
+            "list" => {
+                let store = RelayStore::open(&cli.db)?;
+                let room = store.ensure_room(&cli.project, None)?;
+                println!("{}", serde_json::to_string_pretty(&store.list_sandboxes(&room.id)?)?);
+            }
+            other => anyhow::bail!("unknown sandbox action '{other}' (use attach|exec|list)"),
+        },
+        Commands::SandboxExec { target, command } => {
+            let res = relay_daemon::sandbox::exec_in_docker_or_ssh(&target, &command)?;
+            println!("{}", serde_json::to_string_pretty(&res)?);
+        }
+        Commands::Status { agent_id, status, role, parent } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let agent = store.register_agent_checked(
+                &room.id, &agent_id, None, None, AgentRole::parse(&role), parent.as_deref(), None, false, status.as_deref(), true,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&agent)?);
+        }
+        Commands::Retire { agent_id } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let ok = store.leave_or_retire(&room.id, &agent_id, true)?;
+            println!("{}", json!({ "ok": ok, "retired": agent_id }));
+        }
+        Commands::Blocked => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&store.blocked_summary(&room.id)?)?);
+        }
+        Commands::Branches { claim, agent, note } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            if let Some(branch) = claim {
+                let aid = agent.as_deref().unwrap_or("agent");
+                let c = store.claim_branch(&room.id, &branch, aid, note.as_deref())?;
+                println!("{}", serde_json::to_string_pretty(&c)?);
+            } else {
+                let rows = store.branch_ownership(&room.id, std::path::Path::new(&cli.project))?;
+                println!("{}", serde_json::to_string_pretty(&json!({ "branches": rows }))?);
+            }
+        }
+        Commands::DetectGroup => {
+            let gid = RelayStore::detect_group(std::path::Path::new(&cli.project));
+            println!("{}", json!({ "git": gid.is_some(), "groupId": gid }));
+        }
+        Commands::GroupAgents { group_id } => {
+            let store = RelayStore::open(&cli.db)?;
+            let gid = group_id.or_else(|| RelayStore::detect_group(std::path::Path::new(&cli.project))).unwrap_or_default();
+            let agents = store.group_agents(&gid)?;
+            println!("{}", serde_json::to_string_pretty(&json!({ "groupId": gid, "agents": agents }))?);
+        }
+        Commands::Followup { cursor, agent, note } => {
+            let store = RelayStore::open(&cli.db)?;
+            let id = store.request_followup(cursor, &agent, note.as_deref())?;
+            println!("{}", json!({ "ok": true, "followupId": id, "cursor": cursor }));
+        }
+        Commands::Handoffs => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            println!("{}", serde_json::to_string_pretty(&json!({ "handoffs": store.list_handoffs(&room.id)? }))?);
+        }
+        Commands::HandoffRequest { from, to, reason, resources } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let h = store.request_handoff(&room.id, &from, &to, &resources, reason.as_deref())?;
+            println!("{}", serde_json::to_string_pretty(&h)?);
+        }
+        Commands::HandoffRespond { id, responder, accept } => {
+            let store = RelayStore::open(&cli.db)?;
+            let h = store.respond_handoff(&id, &responder, accept)?;
+            println!("{}", serde_json::to_string_pretty(&h)?);
+        }
+        Commands::HandoffCancelOrphan => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let n = store.cancel_orphan_handoffs(&room.id)?;
+            println!("{}", json!({ "cancelled": n }));
+        }
+        Commands::Processes { register, pid, agent, command } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            if register {
+                let p = pid.ok_or_else(|| anyhow::anyhow!("--pid required with --register"))?;
+                let a = agent.as_deref().unwrap_or("agent");
+                store.register_process(&room.id, p, a, command.as_deref())?;
+                println!("{}", json!({ "ok": true, "pid": p, "agentId": a }));
+            } else {
+                println!("{}", serde_json::to_string_pretty(&json!({ "processes": store.list_processes_with_liveness(&room.id)? }))?);
+            }
+        }
+        Commands::TaskUpsert { id, parent_id, kind, title, state, owner, branch } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let wid = store.upsert_work_item(&room.id, id.as_deref(), parent_id.as_deref(), &kind, &title, &state, owner.as_deref(), branch.as_deref())?;
+            println!("{}", json!({ "ok": true, "id": wid }));
+        }
+        Commands::TaskComplete { id } => {
+            let store = RelayStore::open(&cli.db)?;
+            let room = store.ensure_room(&cli.project, None)?;
+            let done = store.complete_work_item(&room.id, &id)?;
+            println!("{}", json!({ "ok": true, "completed": done, "id": id }));
+        }
+        Commands::Reconcile { cursor, agent, adapter } => {
+            let store = RelayStore::open(&cli.db)?;
+            store.mark_notified(cursor, &agent, &adapter)?;
+            println!("{}", json!({ "ok": true, "cursor": cursor, "marker": adapter }));
+        }
+        Commands::Version { detail } => {
+            if detail {
+                println!("{}", serde_json::to_string_pretty(&json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "engine": "agent-relay-v2-rust",
+                    "storage": "sqlite-wal",
+                    "udsExists": cli.uds.exists()
+                }))?);
+            } else {
+                println!("{}", env!("CARGO_PKG_VERSION"));
+            }
+        }
+        Commands::DiagnoseCodex { socket } => {
+            let target = socket.unwrap_or_else(|| cli.uds.clone());
+            let exists = target.exists();
+            println!("{}", serde_json::to_string_pretty(&json!({
+                "ok": exists,
+                "socket": target.display().to_string(),
+                "errorCategory": if exists { Value::Null } else { json!("ENOENT") },
+                "nextSteps": ["Start Codex App Server or pass ws://127.0.0.1:PORT to relay_attach_codex"]
+            }))?);
+        }
+        Commands::Mcp { channel, agent } => {
+            relay_mcp::run_stdio_mcp(cli.db, cli.project, Some(cli.uds), cli.url, cli.token, channel, agent).await?;
+        }
+    }
+    Ok(())
+}

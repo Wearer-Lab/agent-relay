@@ -1,0 +1,19 @@
+{
+  "name": "@wearer-haitch/agent-relay-linux-x64",
+  "version": "2.0.0",
+  "description": "Prebuilt native Rust binary for @wearer-haitch/agent-relay (linux-x64)",
+  "license": "MIT",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin/agent-relay"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Wearer-Lab/agent-relay.git"
+  }
+}
