@@ -4,15 +4,26 @@ on:
   push:
     tags:
       - 'v2.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing v2 tag to build and attach binaries for (for example v2.0.0)
+        required: true
 
 permissions:
   contents: write
   id-token: write
 
+concurrency:
+  group: release-v2-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.pkg }})
     runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
     strategy:
       fail-fast: false
       matrix:
@@ -21,31 +32,89 @@ jobs:
             target: aarch64-apple-darwin
             pkg: darwin-arm64
             bin: agent-relay
-          - os: macos-13
+            archive: tar.gz
+          - os: macos-14
             target: x86_64-apple-darwin
             pkg: darwin-x64
             bin: agent-relay
+            archive: tar.gz
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             pkg: linux-x64
             bin: agent-relay
-          - os: ubuntu-latest
+            archive: tar.gz
+          - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             pkg: linux-arm64
             bin: agent-relay
+            archive: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             pkg: win32-x64
             bin: agent-relay.exe
+            archive: zip
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Install musl-tools on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
       - name: Build stripped release binary
         run: cargo build --release -p relay-cli --target ${{ matrix.target }}
+      - name: Package Unix tarball
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C "target/${{ matrix.target }}/release" -czf "dist/agent-relay-${TAG}-${{ matrix.pkg }}.tar.gz" "${{ matrix.bin }}"
+      - name: Package Windows zip
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "target\${{ matrix.target }}\release\${{ matrix.bin }}" -DestinationPath "dist\agent-relay-$env:TAG-${{ matrix.pkg }}.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: agent-relay-${{ matrix.pkg }}
-          path: target/${{ matrix.target }}/release/${{ matrix.bin }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release Binaries
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum agent-relay-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Attach binaries and checksums to GitHub Release
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            PRERELEASE=""
+            if [[ "$TAG" == *-* ]]; then PRERELEASE="--prerelease"; fi
+            gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag $PRERELEASE
+          fi
+          gh release upload "$TAG" release-assets/* --clobber

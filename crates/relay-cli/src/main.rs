@@ -13,6 +13,47 @@ use sysinfo::{Disks, System};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 
+fn default_db_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            if !local.is_empty() {
+                return PathBuf::from(local).join("agent-relay").join("relay.db");
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.is_empty() {
+                return PathBuf::from(profile).join(".agent-relay").join("relay.db");
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                return PathBuf::from(home).join(".agent-relay").join("relay.db");
+            }
+        }
+    }
+    PathBuf::from(".agent-relay/relay.db")
+}
+
+fn default_uds_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(r"\\.\pipe\agent-relay")
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                return PathBuf::from(home).join(".agent-relay").join("relay.sock");
+            }
+        }
+        PathBuf::from(".agent-relay/relay.sock")
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "agent-relay",
@@ -21,15 +62,11 @@ use tokio_tungstenite::tungstenite::Message as WsMsg;
 )]
 struct Cli {
     /// Path to relay.db
-    #[arg(long, env = "AGENT_RELAY_DB", default_value = ".agent-relay/relay.db")]
+    #[arg(long, env = "AGENT_RELAY_DB", default_value_os_t = default_db_path())]
     db: PathBuf,
 
     /// Path to local Unix Domain Socket / Windows Named Pipe
-    #[arg(
-        long,
-        env = "AGENT_RELAY_SOCK",
-        default_value = ".agent-relay/relay.sock"
-    )]
+    #[arg(long, env = "AGENT_RELAY_SOCK", default_value_os_t = default_uds_path())]
     uds: PathBuf,
 
     /// Auto-spawn local daemon via UDS/Named Pipe when not running
@@ -84,10 +121,14 @@ enum Commands {
     },
     /// Diagnostics and health check for SQLite WAL, UDS, git worktrees, and remote endpoint
     Doctor,
-    /// Migrate legacy v0.9 state.json (+ remote-tokens.json) into relay.db non-destructively
+    /// Migrate legacy v0.9 state.json (or data directory) + remote-tokens.json into relay.db non-destructively
     Migrate {
+        /// Path to a v0.9 data directory containing state.json, or directly to state.json
         #[arg(long)]
         from: PathBuf,
+        /// Compare source ledger counts against SQLite relay.db counts without writing
+        #[arg(long, default_value_t = false)]
+        verify: bool,
     },
     /// Register an agent in the room (alias: join)
     #[command(alias = "join")]
@@ -708,10 +749,18 @@ async fn main() -> anyhow::Result<()> {
                 })
             );
         }
-        Commands::Migrate { from } => {
+        Commands::Migrate { from, verify } => {
             let store = RelayStore::open_cli(&cli.db)?;
-            let rep = store.migrate_from_v1_full(&from)?;
-            println!("{}", serde_json::to_string_pretty(&rep)?);
+            if verify {
+                let report = store.verify_v1_migration(&from)?;
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                if report.get("ok").and_then(Value::as_bool) != Some(true) {
+                    std::process::exit(1);
+                }
+            } else {
+                let rep = store.migrate_from_v1_full(&from)?;
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            }
         }
         Commands::Register { agent_id, role, parent, runner, session_id } => {
             let store = RelayStore::open_cli(&cli.db)?;

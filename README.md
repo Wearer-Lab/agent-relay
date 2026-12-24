@@ -12,9 +12,9 @@ One local communication room per project, shared by Codex, Claude Code, OpenCode
 
 ## Start using it
 
-### Native v2 binary (recommended)
+### Native v2 binary (recommended — Rust daemon + SQLite WAL)
 
-Build or install the single static `agent-relay` binary (macOS, Linux, Windows — zero runtime dependencies):
+Download a prebuilt static binary (macOS `arm64`/`x86_64`, Linux `x86_64`/`arm64`, Windows `x86_64` `agent-relay.exe`) plus `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wearer-Lab/agent-relay/releases), or build from source:
 
 ```sh
 cargo build --release --workspace
@@ -25,15 +25,18 @@ agent-relay dashboard
 agent-relay setup --codex-toml "$HOME/.codex/config.toml"
 ```
 
-To migrate an existing v0.9 `state.json` directory into SQLite WAL (non-destructive, preserves `state.json.v1-backup`):
+To migrate an existing v0.9 data directory or `state.json` into SQLite WAL (non-destructive, preserves `state.json.v1-backup`) and verify row parity:
 
 ```sh
 agent-relay migrate --from "$HOME/Library/Application Support/agent-relay"
+agent-relay migrate --from "$HOME/Library/Application Support/agent-relay" --verify
 ```
 
-See the full [v0.9 to v2.0.0 migration guide](docs/migration-v2.md) for the step-by-step operator plan, coding-agent transition checklist, gotchas, and rollback instructions.
+See the full [v0.9 to v2.0.0 migration guide](docs/migration-v2.md) for the step-by-step operator plan, coding-agent transition checklist, sweep/grace knobs, gotchas, and rollback instructions.
 
-### Quickstart via npm (`npx`)
+### Quickstart via npm (`npx` — Node.js broker)
+
+> **Which install gives which binary?** `npm install -g @wearer-haitch/agent-relay` and `npx @wearer-haitch/agent-relay` run the **Node.js broker** (`bin/agent-relay.mjs`, requires Node.js 20.12+). To run the **v2 Rust daemon & SQLite WAL engine**, install the native binary from [GitHub Releases](https://github.com/Wearer-Lab/agent-relay/releases) or build with `cargo build --release --workspace` above.
 
 Requires Node.js 20.12+ and an installed coding runner (`codex`, `claude`, or `opencode`). Agent Relay configures and launches that runner; it does not install the runner itself.
 
@@ -294,7 +297,7 @@ The relay also keeps a structured pinned bulletin alongside the document: `agent
 
 ## Local behavior and boundaries
 
-One loopback-only daemon persists one private SQLite WAL database (`relay.db`, `PRAGMA user_version = 4`) in `~/.agent-relay` (or `$AGENT_RELAY_DB` / `--db`) and listens on a `0600` Unix Domain Socket (`relay.sock`) on macOS/Linux or a Named Pipe (`\\.\pipe\agent-relay`) on Windows. Project roots are canonical real paths; histories and project ownership do not cross rooms. Opt-in machine claims cross rooms within that database. Messages can contain sensitive project details, so history stays on this computer and is not part of a transfer/release.
+One loopback-only daemon persists one private SQLite WAL database (`relay.db`, `PRAGMA user_version = 5`) in `~/.agent-relay/relay.db` on macOS/Linux or `%LOCALAPPDATA%\agent-relay\relay.db` on Windows (override with `$AGENT_RELAY_DB` / `--db`) and listens on a `0600` Unix Domain Socket (`~/.agent-relay/relay.sock`) on macOS/Linux or a Named Pipe (`\\.\pipe\agent-relay`) on Windows (override with `$AGENT_RELAY_SOCK` / `--uds`). Project roots are canonical real paths; histories and project ownership do not cross rooms. Opt-in machine claims cross rooms within that database. Messages can contain sensitive project details, so history stays on this computer and is not part of a transfer/release.
 
 A durable send, a transport notice, model-context inclusion and an explicit agent acknowledgement are different facts. The broker does not auto-ack. Claims are cooperative file/resource ownership, not operating-system locks; they do not expire or get stolen when a peer goes idle. `build`, `install` and `native` remain project-scoped unless `--scope machine` is supplied. Machine claims are cooperative too; they are not operating-system locks.
 
@@ -329,4 +332,4 @@ Legacy Node tests (`npm test`, `npm run release:check`) and `node scripts/dashbo
 
 ## Publishing
 
-Releases are automated. Pushing a `vX.Y.Z` tag that matches `package.json` publishes that exact packed archive to npm with provenance (npm trusted publishing) and attaches it to a GitHub release; the landing page is published by a separate Pages workflow. See [the npm release guide](docs/publishing.md) for the one-time setup, the release steps and the manual fallback, [docs/ci-workflow.md](docs/ci-workflow.md) for what CI runs, and the [changelog](CHANGELOG.md) for release history.
+Releases are automated. Pushing a `vX.Y.Z` tag that matches `package.json` and `Cargo.toml` triggers both `release.yml` (publishes the npm tarball with provenance and creates the GitHub Release) and `release-v2.yml` (builds and uploads all 5 static native binaries plus `SHA256SUMS.txt` to the same GitHub Release); the landing page is published by a separate Pages workflow. See [the release guide](docs/publishing.md) for the one-time setup, the release steps and the manual fallback, [docs/ci-workflow.md](docs/ci-workflow.md) for what CI runs, and the [changelog](CHANGELOG.md) for release history.

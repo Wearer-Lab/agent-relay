@@ -4,6 +4,18 @@ All notable changes to `@wearer-haitch/agent-relay` are recorded here. The forma
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-24
+
+### Fixed
+
+- **v0.9.1 Ledger Migrator (`migrate --from`)**: Accepts either a data directory or a direct `state.json` path; imports list- and map-shaped `claims` (stamped fresh at import), `tasks` and `workItems`, top-level `machineClaims` and `branchClaims`, `bulletin.versions[]` + `acks`, and sibling `remote-tokens.json` (`hash` + `room` path or `tokenHash` + `roomId`); inserts historical messages directly into `messages` with zero delivery fan-out; reports accurate `imported` / `skipped` / `failed` per-section counts; and adds `agent-relay migrate --from <path> --verify`.
+- **Post-Migration Maintenance Grace Period**: `migrate` writes a 24-hour `migration_grace_until` window (configurable via `AGENT_RELAY_MIGRATION_GRACE_HOURS`) so the first daemon maintenance sweep does not release migrated claims or cascade-prune migrated agents, and drops the aggressive non-live-holder claim deletion clause.
+- **In-Place `setup` Rewiring**: `agent-relay setup` rewires legacy Node/`npx` `agent-relay` entries in `.mcp.json` and Codex `config.toml` in place (preserving `env` and sibling servers) and retires legacy `.opencode/plugins/agent-relay.js` to `agent-relay.js.v1-backup` before writing `.mjs`.
+- **Windows & Home-Directory Defaults**: CLI defaults resolve to `~/.agent-relay/relay.db` + `~/.agent-relay/relay.sock` on macOS/Linux and `%LOCALAPPDATA%\agent-relay\relay.db` + `\\.\pipe\agent-relay` on Windows instead of CWD-relative paths, with an actionable error if a Windows `--uds` path omits `\\.\pipe\`.
+- **Redesigned Command Center PWA in npm & Node Dashboard**: `lib/dashboard.mjs` and `lib/remote.mjs` now serve the redesigned `/pwa` (`lib/dashboard/pwa.html`, `/assets/pwa.css`, `/assets/pwa.js`) matching the official Dashboard & Site design system.
+- **End-to-End Native Binary Release Pipeline**: `.github/workflows/release-v2.yml` builds and uploads all 5 static native binaries (macOS `arm64`/`x86_64`, Linux `x86_64`/`arm64`, Windows `x86_64` `agent-relay.exe`) plus `SHA256SUMS.txt` directly to GitHub Releases on `v*` tags and `workflow_dispatch`.
+- **Docs Schema Version**: Corrected `PRAGMA user_version` references from `4` to `5` across `README.md`, `docs/migration-v2.md`, and `docs/broker-notes.md`.
+
 ## [2.0.0] - 2026-12-21
 
 ### Added
@@ -221,7 +233,8 @@ The room on the machine where this was built held 4,016 pending deliveries befor
 - Last-seen presence, `agents --active`, and explicit `leave`.
 - Message summaries and durable attachments verified by SHA-256 on `fetch`.
 
-[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.1
 [2.0.0]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.0
 [0.9.1]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v0.9.1
 [0.9.0]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v0.9.0

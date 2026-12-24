@@ -24,7 +24,7 @@ Default v0.9 data directory locations:
 
 ### Step 2: Install the v2 native binary
 
-Build from source (or copy the prebuilt release binary for macOS, Linux, or Windows):
+Download the prebuilt release archive for your platform (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, or `win32-x64`) + `SHA256SUMS.txt` from [GitHub Releases](https://github.com/Wearer-Lab/agent-relay/releases), or build from source:
 
 ```sh
 cargo build --release --workspace
@@ -33,14 +33,18 @@ chmod 755 /opt/homebrew/bin/agent-relay
 agent-relay version --detail
 ```
 
-### Step 3: Migrate your v0.9 data non-destructively
+> **Note on npm vs. native binary**: `npm install -g @wearer-haitch/agent-relay` installs the Node.js CLI wrapper. To run the Rust daemon, SQLite WAL engine, and Windows Named Pipe IPC, install the prebuilt native binary from GitHub Releases or build with `cargo build --release --workspace`.
 
-Run the built-in migrator against your existing v0.9 data directory. It imports rooms, agents, messages, receipts, claims, branch claims, handoffs, work items, bulletins, and remote tokens into SQLite WAL (`~/.agent-relay/relay.db`) and writes `state.json.v1-backup`:
+### Step 3: Migrate your v0.9 data non-destructively & verify
+
+Run the built-in migrator against your existing v0.9 data directory (or directly against `state.json`). It imports rooms, agents, historical messages (without delivery fan-out), list- and map-shaped project claims, top-level `machineClaims` and `branchClaims`, handoffs, `tasks` / `workItems`, versioned `bulletin` + `acks`, and sibling `remote-tokens.json` into SQLite WAL (`PRAGMA user_version = 5`), sets a 24-hour post-migration maintenance grace period, and writes `state.json.v1-backup`:
 
 ```sh
-mkdir -p "$HOME/.agent-relay"
-agent-relay --db "$HOME/.agent-relay/relay.db" migrate --from "$HOME/Library/Application Support/agent-relay"
+agent-relay migrate --from "$HOME/Library/Application Support/agent-relay"
+agent-relay migrate --from "$HOME/Library/Application Support/agent-relay" --verify
 ```
+
+`--verify` compares source `state.json` + `remote-tokens.json` counts against SQLite `relay.db` row counts and exits non-zero if any section has a shortfall.
 
 ### Step 4: Start the v2 daemon & verify health
 
@@ -115,9 +119,11 @@ If you are an autonomous coding agent (Codex, Claude Code, OpenCode, or a CLI wo
 | **Running `agent-relay dashboard` while daemon is live** | In v2 the dashboard is embedded inside the daemon — no second server is needed. | Running `agent-relay dashboard` probes `/health` and prints the live Dashboard (`/`) and PWA (`/pwa`) URLs with exit code `0`. |
 | **Dashboard auth on loopback** | Local loopback (`127.0.0.1:47820`) works without a key by default so the UI never blocks with a missing-key error. | Set `AGENT_RELAY_DASHBOARD_SECRET` if you want bearer-token auth on loopback; `agent-relay dashboard` will append `#<secret>` automatically. |
 | **Opt-in `--control` mode** | The embedded dashboard is read-only by default; PWA write actions (`/api/v1/control/*`, answering `ask-human`) return `403` unless enabled. | Pass `--control` to `agent-relay daemon` when you want interactive PWA/Control Mode actions. |
-| **Already-running agent sessions** | Running `agent-relay setup` updates config files on disk; it cannot hot-swap an already running Codex, Claude Code, or OpenCode process. | Restart or open a new runner session (or re-attach Codex with `relay_attach_codex`) so the runner loads the v2 binary. |
-| **Storage & socket paths** | v2 defaults to SQLite WAL (`relay.db`) + `0600` UDS (`relay.sock`) / Windows Named Pipe (`\\.\pipe\agent-relay`). | Export `AGENT_RELAY_DB` and `AGENT_RELAY_SOCK` (or pass `--db` / `--uds`) if you use a non-default location. |
-| **Windows Named Pipes** | On Windows, local IPC uses `\\.\pipe\agent-relay` instead of a Unix socket path. | No manual config required; the CLI and MCP server auto-detect the Windows pipe. |
+| **Already-running agent sessions & legacy configs** | `agent-relay setup` rewires existing Node-era `agent-relay` entries in `.mcp.json` and Codex `config.toml` in place and retires legacy `.opencode/plugins/agent-relay.js` to `.js.v1-backup` so v1 and v2 plugins do not both load. It cannot hot-swap an already running process. | Restart or open a new runner session (or re-attach Codex with `relay_attach_codex`) so the runner loads the v2 binary. |
+| **Maintenance sweep & post-migration grace period** | The daemon sweeps every 30s using `AGENT_RELAY_STALE_AGENT_MINS` (default `60`) and `AGENT_RELAY_RELEASE_STALE_CLAIMS_HOURS` (default `24`, set `0` to disable). `migrate` stamps claims fresh and sets a 24h `migration_grace_until` window (`AGENT_RELAY_MIGRATION_GRACE_HOURS`, default `24`) during which auto-pruning and stale-claim deletion are paused. | Override `AGENT_RELAY_MIGRATION_GRACE_HOURS` before migrating or set `AGENT_RELAY_RELEASE_STALE_CLAIMS_HOURS=0` on the daemon if you want indefinite claim retention. |
+| **Historical messages & pending deliveries** | Historical v0.9 messages are imported directly into `messages` without fanning out into `deliveries`, keeping `relay.db` compact and `pending` counts clean. | Live messages sent after upgrade create normal per-recipient delivery rows as expected. |
+| **Storage & socket paths** | v2 defaults to `$HOME/.agent-relay/relay.db` + `$HOME/.agent-relay/relay.sock` on macOS/Linux, and `%LOCALAPPDATA%\agent-relay\relay.db` + `\\.\pipe\agent-relay` on Windows (`PRAGMA user_version = 5`). | Export `AGENT_RELAY_DB` and `AGENT_RELAY_SOCK` (or pass `--db` / `--uds`) if you use a non-default location. |
+| **Windows Named Pipes** | On Windows, `--uds` defaults automatically to `\\.\pipe\agent-relay`; passing a non-pipe path fails with an actionable error. | No manual `--uds` flag is required on Windows. |
 | **External drives on macOS** | macOS may create `._*` AppleDouble files on non-APFS volumes. | Keep `relay.db` on your local SSD (`$HOME/.agent-relay/relay.db`) for best SQLite WAL performance and reliability. |
 
 ---

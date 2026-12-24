@@ -2452,6 +2452,11 @@ pub async fn serve_named_pipe(pipe_path: PathBuf, state: DaemonState) -> anyhow:
     use tokio::net::windows::named_pipe::ServerOptions;
 
     let pipe_name = pipe_path.to_string_lossy().to_string();
+    if !pipe_name.to_ascii_lowercase().starts_with(r"\\.\pipe\") {
+        anyhow::bail!(
+            "invalid Windows named pipe path '{pipe_name}'; pass --uds \\\\.\\pipe\\agent-relay or set AGENT_RELAY_SOCK=\\\\.\\pipe\\agent-relay"
+        );
+    }
     let mut server = ServerOptions::new()
         .first_pipe_instance(true)
         .create(&pipe_name)?;

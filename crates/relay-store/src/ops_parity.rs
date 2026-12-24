@@ -54,16 +54,50 @@ pub struct PairingSummary {
     pub expires_at: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SectionCounts {
+    pub imported: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MigrationReport {
     pub rooms: usize,
     pub agents: usize,
     pub messages: usize,
     pub claims: usize,
+    pub machine_claims: usize,
+    pub branch_claims: usize,
     pub handoffs: usize,
     pub work_items: usize,
+    pub bulletins: usize,
+    pub bulletin_acks: usize,
     pub remote_tokens: usize,
+    pub sections: HashMap<String, SectionCounts>,
+    pub grace_until: Option<String>,
     pub backup_path: Option<String>,
+}
+
+fn resolve_v1_state_path(from: &Path) -> Result<std::path::PathBuf> {
+    if from.is_dir() {
+        let candidate = from.join("state.json");
+        if candidate.exists() {
+            Ok(candidate)
+        } else {
+            Err(RelayError::NotFound(format!(
+                "no state.json found inside directory '{}'",
+                from.display()
+            )))
+        }
+    } else if from.exists() {
+        Ok(from.to_path_buf())
+    } else {
+        Err(RelayError::NotFound(format!(
+            "v1 ledger path '{}' does not exist",
+            from.display()
+        )))
+    }
 }
 
 impl RelayStore {
@@ -791,32 +825,59 @@ impl RelayStore {
         Ok(out)
     }
 
-    /// Complete non-destructive v0.9 migrator: imports `state.json` (rooms, agents, messages, claims,
-    /// handoffs, work_items, bulletins) + optional sibling `remote-tokens.json`, and writes `state.json.v1-backup`.
-    pub fn migrate_from_v1_full(&self, state_json_path: &Path) -> Result<MigrationReport> {
-        let raw = std::fs::read_to_string(state_json_path)
+    /// Complete non-destructive v0.9 migrator: accepts either a data directory containing `state.json`
+    /// or a direct `state.json` path; imports rooms, agents, historical messages (without delivery fan-out),
+    /// list- or map-shaped claims, top-level `machineClaims` & `branchClaims`, handoffs, `tasks` / `workItems`,
+    /// `bulletin` (`body` or `versions[]` + `acks`), and sibling `remote-tokens.json`; sets a post-migration
+    /// maintenance grace period; and writes `state.json.v1-backup`.
+    pub fn migrate_from_v1_full(&self, from_path: &Path) -> Result<MigrationReport> {
+        let state_json_path = resolve_v1_state_path(from_path)?;
+        let raw = std::fs::read_to_string(&state_json_path)
             .map_err(|e| RelayError::Storage(format!("read state.json failed: {e}")))?;
         let parsed: Value = serde_json::from_str(&raw)
             .map_err(|e| RelayError::InvalidInput(format!("invalid state.json: {e}")))?;
 
         let backup_path = state_json_path.with_extension("json.v1-backup");
         if !backup_path.exists() {
-            std::fs::copy(state_json_path, &backup_path)
+            std::fs::copy(&state_json_path, &backup_path)
                 .map_err(|e| RelayError::Storage(format!("backup state.json failed: {e}")))?;
         }
+
+        let mut sections: HashMap<String, SectionCounts> = HashMap::new();
+        let mut bump = |name: &str, imported: bool, skipped: bool, failed: bool| {
+            let entry = sections.entry(name.to_string()).or_default();
+            if imported {
+                entry.imported += 1;
+            }
+            if skipped {
+                entry.skipped += 1;
+            }
+            if failed {
+                entry.failed += 1;
+            }
+        };
 
         let mut report = MigrationReport {
             rooms: 0,
             agents: 0,
             messages: 0,
             claims: 0,
+            machine_claims: 0,
+            branch_claims: 0,
             handoffs: 0,
             work_items: 0,
+            bulletins: 0,
+            bulletin_acks: 0,
             remote_tokens: 0,
+            sections: HashMap::new(),
+            grace_until: None,
             backup_path: Some(backup_path.display().to_string()),
         };
 
+        let now_str = Utc::now().to_rfc3339();
+        let mut project_to_room_id: HashMap<String, String> = HashMap::new();
         let mut room_entries: Vec<(String, &Value)> = Vec::new();
+
         if let Some(projects) = parsed.get("projects").and_then(Value::as_object) {
             for (proj_path, proj_val) in projects {
                 room_entries.push((proj_path.clone(), proj_val));
@@ -826,193 +887,654 @@ impl RelayStore {
             for room_val in rooms {
                 if let Some(proj_path) = room_val.get("project").and_then(Value::as_str) {
                     room_entries.push((proj_path.to_string(), room_val));
+                } else {
+                    bump("rooms", false, true, false);
                 }
             }
         }
 
         for (proj_path, proj_val) in room_entries {
-            let room = self.ensure_room(&proj_path, None)?;
-            report.rooms += 1;
+            let group_id = proj_val
+                .pointer("/group/id")
+                .and_then(Value::as_str)
+                .or_else(|| proj_val.get("groupId").and_then(Value::as_str));
+            let room = match self.ensure_room(&proj_path, group_id) {
+                Ok(r) => {
+                    bump("rooms", true, false, false);
+                    report.rooms += 1;
+                    project_to_room_id.insert(proj_path.clone(), r.id.clone());
+                    r
+                }
+                Err(_) => {
+                    bump("rooms", false, false, true);
+                    continue;
+                }
+            };
 
+            // Agents (object map or v0.9.1 array)
+            let mut agent_pairs: Vec<(String, &Value)> = Vec::new();
             if let Some(agents) = proj_val.get("agents").and_then(Value::as_object) {
-                for (agent_id, agent_val) in agents {
-                    let _ = self.register_agent(
-                        &room.id,
-                        agent_id,
-                        agent_val.get("runner").and_then(Value::as_str),
-                        agent_val.get("sessionId").and_then(Value::as_str),
-                        AgentRole::parse(
-                            agent_val
-                                .get("role")
-                                .and_then(Value::as_str)
-                                .unwrap_or("worker"),
-                        ),
-                        agent_val.get("parentAgentId").and_then(Value::as_str),
-                        None,
+                for (aid, aval) in agents {
+                    agent_pairs.push((aid.clone(), aval));
+                }
+            } else if let Some(agents) = proj_val.get("agents").and_then(Value::as_array) {
+                for aval in agents {
+                    if let Some(aid) = aval
+                        .get("agentId")
+                        .or_else(|| aval.get("id"))
+                        .and_then(Value::as_str)
+                    {
+                        agent_pairs.push((aid.to_string(), aval));
+                    } else {
+                        bump("agents", false, true, false);
+                    }
+                }
+            }
+            if !agent_pairs.is_empty() {
+                let conn = self.writer.lock();
+                for (agent_id, agent_val) in agent_pairs {
+                    let retired = agent_val
+                        .get("retired")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let left = agent_val
+                        .get("left")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let state = if retired {
+                        "retired"
+                    } else if left {
+                        "dormant"
+                    } else {
+                        agent_val
+                            .get("state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("dormant")
+                    };
+                    let role = AgentRole::parse(
+                        agent_val
+                            .get("role")
+                            .and_then(Value::as_str)
+                            .unwrap_or("worker"),
+                    );
+                    let ephemeral = i32::from(
                         agent_val
                             .get("ephemeral")
                             .and_then(Value::as_bool)
                             .unwrap_or(false),
-                        agent_val.get("status").and_then(Value::as_str),
                     );
-                    report.agents += 1;
-                }
-            } else if let Some(agents) = proj_val.get("agents").and_then(Value::as_array) {
-                for agent_val in agents {
-                    if let Some(agent_id) = agent_val
-                        .get("agentId")
-                        .or_else(|| agent_val.get("id"))
+                    let registered_at = agent_val
+                        .get("registeredAt")
                         .and_then(Value::as_str)
-                    {
-                        let _ = self.register_agent(
-                            &room.id,
+                        .unwrap_or(&now_str);
+                    let updated_at = agent_val
+                        .get("updatedAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&now_str);
+                    let read_through = agent_val
+                        .get("readThrough")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let read_through_at = agent_val.get("readThroughAt").and_then(Value::as_str);
+                    match conn.execute(
+                        "INSERT INTO agents (room_id, agent_id, runner, session_id, state, role, parent_agent_id, ephemeral, status, read_through_cursor, read_through_at, registered_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                         ON CONFLICT(room_id, agent_id) DO UPDATE SET
+                           runner = COALESCE(excluded.runner, agents.runner),
+                           session_id = COALESCE(excluded.session_id, agents.session_id),
+                           state = excluded.state,
+                           role = excluded.role,
+                           ephemeral = excluded.ephemeral,
+                           status = COALESCE(excluded.status, agents.status),
+                           updated_at = excluded.updated_at",
+                        params![
+                            room.id,
                             agent_id,
                             agent_val.get("runner").and_then(Value::as_str),
                             agent_val.get("sessionId").and_then(Value::as_str),
-                            AgentRole::parse(
-                                agent_val
-                                    .get("role")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("worker"),
-                            ),
+                            state,
+                            role.as_str(),
                             agent_val.get("parentAgentId").and_then(Value::as_str),
-                            None,
-                            agent_val
-                                .get("ephemeral")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false),
+                            ephemeral,
                             agent_val.get("status").and_then(Value::as_str),
-                        );
-                        report.agents += 1;
+                            read_through,
+                            read_through_at,
+                            registered_at,
+                            updated_at,
+                        ],
+                    ) {
+                        Ok(_) => {
+                            bump("agents", true, false, false);
+                            report.agents += 1;
+                        }
+                        Err(_) => bump("agents", false, false, true),
                     }
                 }
             }
+
+            // Historical messages: insert directly into `messages` WITHOUT delivery fan-out
             if let Some(messages) = proj_val.get("messages").and_then(Value::as_array) {
-                for msg in messages {
-                    let from = msg.get("from").and_then(Value::as_str).unwrap_or("unknown");
-                    let to = msg.get("to").and_then(Value::as_str).unwrap_or("*");
-                    let body = msg.get("body").and_then(Value::as_str).unwrap_or("");
-                    let _ = self.send_message(
-                        &room.id,
-                        from,
-                        to,
-                        body,
-                        msg.get("summary").and_then(Value::as_str),
-                        msg.get("id").and_then(Value::as_str),
-                        msg.get("replyTo").and_then(Value::as_str),
-                        msg.get("cloud"),
-                    );
-                    report.messages += 1;
+                let mut conn = self.writer.lock();
+                if let Ok(tx) = conn.transaction() {
+                    let mut max_cursor: i64 = 0;
+                    for msg in messages {
+                        let from = msg.get("from").and_then(Value::as_str).unwrap_or("unknown");
+                        let to = msg.get("to").and_then(Value::as_str).unwrap_or("*");
+                        let body = msg.get("body").and_then(Value::as_str).unwrap_or("");
+                        let kind = if to == "*" || to == "*all" {
+                            "broadcast"
+                        } else {
+                            "direct"
+                        };
+                        let mid = msg
+                            .get("messageId")
+                            .or_else(|| msg.get("id"))
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| Uuid::new_v4().to_string());
+                        let created_at = msg
+                            .get("createdAt")
+                            .and_then(Value::as_str)
+                            .unwrap_or(&now_str);
+                        let cloud_str = msg.get("cloud").map(Value::to_string);
+                        match tx.execute(
+                            "INSERT OR IGNORE INTO messages (room_id, message_id, from_agent, to_target, kind, summary, body, reply_to, cloud_json, created_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                            params![
+                                room.id,
+                                mid,
+                                from,
+                                to,
+                                kind,
+                                msg.get("summary").and_then(Value::as_str),
+                                body,
+                                msg.get("replyTo").and_then(Value::as_str),
+                                cloud_str,
+                                created_at,
+                            ],
+                        ) {
+                            Ok(0) => bump("messages", false, true, false),
+                            Ok(_) => {
+                                max_cursor = max_cursor.max(tx.last_insert_rowid());
+                                bump("messages", true, false, false);
+                                report.messages += 1;
+                            }
+                            Err(_) => bump("messages", false, false, true),
+                        }
+                    }
+                    if max_cursor > 0 {
+                        let _ = tx.execute(
+                            "UPDATE rooms SET cursor = MAX(cursor, ?1) WHERE id = ?2",
+                            params![max_cursor, room.id],
+                        );
+                    }
+                    let _ = tx.commit();
+                };
+            }
+
+            // Claims: handle BOTH object map and v0.9.1 array; stamp fresh at import
+            let mut claim_entries: Vec<(String, &Value)> = Vec::new();
+            if let Some(claims_obj) = proj_val.get("claims").and_then(Value::as_object) {
+                for (resource, cval) in claims_obj {
+                    claim_entries.push((resource.clone(), cval));
+                }
+            } else if let Some(claims_arr) = proj_val.get("claims").and_then(Value::as_array) {
+                for cval in claims_arr {
+                    if let Some(resource) = cval.get("resource").and_then(Value::as_str) {
+                        claim_entries.push((resource.to_string(), cval));
+                    } else {
+                        bump("claims", false, true, false);
+                    }
                 }
             }
-            if let Some(claims) = proj_val.get("claims").and_then(Value::as_object) {
-                for (resource, claim_val) in claims {
-                    if let Some(agent_id) = claim_val
+            if !claim_entries.is_empty() {
+                let conn = self.writer.lock();
+                for (resource, claim_val) in claim_entries {
+                    let Some(agent_id) = claim_val
                         .get("agentId")
                         .or_else(|| claim_val.get("owner"))
                         .and_then(Value::as_str)
-                    {
-                        let scope = ClaimScope::parse(
-                            claim_val
-                                .get("scope")
-                                .and_then(Value::as_str)
-                                .unwrap_or("project"),
-                        );
-                        let _ = self.claim_resource(
-                            &room.id,
-                            scope,
+                    else {
+                        bump("claims", false, true, false);
+                        continue;
+                    };
+                    let scope = ClaimScope::parse(
+                        claim_val
+                            .get("scope")
+                            .and_then(Value::as_str)
+                            .unwrap_or("project"),
+                    );
+                    let meta_str = claim_val.get("meta").map(Value::to_string);
+                    let cloud_str = claim_val.get("cloud").map(Value::to_string);
+                    let id = Uuid::new_v4().to_string();
+                    match conn.execute(
+                        "INSERT INTO claims (id, scope, room_id, resource, agent_id, note, meta_json, transferred_from, transferred_at, claimed_at, cloud_json)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                         ON CONFLICT(room_id, scope, resource) DO UPDATE SET
+                           agent_id = excluded.agent_id,
+                           note = COALESCE(excluded.note, claims.note),
+                           meta_json = COALESCE(excluded.meta_json, claims.meta_json),
+                           claimed_at = excluded.claimed_at",
+                        params![
+                            id,
+                            scope.as_str(),
+                            room.id,
                             resource,
                             agent_id,
                             claim_val.get("note").and_then(Value::as_str),
-                        );
-                        report.claims += 1;
+                            meta_str,
+                            claim_val.get("transferredFrom").and_then(Value::as_str),
+                            claim_val.get("transferredAt").and_then(Value::as_str),
+                            now_str,
+                            cloud_str,
+                        ],
+                    ) {
+                        Ok(_) => {
+                            bump("claims", true, false, false);
+                            report.claims += 1;
+                        }
+                        Err(_) => bump("claims", false, false, true),
                     }
                 }
             }
+
+            // Handoffs: preserve historical state and timestamps directly
             if let Some(handoffs) = proj_val.get("handoffs").and_then(Value::as_array) {
+                let conn = self.writer.lock();
                 for h in handoffs {
-                    if let (Some(from), Some(to)) = (
+                    let (Some(from), Some(to)) = (
                         h.get("from").and_then(Value::as_str),
                         h.get("to").and_then(Value::as_str),
-                    ) {
-                        let res: Vec<String> = h
-                            .get("resources")
-                            .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(ToString::to_string)
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        let _ = self.request_handoff(
-                            &room.id,
+                    ) else {
+                        bump("handoffs", false, true, false);
+                        continue;
+                    };
+                    let hid = h
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| Uuid::new_v4().to_string());
+                    let res_json = h
+                        .get("resources")
+                        .map(Value::to_string)
+                        .unwrap_or_else(|| "[]".to_string());
+                    let state = h.get("state").and_then(Value::as_str).unwrap_or("pending");
+                    let requested_at = h
+                        .get("requestedAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&now_str);
+                    match conn.execute(
+                        "INSERT OR IGNORE INTO handoffs (id, room_id, from_agent, to_agent, offered_by, offered_to, resources_json, reason, state, responded_by, responded_at, requested_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                        params![
+                            hid,
+                            room.id,
                             from,
                             to,
-                            &res,
+                            from,
+                            to,
+                            res_json,
                             h.get("reason").and_then(Value::as_str),
-                        );
-                        report.handoffs += 1;
+                            state,
+                            h.get("respondedBy").and_then(Value::as_str),
+                            h.get("respondedAt").and_then(Value::as_str),
+                            requested_at,
+                        ],
+                    ) {
+                        Ok(0) => bump("handoffs", false, true, false),
+                        Ok(_) => {
+                            bump("handoffs", true, false, false);
+                            report.handoffs += 1;
+                        }
+                        Err(_) => bump("handoffs", false, false, true),
                     }
                 }
             }
+
+            // Work items: read BOTH `workItems` and v0.9.1 `tasks`
+            let mut work_entries: Vec<&Value> = Vec::new();
             if let Some(items) = proj_val.get("workItems").and_then(Value::as_array) {
-                for w in items {
-                    if let Some(title) = w.get("title").and_then(Value::as_str) {
-                        let _ = self.upsert_work_item(
-                            &room.id,
-                            w.get("id").and_then(Value::as_str),
+                work_entries.extend(items.iter());
+            }
+            if let Some(tasks) = proj_val.get("tasks").and_then(Value::as_array) {
+                work_entries.extend(tasks.iter());
+            }
+            if !work_entries.is_empty() {
+                let conn = self.writer.lock();
+                for w in work_entries {
+                    let Some(title) = w.get("title").and_then(Value::as_str) else {
+                        bump("work_items", false, true, false);
+                        continue;
+                    };
+                    let wid = w
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| Uuid::new_v4().to_string());
+                    let kind = w.get("kind").and_then(Value::as_str).unwrap_or("task");
+                    let state = w
+                        .get("state")
+                        .or_else(|| w.get("status"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("open");
+                    let sort_order = w
+                        .get("order")
+                        .or_else(|| w.get("sortOrder"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let labels_json = w.get("labels").map(Value::to_string);
+                    let artifacts_json = w.get("artifacts").map(Value::to_string);
+                    let blocked_by_json = w.get("blockedBy").map(Value::to_string);
+                    let resources_json = w.get("resources").map(Value::to_string);
+                    let completion_ack = i32::from(
+                        w.get("completionAck")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    );
+                    let created_at = w
+                        .get("createdAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&now_str);
+                    let updated_at = w
+                        .get("updatedAt")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&now_str);
+                    match conn.execute(
+                        "INSERT INTO work_items (id, room_id, parent_id, kind, title, description, state, status, creator, owner, priority, labels_json, sort_order, branch, artifacts_json, blocked_by_json, resources_json, source_revision, verification, expected_recipient, handoff_id, completion_ack, due_at, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+                         ON CONFLICT(id) DO UPDATE SET
+                           title = excluded.title,
+                           state = excluded.state,
+                           owner = COALESCE(excluded.owner, work_items.owner),
+                           branch = COALESCE(excluded.branch, work_items.branch),
+                           updated_at = excluded.updated_at",
+                        params![
+                            wid,
+                            room.id,
                             w.get("parentId").and_then(Value::as_str),
-                            w.get("kind").and_then(Value::as_str).unwrap_or("task"),
+                            kind,
                             title,
-                            w.get("state").and_then(Value::as_str).unwrap_or("open"),
+                            w.get("description").and_then(Value::as_str),
+                            state,
+                            w.get("status").and_then(Value::as_str),
+                            w.get("creator").and_then(Value::as_str),
                             w.get("owner").and_then(Value::as_str),
+                            w.get("priority").and_then(Value::as_str),
+                            labels_json,
+                            sort_order,
                             w.get("branch").and_then(Value::as_str),
-                        );
-                        report.work_items += 1;
+                            artifacts_json,
+                            blocked_by_json,
+                            resources_json,
+                            w.get("sourceRevision").and_then(Value::as_str),
+                            w.get("verification").and_then(Value::as_str),
+                            w.get("expectedRecipient").and_then(Value::as_str),
+                            w.get("handoffId").and_then(Value::as_str),
+                            completion_ack,
+                            w.get("dueAt").and_then(Value::as_str),
+                            created_at,
+                            updated_at,
+                        ],
+                    ) {
+                        Ok(_) => {
+                            bump("work_items", true, false, false);
+                            report.work_items += 1;
+                        }
+                        Err(_) => bump("work_items", false, false, true),
                     }
                 }
             }
+
+            // Bulletin: handle flat `{ body, author }` AND v0.9.1 `{ versions: [{ version, body, source, ts, acks }] }`
             if let Some(b) = proj_val.get("bulletin").and_then(Value::as_object) {
-                if let Some(body) = b.get("body").and_then(Value::as_str) {
+                if let Some(versions) = b.get("versions").and_then(Value::as_array) {
+                    if let Some(latest) = versions.last() {
+                        if let Some(body) = latest.get("body").and_then(Value::as_str) {
+                            let author = latest
+                                .get("source")
+                                .or_else(|| latest.get("author"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("migrated");
+                            let rev = latest
+                                .get("version")
+                                .and_then(Value::as_i64)
+                                .unwrap_or(versions.len() as i64);
+                            let ts = latest.get("ts").and_then(Value::as_str).unwrap_or(&now_str);
+                            let conn = self.writer.lock();
+                            match conn.execute(
+                                "INSERT INTO bulletins (room_id, body, author, revision, updated_at)
+                                 VALUES (?1, ?2, ?3, ?4, ?5)
+                                 ON CONFLICT(room_id) DO UPDATE SET
+                                   body = excluded.body, author = excluded.author, revision = excluded.revision, updated_at = excluded.updated_at",
+                                params![room.id, body, author, rev, ts],
+                            ) {
+                                Ok(_) => {
+                                    bump("bulletins", true, false, false);
+                                    report.bulletins += 1;
+                                }
+                                Err(_) => bump("bulletins", false, false, true),
+                            }
+                            if let Some(acks) = latest.get("acks").and_then(Value::as_array) {
+                                for ack in acks {
+                                    if let Some(aid) = ack.get("agentId").and_then(Value::as_str) {
+                                        let ack_at = ack
+                                            .get("at")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or(&now_str);
+                                        match conn.execute(
+                                            "INSERT OR REPLACE INTO bulletin_acks (room_id, agent_id, revision, acked_at)
+                                             VALUES (?1, ?2, ?3, ?4)",
+                                            params![room.id, aid, rev, ack_at],
+                                        ) {
+                                            Ok(_) => {
+                                                bump("bulletin_acks", true, false, false);
+                                                report.bulletin_acks += 1;
+                                            }
+                                            Err(_) => bump("bulletin_acks", false, false, true),
+                                        }
+                                    } else {
+                                        bump("bulletin_acks", false, true, false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(body) = b.get("body").and_then(Value::as_str) {
                     let author = b
                         .get("author")
                         .and_then(Value::as_str)
                         .unwrap_or("migrated");
-                    let _ = self.set_bulletin(&room.id, author, body);
+                    match self.set_bulletin(&room.id, author, body) {
+                        Ok(_) => {
+                            bump("bulletins", true, false, false);
+                            report.bulletins += 1;
+                        }
+                        Err(_) => bump("bulletins", false, false, true),
+                    }
                 }
             }
         }
 
-        // Import sibling remote-tokens.json if present
+        // Top-level v0.9.1 `machineClaims` array
+        if let Some(mclaims) = parsed.get("machineClaims").and_then(Value::as_array) {
+            for mc in mclaims {
+                let (Some(resource), Some(agent_id)) = (
+                    mc.get("resource").and_then(Value::as_str),
+                    mc.get("agentId")
+                        .or_else(|| mc.get("owner"))
+                        .and_then(Value::as_str),
+                ) else {
+                    bump("machine_claims", false, true, false);
+                    continue;
+                };
+                let proj = mc
+                    .get("project")
+                    .and_then(Value::as_str)
+                    .unwrap_or("machine");
+                let room_id = if let Some(rid) = project_to_room_id.get(proj) {
+                    rid.clone()
+                } else if let Ok(r) = self.ensure_room(proj, None) {
+                    project_to_room_id.insert(proj.to_string(), r.id.clone());
+                    r.id
+                } else {
+                    bump("machine_claims", false, false, true);
+                    continue;
+                };
+                let conn = self.writer.lock();
+                let id = Uuid::new_v4().to_string();
+                match conn.execute(
+                    "INSERT INTO claims (id, scope, room_id, resource, agent_id, note, meta_json, claimed_at, cloud_json)
+                     VALUES (?1, 'machine', ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(room_id, scope, resource) DO UPDATE SET
+                       agent_id = excluded.agent_id, claimed_at = excluded.claimed_at",
+                    params![
+                        id,
+                        room_id,
+                        resource,
+                        agent_id,
+                        mc.get("note").and_then(Value::as_str),
+                        mc.get("meta").map(Value::to_string),
+                        now_str,
+                        mc.get("cloud").map(Value::to_string),
+                    ],
+                ) {
+                    Ok(_) => {
+                        bump("machine_claims", true, false, false);
+                        report.machine_claims += 1;
+                        report.claims += 1;
+                    }
+                    Err(_) => bump("machine_claims", false, false, true),
+                }
+            }
+        }
+
+        // Top-level v0.9.1 `branchClaims` array
+        if let Some(bclaims) = parsed.get("branchClaims").and_then(Value::as_array) {
+            for bc in bclaims {
+                let (Some(branch), Some(agent_id)) = (
+                    bc.get("branch")
+                        .or_else(|| bc.get("resource"))
+                        .and_then(Value::as_str),
+                    bc.get("agentId")
+                        .or_else(|| bc.get("owner"))
+                        .and_then(Value::as_str),
+                ) else {
+                    bump("branch_claims", false, true, false);
+                    continue;
+                };
+                let proj = bc
+                    .get("project")
+                    .or_else(|| bc.get("repo"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("branches");
+                let room_id = if let Some(rid) = project_to_room_id.get(proj) {
+                    rid.clone()
+                } else if let Ok(r) = self.ensure_room(proj, None) {
+                    project_to_room_id.insert(proj.to_string(), r.id.clone());
+                    r.id
+                } else {
+                    bump("branch_claims", false, false, true);
+                    continue;
+                };
+                let conn = self.writer.lock();
+                let id = Uuid::new_v4().to_string();
+                match conn.execute(
+                    "INSERT INTO claims (id, scope, room_id, repo_key, resource, agent_id, note, meta_json, claimed_at, cloud_json)
+                     VALUES (?1, 'branch', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     ON CONFLICT(room_id, scope, resource) DO UPDATE SET
+                       agent_id = excluded.agent_id, repo_key = COALESCE(excluded.repo_key, claims.repo_key), claimed_at = excluded.claimed_at",
+                    params![
+                        id,
+                        room_id,
+                        bc.get("repo").and_then(Value::as_str),
+                        branch,
+                        agent_id,
+                        bc.get("note").and_then(Value::as_str),
+                        bc.get("meta").map(Value::to_string),
+                        now_str,
+                        bc.get("cloud").map(Value::to_string),
+                    ],
+                ) {
+                    Ok(_) => {
+                        bump("branch_claims", true, false, false);
+                        report.branch_claims += 1;
+                        report.claims += 1;
+                    }
+                    Err(_) => bump("branch_claims", false, false, true),
+                }
+            }
+        }
+
+        // Import sibling remote-tokens.json if present (supports both `tokenHash`+`roomId` and v0.9.1 `hash`+`room` path)
         if let Some(dir) = state_json_path.parent() {
             let tokens_path = dir.join("remote-tokens.json");
             if tokens_path.exists() {
                 if let Ok(tok_raw) = std::fs::read_to_string(&tokens_path) {
                     if let Ok(tok_val) = serde_json::from_str::<Value>(&tok_raw) {
                         if let Some(arr) = tok_val.get("tokens").and_then(Value::as_array) {
-                            let conn = self.writer.lock();
-                            let now_str = Utc::now().to_rfc3339();
                             for t in arr {
-                                if let (Some(hash), Some(room_id)) = (
-                                    t.get("tokenHash")
-                                        .or_else(|| t.get("hash"))
-                                        .and_then(Value::as_str),
-                                    t.get("roomId").and_then(Value::as_str),
+                                let Some(hash) = t
+                                    .get("tokenHash")
+                                    .or_else(|| t.get("hash"))
+                                    .and_then(Value::as_str)
+                                else {
+                                    bump("remote_tokens", false, true, false);
+                                    continue;
+                                };
+                                let resolved_room_id =
+                                    if let Some(rid) = t.get("roomId").and_then(Value::as_str) {
+                                        Some(rid.to_string())
+                                    } else if let Some(room_path) =
+                                        t.get("room").and_then(Value::as_str)
+                                    {
+                                        if let Some(rid) = project_to_room_id.get(room_path) {
+                                            Some(rid.clone())
+                                        } else if room_path == "*" {
+                                            Some("*".to_string())
+                                        } else {
+                                            self.ensure_room(room_path, None).ok().map(|r| {
+                                                project_to_room_id
+                                                    .insert(room_path.to_string(), r.id.clone());
+                                                r.id
+                                            })
+                                        }
+                                    } else {
+                                        None
+                                    };
+                                let Some(room_id) = resolved_room_id else {
+                                    bump("remote_tokens", false, true, false);
+                                    continue;
+                                };
+                                let conn = self.writer.lock();
+                                let created_at = t
+                                    .get("createdAt")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(&now_str);
+                                let label = t
+                                    .get("label")
+                                    .or_else(|| t.get("agentPrefix"))
+                                    .and_then(Value::as_str);
+                                match conn.execute(
+                                    "INSERT OR IGNORE INTO remote_tokens (token_hash, room_id, agent_id, role, label, created_at, expires_at, last_used_at, revoked_at)
+                                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                                    params![
+                                        hash,
+                                        room_id,
+                                        t.get("agentId").and_then(Value::as_str),
+                                        t.get("role").and_then(Value::as_str).unwrap_or("collaborator"),
+                                        label,
+                                        created_at,
+                                        t.get("expiresAt").and_then(Value::as_str),
+                                        t.get("lastUsedAt").and_then(Value::as_str),
+                                        t.get("revokedAt").and_then(Value::as_str),
+                                    ],
                                 ) {
-                                    let _ = conn.execute(
-                                        "INSERT OR IGNORE INTO remote_tokens (token_hash, room_id, agent_id, role, label, created_at)
-                                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                                        params![
-                                            hash,
-                                            room_id,
-                                            t.get("agentId").and_then(Value::as_str),
-                                            t.get("role").and_then(Value::as_str).unwrap_or("collaborator"),
-                                            t.get("label").and_then(Value::as_str),
-                                            now_str
-                                        ],
-                                    );
-                                    report.remote_tokens += 1;
+                                    Ok(0) => bump("remote_tokens", false, true, false),
+                                    Ok(_) => {
+                                        bump("remote_tokens", true, false, false);
+                                        report.remote_tokens += 1;
+                                    }
+                                    Err(_) => bump("remote_tokens", false, false, true),
                                 }
                             }
                         }
@@ -1021,7 +1543,153 @@ impl RelayStore {
             }
         }
 
+        // Record post-migration grace period so the first maintenance sweep does not wipe migrated claims or agents
+        let grace_hours: i64 = std::env::var("AGENT_RELAY_MIGRATION_GRACE_HOURS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(24);
+        if grace_hours > 0 {
+            let grace_until = (Utc::now() + Duration::hours(grace_hours)).to_rfc3339();
+            let _ = self.set_fleet_setting("migration_grace_until", &json!(grace_until));
+            report.grace_until = Some(grace_until);
+        }
+
+        report.sections = sections;
         Ok(report)
+    }
+
+    /// Compares a v0.9 `state.json` (+ optional `remote-tokens.json`) against SQLite `relay.db` row counts.
+    pub fn verify_v1_migration(&self, from_path: &Path) -> Result<Value> {
+        let state_json_path = resolve_v1_state_path(from_path)?;
+        let raw = std::fs::read_to_string(&state_json_path)
+            .map_err(|e| RelayError::Storage(format!("read state.json failed: {e}")))?;
+        let parsed: Value = serde_json::from_str(&raw)
+            .map_err(|e| RelayError::InvalidInput(format!("invalid state.json: {e}")))?;
+
+        let mut src_agents = 0usize;
+        let mut src_messages = 0usize;
+        let mut src_claims = 0usize;
+        let mut src_handoffs = 0usize;
+        let mut src_work_items = 0usize;
+        let mut src_bulletins = 0usize;
+
+        let mut room_vals: Vec<&Value> = Vec::new();
+        if let Some(projects) = parsed.get("projects").and_then(Value::as_object) {
+            room_vals.extend(projects.values());
+        }
+        if let Some(rooms) = parsed.get("rooms").and_then(Value::as_array) {
+            room_vals.extend(rooms.iter());
+        }
+        let src_rooms = room_vals.len();
+        for rv in room_vals {
+            if let Some(a) = rv.get("agents").and_then(Value::as_object) {
+                src_agents += a.len();
+            } else if let Some(a) = rv.get("agents").and_then(Value::as_array) {
+                src_agents += a.len();
+            }
+            if let Some(m) = rv.get("messages").and_then(Value::as_array) {
+                src_messages += m.len();
+            }
+            if let Some(c) = rv.get("claims").and_then(Value::as_object) {
+                src_claims += c.len();
+            } else if let Some(c) = rv.get("claims").and_then(Value::as_array) {
+                src_claims += c.len();
+            }
+            if let Some(h) = rv.get("handoffs").and_then(Value::as_array) {
+                src_handoffs += h.len();
+            }
+            if let Some(w) = rv.get("workItems").and_then(Value::as_array) {
+                src_work_items += w.len();
+            }
+            if let Some(t) = rv.get("tasks").and_then(Value::as_array) {
+                src_work_items += t.len();
+            }
+            if let Some(b) = rv.get("bulletin").and_then(Value::as_object) {
+                if b.get("versions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|v| !v.is_empty())
+                    || b.get("body").and_then(Value::as_str).is_some()
+                {
+                    src_bulletins += 1;
+                }
+            }
+        }
+        if let Some(mc) = parsed.get("machineClaims").and_then(Value::as_array) {
+            src_claims += mc.len();
+        }
+        if let Some(bc) = parsed.get("branchClaims").and_then(Value::as_array) {
+            src_claims += bc.len();
+        }
+        let mut src_tokens = 0usize;
+        if let Some(dir) = state_json_path.parent() {
+            let tokens_path = dir.join("remote-tokens.json");
+            if let Ok(tok_raw) = std::fs::read_to_string(&tokens_path) {
+                if let Ok(tok_val) = serde_json::from_str::<Value>(&tok_raw) {
+                    if let Some(arr) = tok_val.get("tokens").and_then(Value::as_array) {
+                        src_tokens = arr.len();
+                    }
+                }
+            }
+        }
+
+        let conn = self.reader();
+        let count_tbl = |tbl: &str| -> usize {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {tbl}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0) as usize
+        };
+        let db_rooms = count_tbl("rooms");
+        let db_agents = count_tbl("agents");
+        let db_messages = count_tbl("messages");
+        let db_deliveries = count_tbl("deliveries");
+        let db_claims = count_tbl("claims");
+        let db_handoffs = count_tbl("handoffs");
+        let db_work_items = count_tbl("work_items");
+        let db_bulletins = count_tbl("bulletins");
+        let db_tokens = count_tbl("remote_tokens");
+
+        let mut shortfalls = Vec::new();
+        for (label, src, db) in [
+            ("rooms", src_rooms, db_rooms),
+            ("agents", src_agents, db_agents),
+            ("messages", src_messages, db_messages),
+            ("claims", src_claims, db_claims),
+            ("handoffs", src_handoffs, db_handoffs),
+            ("workItems", src_work_items, db_work_items),
+            ("bulletins", src_bulletins, db_bulletins),
+            ("remoteTokens", src_tokens, db_tokens),
+        ] {
+            if db < src {
+                shortfalls.push(json!({ "section": label, "source": src, "database": db }));
+            }
+        }
+
+        Ok(json!({
+            "ok": shortfalls.is_empty(),
+            "source": {
+                "rooms": src_rooms,
+                "agents": src_agents,
+                "messages": src_messages,
+                "claims": src_claims,
+                "handoffs": src_handoffs,
+                "workItems": src_work_items,
+                "bulletins": src_bulletins,
+                "remoteTokens": src_tokens
+            },
+            "database": {
+                "rooms": db_rooms,
+                "agents": db_agents,
+                "messages": db_messages,
+                "deliveries": db_deliveries,
+                "claims": db_claims,
+                "handoffs": db_handoffs,
+                "workItems": db_work_items,
+                "bulletins": db_bulletins,
+                "remoteTokens": db_tokens
+            },
+            "shortfalls": shortfalls
+        }))
     }
 
     /// Group-committed batch send for high-throughput multi-agent bursts (>20,000+ ops/s).
@@ -1297,6 +1965,8 @@ impl RelayStore {
     /// Periodic background maintenance sweep across all rooms:
     /// expires stale transports, marks idle agents dormant, prunes safe retired/ephemeral agents,
     /// expires TTL deliveries, cancels orphan handoffs, and releases stale claims past `stale_claim_hours`.
+    /// Honors `migration_grace_until` in `fleet_settings` so freshly migrated claims and agents are not
+    /// deleted on the first sweep.
     pub fn run_maintenance_sweep(
         &self,
         stale_agent_minutes: i64,
@@ -1315,19 +1985,32 @@ impl RelayStore {
             ids
         };
 
+        let now = Utc::now();
+        let now_str = now.to_rfc3339();
+        let grace_until_str = self.get_fleet_settings().ok().and_then(|s| {
+            s.get("migration_grace_until")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        });
+        let in_migration_grace = grace_until_str
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .is_some_and(|dt| now < dt.with_timezone(&Utc));
+
         let mut dormant_agents = 0usize;
         let mut pruned_agents = 0usize;
         let mut expired_deliveries = 0usize;
         let mut released_claims = 0usize;
         let mut cancelled_handoffs = 0usize;
 
-        let now_str = Utc::now().to_rfc3339();
-        let claim_cutoff = (Utc::now() - Duration::hours(stale_claim_hours)).to_rfc3339();
+        let claim_cutoff = (now - Duration::hours(stale_claim_hours)).to_rfc3339();
 
         for room_id in &room_ids {
             let swept = self.sweep_stale_agents(room_id, stale_agent_minutes, false, true)?;
             dormant_agents += swept.len();
-            pruned_agents += self.prune_safe(room_id)?;
+            if !in_migration_grace {
+                pruned_agents += self.prune_safe(room_id)?;
+            }
             cancelled_handoffs += self.cancel_orphan_handoffs(room_id)?;
 
             let conn = self.writer.lock();
@@ -1338,12 +2021,12 @@ impl RelayStore {
                 )
                 .unwrap_or(0);
 
-            if stale_claim_hours > 0 {
+            if stale_claim_hours > 0 && !in_migration_grace {
                 let stale_count = conn
                     .execute(
                         "DELETE FROM claims
                          WHERE room_id = ?1
-                           AND (claimed_at < ?2 OR agent_id NOT IN (SELECT agent_id FROM agents WHERE room_id = ?1 AND state = 'live'))",
+                           AND claimed_at < ?2",
                         params![room_id, claim_cutoff],
                     )
                     .unwrap_or(0);
@@ -1368,7 +2051,9 @@ impl RelayStore {
             "prunedAgents": pruned_agents,
             "expiredDeliveries": expired_deliveries,
             "releasedClaims": released_claims,
-            "cancelledHandoffs": cancelled_handoffs
+            "cancelledHandoffs": cancelled_handoffs,
+            "migrationGraceActive": in_migration_grace,
+            "migrationGraceUntil": grace_until_str
         }))
     }
 }
@@ -1509,6 +2194,102 @@ mod parity_tests {
             .unwrap();
         assert_eq!(store.list_push_subscriptions(&room.id).unwrap().len(), 1);
         assert!(store.list_rooms_summary().unwrap().len() >= 2);
+    }
+
+    #[test]
+    fn v091_real_shape_migration_preserves_all_sections_without_fanout_or_sweep_wipe() {
+        let dir = tempdir().unwrap();
+        let legacy_dir = dir.path().join("v091-data");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+
+        let state_json = json!({
+            "rooms": [
+                {
+                    "project": "/repo/app",
+                    "group": { "id": "grp-1", "commonDir": "/repo/.git" },
+                    "agents": [
+                        { "agentId": "cap", "runner": "claude", "role": "captain", "left": true, "registeredAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T01:00:00Z" },
+                        { "agentId": "worker-ephem", "runner": "codex", "ephemeral": true, "retired": true }
+                    ],
+                    "messages": [
+                        { "messageId": "msg-1", "from": "cap", "to": "*", "body": "historical broadcast", "createdAt": "2026-01-01T00:05:00Z" },
+                        { "messageId": "msg-2", "from": "cap", "to": "worker-ephem", "body": "historical direct", "createdAt": "2026-01-01T00:06:00Z" }
+                    ],
+                    "claims": [
+                        { "agentId": "cap", "resource": "src/main.rs", "claimedAt": "2025-12-01T00:00:00Z", "note": "list-shaped claim" },
+                        { "agentId": "worker-ephem", "resource": "src/lib.rs", "claimedAt": "2025-12-01T00:00:00Z" }
+                    ],
+                    "tasks": [
+                        { "id": "t-1", "kind": "task", "title": "Ship v2 migrator", "status": "open", "owner": "cap", "order": 1 },
+                        { "id": "t-2", "parentId": "t-1", "kind": "subtask", "title": "Add fixture test", "state": "done" }
+                    ],
+                    "handoffs": [
+                        { "id": "h-1", "from": "cap", "to": "worker-ephem", "resources": ["src/lib.rs"], "state": "accepted", "requestedAt": "2026-01-01T00:07:00Z" }
+                    ],
+                    "bulletin": {
+                        "versions": [
+                            { "version": 1, "body": "old", "source": "cap", "ts": "2026-01-01T00:00:00Z", "acks": [] },
+                            { "version": 2, "body": "release freeze", "source": "cap", "ts": "2026-01-01T00:10:00Z", "acks": [{ "agentId": "cap", "at": "2026-01-01T00:11:00Z" }] }
+                        ]
+                    }
+                }
+            ],
+            "machineClaims": [
+                { "agentId": "cap", "project": "/repo/app", "resource": "browser", "claimedAt": "2025-12-01T00:00:00Z" }
+            ],
+            "branchClaims": [
+                { "repo": "/repo/.git", "branch": "feat/v2", "agentId": "cap", "project": "/repo/app", "claimedAt": "2025-12-01T00:00:00Z" }
+            ]
+        });
+        std::fs::write(legacy_dir.join("state.json"), state_json.to_string()).unwrap();
+
+        let tokens_json = json!({
+            "tokens": [
+                { "id": "tok-1", "hash": "deadbeef00112233", "room": "/repo/app", "agentPrefix": "cloud-", "createdAt": "2026-01-01T00:00:00Z" }
+            ]
+        });
+        std::fs::write(
+            legacy_dir.join("remote-tokens.json"),
+            tokens_json.to_string(),
+        )
+        .unwrap();
+
+        let store = RelayStore::open(dir.path().join("relay.db")).unwrap();
+        // Pass directory directly (not just state.json file path)
+        let rep = store.migrate_from_v1_full(&legacy_dir).unwrap();
+
+        assert_eq!(rep.rooms, 1);
+        assert_eq!(rep.agents, 2);
+        assert_eq!(rep.messages, 2);
+        assert_eq!(rep.claims, 4); // 2 project + 1 machine + 1 branch
+        assert_eq!(rep.machine_claims, 1);
+        assert_eq!(rep.branch_claims, 1);
+        assert_eq!(rep.work_items, 2);
+        assert_eq!(rep.handoffs, 1);
+        assert_eq!(rep.bulletins, 1);
+        assert_eq!(rep.bulletin_acks, 1);
+        assert_eq!(rep.remote_tokens, 1);
+        assert!(rep.grace_until.is_some());
+        assert!(legacy_dir.join("state.json.v1-backup").exists());
+
+        // Verify mode passes and confirms ZERO delivery fan-out for historical messages
+        let verified = store.verify_v1_migration(&legacy_dir).unwrap();
+        assert_eq!(verified["ok"], true);
+        assert_eq!(verified["database"]["deliveries"], 0);
+        assert_eq!(verified["database"]["claims"], 4);
+        assert_eq!(verified["database"]["workItems"], 2);
+        assert_eq!(verified["database"]["remoteTokens"], 1);
+
+        // First maintenance sweep must NOT delete migrated claims or prune migrated agents during grace period
+        let sweep = store.run_maintenance_sweep(60, 24).unwrap();
+        assert_eq!(sweep["migrationGraceActive"], true);
+        assert_eq!(sweep["releasedClaims"], 0);
+        assert_eq!(sweep["prunedAgents"], 0);
+
+        let verified_after = store.verify_v1_migration(&legacy_dir).unwrap();
+        assert_eq!(verified_after["ok"], true);
+        assert_eq!(verified_after["database"]["claims"], 4);
+        assert_eq!(verified_after["database"]["agents"], 2);
     }
 
     #[tokio::test]

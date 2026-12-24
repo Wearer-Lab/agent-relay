@@ -3,12 +3,21 @@
 The package name is `@wearer-haitch/agent-relay`; its executable is `agent-relay`.
 The single bin entry also lets npm infer the command for `npx @wearer-haitch/agent-relay`.
 
-Releases are automated. Pushing a tag `vX.Y.Z` that matches `package.json` runs
-`.github/workflows/release.yml`, which verifies the tag, runs the release checks,
-packs the archive once, publishes **that exact archive** to npm with provenance,
-and creates the GitHub release with the same `.tgz` attached. The landing page
-is published separately by `.github/workflows/pages.yml`. The manual path
-further down remains available as a fallback.
+Releases are automated. Pushing a tag `vX.Y.Z` that matches `package.json` and
+`Cargo.toml` runs two workflows:
+
+- `.github/workflows/release.yml` verifies the tag and version parity, runs the
+  release checks, packs the npm archive once, publishes **that exact archive** to
+  npm with provenance, and creates/updates the GitHub release with the `.tgz`.
+- `.github/workflows/release-v2.yml` (on `v2.*` tags or `workflow_dispatch`)
+  builds stripped native Rust binaries for `darwin-arm64`, `darwin-x64`,
+  `linux-x64` (musl), `linux-arm64` (musl), and `win32-x64` (`agent-relay.exe`),
+  packages them with `SHA256SUMS.txt`, and uploads all archives directly to the
+  GitHub release.
+
+The landing page is published separately by `.github/workflows/pages.yml` and
+`.github/workflows/cloudflare.yml`. The manual path further down remains
+available as a fallback.
 
 ## One-time setup
 
