@@ -1,6 +1,6 @@
 {
   "name": "@wearer-haitch/agent-relay",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Local project-scoped coordination and notifications for coding agents",
   "type": "module",
   "bin": {
@@ -19,12 +19,12 @@
     "prepublishOnly": "node scripts/prepublish.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "cross-spawn": "7.0.6",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "cross-spawn": "7.1.2",
     "immer": "11.2.9",
     "jsonc-parser": "3.3.1",
     "smol-toml": "1.9.1",
-    "ws": "8.22.1",
+    "ws": "8.23.4",
     "zod": "4.6.7"
   },
   "files": [

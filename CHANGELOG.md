@@ -4,6 +4,12 @@ All notable changes to `@wearer-haitch/agent-relay` are recorded here. The forma
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-24
+
+### Security
+
+- **Zero npm vulnerabilities (`npm audit` clean)**: Upgraded direct dependencies `cross-spawn` (`7.0.6` → `7.1.2`, Critical Windows command/argument injection), `ws` (`8.22.1` → `8.23.4`, High memory-exhaustion DoS), and `@modelcontextprotocol/sdk` (`1.32.2` → `1.32.3`), and updated transitive dependencies in `npm-shrinkwrap.json` (`body-parser`, `hono`, `@hono/node-server`, `fast-uri`, `ip-address`, `qs`) to resolve all 8 CVEs (1 Critical, 2 High, 5 Moderate).
+
 ## [2.0.1] - 2026-12-24
 
 ### Fixed
@@ -233,7 +239,8 @@ The room on the machine where this was built held 4,016 pending deliveries befor
 - Last-seen presence, `agents --active`, and explicit `leave`.
 - Message summaries and durable attachments verified by SHA-256 on `fetch`.
 
-[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.0.2...HEAD
+[2.0.2]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.2
 [2.0.1]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.1
 [2.0.0]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.0
 [0.9.1]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v0.9.1
