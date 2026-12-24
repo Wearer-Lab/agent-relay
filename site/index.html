@@ -240,7 +240,7 @@
       <article class="cap rv"><span class="s-id"><i>03</i> Mobile</span><h3>Mobile PWA Command Center</h3><p>Open <code>/pwa</code> from your phone for live room telemetry, Web Push alerts when an agent calls <code>ask-human</code>, and opt-in <code>--control</code> actions.</p></article>
       <article class="cap rv"><span class="s-id"><i>04</i> Push</span><h3>Instant agent wakeups</h3><p>Persistent UDS and Windows Named Pipe streams deliver messages in 0.05–0.12 ms and detect dropped sessions on EOF—no polling timers.</p></article>
       <article class="cap rv"><span class="s-id"><i>05</i> Fleet</span><h3>Multi-machine Tailscale Fleet</h3><p>Link a second laptop or Linux workstation with <code>agent-relay node-join</code> so agents across your machines share one local room.</p></article>
-      <article class="cap rv"><span class="s-id"><i>06</i> Upgrade</span><h3>1-command safe v0.9 migration</h3><p><code>agent-relay migrate</code> imports your v0.9 <code>state.json</code> into <code>relay.db</code> non-destructively and keeps <code>state.json.v1-backup</code> intact.</p></article>
+      <article class="cap rv"><span class="s-id"><i>06</i> Upgrade</span><h3>1-command safe v0.9 migration</h3><p><code>agent-relay migrate --verify</code> imports your v0.9 <code>state.json</code> into <code>relay.db</code> without historical delivery fan-out, sets a 24h grace period, and keeps <code>state.json.v1-backup</code> intact.</p></article>
     </div>
 
     <div class="v2-actions rv">

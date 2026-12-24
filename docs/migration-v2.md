@@ -1,4 +1,4 @@
-# Migrating from Agent Relay v0.9 to v2.0.0
+# Migrating from Agent Relay v0.9 to v2
 
 Agent Relay v2 replaces the Node.js + monolithic `state.json` broker with a single **8.0 MB** static Rust binary backed by embedded SQLite WAL (`relay.db`), push-first Unix Domain Sockets (`0600`) / Windows Named Pipes, an embedded 6-view Dashboard + Mobile PWA (`/pwa`), and 46 native MCP tools.
 
@@ -48,16 +48,16 @@ agent-relay migrate --from "$HOME/Library/Application Support/agent-relay" --ver
 
 ### Step 4: Start the v2 daemon & verify health
 
-Start the unified v2 daemon (SQLite WAL + UDS/Named Pipe + embedded Dashboard + `/pwa` + opt-in `--control` mode):
+Start the unified v2 daemon (SQLite WAL + UDS/Named Pipe + embedded Dashboard + `/pwa` + opt-in `--control` mode). Storage and IPC paths default automatically (`~/.agent-relay/relay.db` + `~/.agent-relay/relay.sock` on macOS/Linux; `%LOCALAPPDATA%\agent-relay\relay.db` + `\\.\pipe\agent-relay` on Windows), so `--db` and `--uds` are optional:
 
 ```sh
-agent-relay --db "$HOME/.agent-relay/relay.db" --uds "$HOME/.agent-relay/relay.sock" daemon --http 127.0.0.1:47820 --control
+agent-relay daemon --http 127.0.0.1:47820 --control
 ```
 
-In another terminal, verify the live daemon, UDS socket, and dashboard:
+In another terminal, verify the live daemon, IPC socket/pipe, and dashboard:
 
 ```sh
-agent-relay --db "$HOME/.agent-relay/relay.db" --uds "$HOME/.agent-relay/relay.sock" doctor
+agent-relay doctor
 agent-relay dashboard
 curl -s http://127.0.0.1:47820/health
 ```

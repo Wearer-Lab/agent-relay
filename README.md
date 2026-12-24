@@ -32,7 +32,7 @@ agent-relay migrate --from "$HOME/Library/Application Support/agent-relay"
 agent-relay migrate --from "$HOME/Library/Application Support/agent-relay" --verify
 ```
 
-See the full [v0.9 to v2.0.0 migration guide](docs/migration-v2.md) for the step-by-step operator plan, coding-agent transition checklist, sweep/grace knobs, gotchas, and rollback instructions.
+See the full [v0.9 to v2 migration guide](docs/migration-v2.md) for the step-by-step operator plan, coding-agent transition checklist, sweep/grace knobs, gotchas, and rollback instructions.
 
 ### Quickstart via npm (`npx` — Node.js broker)
 
@@ -130,7 +130,7 @@ agent-relay dashboard
 npx --yes @wearer-haitch/agent-relay dashboard
 ```
 
-Run it from any directory. In v2, the 6-view Dashboard and standalone Mobile PWA (`/pwa`) are embedded directly inside the `agent-relay` binary via `rust-embed` and served by the daemon on `127.0.0.1:47820` — no separate dashboard process is needed. If the daemon is already running on that address, `agent-relay dashboard` detects it via `/health` and prints the live Dashboard and PWA URLs cleanly.
+Run it from any directory. In v2, the 6-view Dashboard and redesigned standalone Mobile PWA (`/pwa`) are embedded directly inside the native `agent-relay` binary via `rust-embed` and served by the daemon on `127.0.0.1:47820` (no separate dashboard process is needed), and the npm Node dashboard also serves the same `/pwa` Command Center. If the daemon is already running on that address, `agent-relay dashboard` detects it via `/health` and prints the live Dashboard and PWA URLs cleanly.
 
 Select a project room, then switch views with keys `1` to `6`:
 
@@ -307,7 +307,7 @@ See [registry hygiene](docs/registry.md), [branch ownership](docs/branches.md), 
 
 ## Agent Relay v2 Architecture, Fleet & Benchmarks
 
-Version `2.0.0` compiles the SQLite WAL store, push-first UDS / Windows Named Pipe daemon, embedded 6-view Dashboard, `/pwa` Command Center (with real P-256 ES256 VAPID + RFC 8291 AES-128-GCM Web Push), Remote Gateway, Peer-Leader Fleet (`node-join`), 46-tool stdio MCP server, and CLI into a single **8.0 MB** static Rust binary (`target/release/agent-relay`).
+Agent Relay v2 compiles the SQLite WAL store, push-first UDS / Windows Named Pipe daemon, embedded 6-view Dashboard, `/pwa` Command Center (with real P-256 ES256 VAPID + RFC 8291 AES-128-GCM Web Push), Remote Gateway, Peer-Leader Fleet (`node-join`), 46-tool stdio MCP server, and CLI into a single **8.0 MB** static Rust binary (`target/release/agent-relay`).
 
 - **Peer-Leader Fleet (`node-join`)**: Connect secondary dev machines over Tailscale or LAN to a leader daemon (`agent-relay node-join --leader ws://... --token ...`) with outbound WebSocket sync of `fleet_settings`.
 - **Cloudflare Team Cloud & 3-Tier Sandboxes**: Cloudflare Workers + `RoomDO` Durable Objects SQLite + WebSocket Hibernation (`worker/room-do.mjs`, `worker/team-worker.mjs`, `wrangler.team.jsonc`), real pluggable 3-tier `SandboxProvider` (`Lifo` browser preview, `Unkernel` local Wasm Linux, and Cloudflare Containers / Docker / SSH), and zero-trust `Outbound Workers` BYO-key egress injection (`worker/outbound-proxy.mjs`).

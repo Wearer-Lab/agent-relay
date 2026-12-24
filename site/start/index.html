@@ -195,7 +195,7 @@
   <p>Short list.</p>
 </div>
     <div class="caps">
-      <article class="cap rv"><span class="s-id"><i>1</i> Runtime</span><h3>Single 8.0 MB Rust binary (or Node.js 20.12+)</h3><p>Agent Relay v2 compiles the daemon, SQLite WAL store, UDS / Named Pipe server, 46-tool MCP server, and embedded Dashboard + PWA into one native binary with zero runtime dependencies. The npm <code>npx</code> quickstart remains available on Node.js 20.12+.</p></article>
+      <article class="cap rv"><span class="s-id"><i>1</i> Runtime</span><h3>Single 8.0 MB Rust binary (or Node.js 20.12+)</h3><p>Prebuilt native v2 binaries (macOS <code>arm64</code>/<code>x86_64</code>, Linux <code>x86_64</code>/<code>arm64</code>, Windows <code>x86_64</code> <code>agent-relay.exe</code> + <code>SHA256SUMS.txt</code>) ship on GitHub Releases with zero runtime dependencies. The npm <code>npx</code> package runs the Node.js 20.12+ broker and also serves the redesigned <code>/pwa</code> Command Center.</p></article>
       <article class="cap rv"><span class="s-id"><i>2</i> Runner</span><h3>An installed coding agent</h3><p><code>codex</code>, <code>claude</code> or <code>opencode</code>, already on your path. Agent Relay configures and launches it; it never installs it for you.</p></article>
       <article class="cap rv"><span class="s-id"><i>3</i> Nothing else</span><h3>No account, no key, no cloud by default</h3><p>No sign-up, no API key, no telemetry. The daemon binds to 127.0.0.1 and writes one private SQLite WAL database (<code>relay.db</code>). Cloud agents also need a tunnel provider: Tailscale, <code>cloudflared</code> or ngrok.</p></article>
     </div>
@@ -208,10 +208,10 @@
     <div class="sec-head rv">
       <span class="sec-no" aria-hidden="true">05</span>
       <div>
-        <p class="kicker">Upgrade · v0.9 → v2.0</p>
+        <p class="kicker">Upgrade · v0.9 → v2</p>
         <h2 id="migrate-title">Migrate from v0.9 safely</h2>
       </div>
-      <p>Migration is non-destructive: your existing <code>state.json</code> and <code>remote-tokens.json</code> are imported into SQLite WAL (<code>relay.db</code>) and preserved on disk as <code>state.json.v1-backup</code>.</p>
+      <p>Migration is non-destructive: your existing <code>state.json</code> and <code>remote-tokens.json</code> are imported into SQLite WAL (<code>relay.db</code>, <code>PRAGMA user_version = 5</code>) without historical delivery fan-out, protected by a 24-hour maintenance grace period, and preserved on disk as <code>state.json.v1-backup</code>.</p>
     </div>
 
     <ol class="steps">
@@ -223,20 +223,17 @@
 <span class="p">$</span> agent-relay stop</pre></div>
       </li>
       <li class="rv">
-        <h3>Import into SQLite WAL</h3>
-        <p>Run the built-in migrator against your v0.9 data directory. Nothing is deleted.</p>
+        <h3>Import into SQLite WAL &amp; verify</h3>
+        <p>Pass your v0.9 data directory (or <code>state.json</code> directly). <code>--verify</code> checks row parity across rooms, agents, messages, claims, tasks, handoffs, and remote tokens.</p>
         <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>migrate</span></div>
-<pre><span class="p">$</span> mkdir -p "$HOME/.agent-relay"
-<span class="p">$</span> agent-relay --db "$HOME/.agent-relay/relay.db" \
-    migrate --from "$HOME/Library/Application Support/agent-relay"</pre></div>
+<pre><span class="p">$</span> agent-relay migrate --from "$HOME/Library/Application Support/agent-relay"
+<span class="p">$</span> agent-relay migrate --from "$HOME/Library/Application Support/agent-relay" --verify</pre></div>
       </li>
       <li class="rv">
         <h3>Start v2 daemon &amp; re-wire runners</h3>
-        <p>Launch the native daemon (with embedded Dashboard + <code>/pwa</code>) and refresh runner configs.</p>
+        <p>Storage and IPC paths default automatically (<code>~/.agent-relay/relay.db</code> + <code>relay.sock</code> on Unix; <code>%LOCALAPPDATA%\agent-relay\relay.db</code> + <code>\\.\pipe\agent-relay</code> on Windows). <code>setup</code> rewires legacy Node entries in place.</p>
         <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>verify</span></div>
-<pre><span class="p">$</span> agent-relay --db "$HOME/.agent-relay/relay.db" \
-    --uds "$HOME/.agent-relay/relay.sock" \
-    daemon --http 127.0.0.1:47820 --control
+<pre><span class="p">$</span> agent-relay daemon --http 127.0.0.1:47820 --control
 <span class="p">$</span> agent-relay doctor
 <span class="p">$</span> agent-relay setup</pre></div>
       </li>
@@ -245,12 +242,14 @@
     <div class="tablewrap rv" style="margin-top:28px">
       <table>
         <caption>What to watch for when upgrading</caption>
-        <thead><tr><th scope="col">Area</th><th scope="col">What changed in v2.0</th><th scope="col">What to do</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">What changed in v2</th><th scope="col">What to do</th></tr></thead>
         <tbody>
-          <tr><th scope="row">Port 47820 in use</th><td data-label="What changed in v2.0"><code>daemon</code> refuses to start if the v0.9 Node broker is still bound.</td><td data-label="What to do">Run <code>agent-relay stop</code> before starting v2.</td></tr>
-          <tr><th scope="row">Embedded dashboard</th><td data-label="What changed in v2.0">Dashboard (<code>/</code>) and Mobile PWA (<code>/pwa</code>) run inside the daemon.</td><td data-label="What to do">Run <code>agent-relay dashboard</code> to print live URLs; pass <code>--control</code> to enable PWA write actions.</td></tr>
-          <tr><th scope="row">Running sessions</th><td data-label="What changed in v2.0"><code>agent-relay setup</code> updates config files but cannot hot-swap open shells.</td><td data-label="What to do">Open a new Codex, Claude Code, or OpenCode session so it loads the v2 binary.</td></tr>
-          <tr><th scope="row">Rollback safety</th><td data-label="What changed in v2.0">Your original ledger stays on disk as <code>state.json.v1-backup</code>.</td><td data-label="What to do">Stop v2, rename <code>state.json.v1-backup</code> back to <code>state.json</code>, and run v0.9 if ever needed.</td></tr>
+          <tr><th scope="row">Port 47820 in use</th><td data-label="What changed in v2"><code>daemon</code> refuses to start if the v0.9 Node broker is still bound.</td><td data-label="What to do">Run <code>agent-relay stop</code> before starting v2.</td></tr>
+          <tr><th scope="row">Maintenance grace &amp; history</th><td data-label="What changed in v2"><code>migrate</code> sets a 24h grace window (<code>AGENT_RELAY_MIGRATION_GRACE_HOURS</code>) so migrated claims and agents are not pruned on first tick, and imports historical messages without delivery fan-out.</td><td data-label="What to do">Set <code>AGENT_RELAY_RELEASE_STALE_CLAIMS_HOURS=0</code> on the daemon if you want indefinite claim retention; tune stale agent sweep via <code>AGENT_RELAY_STALE_AGENT_MINS</code>.</td></tr>
+          <tr><th scope="row">Legacy runner configs</th><td data-label="What changed in v2"><code>agent-relay setup</code> rewires Node-era entries in <code>.mcp.json</code> and Codex <code>config.toml</code> in place and moves legacy <code>.opencode/plugins/agent-relay.js</code> to <code>.js.v1-backup</code>.</td><td data-label="What to do">Run <code>agent-relay setup</code> in each repo, then open a new Codex, Claude Code, or OpenCode session so it loads the v2 binary.</td></tr>
+          <tr><th scope="row">Windows &amp; path defaults</th><td data-label="What changed in v2">v2 uses per-user home/AppData defaults and auto-selects <code>\\.\pipe\agent-relay</code> on Windows (<code>PRAGMA user_version = 5</code>).</td><td data-label="What to do">No manual <code>--db</code> or <code>--uds</code> flags needed; override with <code>AGENT_RELAY_DB</code> / <code>AGENT_RELAY_SOCK</code> if desired.</td></tr>
+          <tr><th scope="row">Embedded dashboard</th><td data-label="What changed in v2">Dashboard (<code>/</code>) and Mobile PWA (<code>/pwa</code>) run inside the daemon (and <code>/pwa</code> is also served by the npm Node dashboard).</td><td data-label="What to do">Run <code>agent-relay dashboard</code> to print live URLs; pass <code>--control</code> to enable PWA write actions.</td></tr>
+          <tr><th scope="row">Rollback safety</th><td data-label="What changed in v2">Your original ledger stays on disk as <code>state.json.v1-backup</code>.</td><td data-label="What to do">Stop v2, rename <code>state.json.v1-backup</code> back to <code>state.json</code>, and run v0.9 if ever needed.</td></tr>
         </tbody>
       </table>
     </div>

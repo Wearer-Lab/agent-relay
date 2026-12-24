@@ -204,9 +204,9 @@ private.
 
 ## Agent Relay v2 Embedded Dashboard, Mobile PWA & Control Mode
 
-In `v2.0.0`, the dashboard assets (`lib/dashboard/*`) and the standalone Mobile PWA (`/pwa`) are compiled directly into the `agent-relay` binary via `rust-embed` and served by the daemon on `127.0.0.1:47820`:
+In Agent Relay v2, the dashboard assets (`lib/dashboard/*`) and the redesigned standalone Mobile PWA (`/pwa`, `pwa.css`, `pwa.js`) are compiled directly into the native `agent-relay` binary via `rust-embed` and served by the daemon on `127.0.0.1:47820`. As of `v2.0.1`, the Node/npm dashboard (`lib/dashboard.mjs`) and remote dashboard gateway (`lib/remote.mjs`) also serve the same redesigned `/pwa` Command Center.
 
-- **No separate dashboard server required**: Running `agent-relay dashboard` when the daemon is already listening probes `/health` and prints the live Dashboard (`/`) and PWA (`/pwa`) addresses on `127.0.0.1:47820` cleanly.
+- **No separate dashboard server required (native daemon)**: Running `agent-relay dashboard` when the daemon is already listening probes `/health` and prints the live Dashboard (`/`) and PWA (`/pwa`) addresses on `127.0.0.1:47820` cleanly.
 - **Zero-key local loopback or optional secret**: Local loopback access works out of the box without a key. If `AGENT_RELAY_DASHBOARD_SECRET` is set, the daemon enforces `Authorization: Bearer <secret>` on `/api/v1/*` and `agent-relay dashboard` automatically appends `#<secret>` to the printed address.
 - **Live WebSocket push**: `/api/v1/ws` pushes real-time room updates with automatic polling fallback and `ETag`/`304` conditional caching.
 - **Opt-in Control Mode (`--control`) & Mobile PWA (`/pwa`)**: Passing `--control` to `agent-relay daemon` enables `/api/v1/control/*`, `/api/v1/captains`, `/api/v1/ask-human/*`, and `/api/v1/push/*` (real P-256 ES256 VAPID + RFC 8291 AES-128-GCM Web Push) for answering escalations and monitoring Captain/Worker hierarchies from desktop or mobile.
