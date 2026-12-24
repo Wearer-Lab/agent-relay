@@ -34,15 +34,16 @@ test('v2 CLI: full v0.9 + v2 lifecycle, messaging, claims, handoffs, tasks, proc
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
   // Version (--version, version, version --detail) & doctor
-  assert.match(runCli(['--version']), /^agent-relay 2\.0\.0/);
-  assert.equal(runCli(['version']), '2.0.0');
+  const pkgVersion = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')).version;
+  assert.ok(runCli(['--version']).startsWith(`agent-relay ${pkgVersion}`));
+  assert.equal(runCli(['version']), pkgVersion);
   const vDetail = runJson([...base, 'version', '--detail']);
-  assert.equal(vDetail.version, '2.0.0');
+  assert.equal(vDetail.version, pkgVersion);
   assert.equal(vDetail.storage, 'sqlite-wal');
 
   const docBefore = runJson([...base, 'doctor']);
   assert.equal(docBefore.storage, 'sqlite-wal');
-  assert.equal(docBefore.version, '2.0.0');
+  assert.equal(docBefore.version, pkgVersion);
 
   // Register (and v0.9 alias `join`) + status update
   const cap = runJson([...base, 'register', 'cap', '--role', 'captain', '--runner', 'claude', '--session-id', 'ses-cap']);

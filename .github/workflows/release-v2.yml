@@ -28,12 +28,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             pkg: darwin-arm64
             bin: agent-relay
             archive: tar.gz
-          - os: macos-14
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             pkg: darwin-x64
             bin: agent-relay
