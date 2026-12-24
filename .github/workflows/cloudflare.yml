@@ -26,6 +26,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Validate site and worker
+        run: |
+          node --check worker/index.mjs
+          node --check worker/team-worker.mjs
+          node --check worker/room-do.mjs
+          node --test test/site.test.mjs
       - name: Deploy the site
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then

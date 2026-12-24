@@ -93,10 +93,20 @@ for (const page of PAGES) {
 // the social card, the mark and the dashboard screenshots.
 const ASSETS = ['/styles.css', '/app.js', '/favicon.svg', '/assets/favicon-32.png', '/assets/apple-touch-icon.png',
   '/assets/icon-512.png', '/assets/logo.svg', '/assets/og.png', '/site.webmanifest',
+  '/skills/index.json', '/skills/agent-relay/SKILL.md',
   ...['overview', 'roadmap', 'branches', 'agents', 'messages', 'claims'].flatMap(view => [`/assets/dash-${view}-dark.webp`, `/assets/dash-${view}-light.webp`])];
 for (const asset of ASSETS) {
   const {status} = await get(asset);
   check(`${asset} answers 200`, status === 200, `got ${status}`);
+}
+
+// Worker /api/skills catalog route on Cloudflare Workers.
+const skillsApi = await get('/api/skills');
+check('/api/skills answers 200', skillsApi.status === 200, `got ${skillsApi.status}`);
+if (skillsApi.status === 200) {
+  let catalog = null;
+  try { catalog = JSON.parse(skillsApi.text); } catch { /* reported below */ }
+  check('/api/skills returns valid JSON catalog', Boolean(catalog && Array.isArray(catalog.skills) && catalog.skills.length >= 3));
 }
 
 // A missing path is a styled 404, not a server error.

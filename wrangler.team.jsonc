@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "agent-relay-team",
   "compatibility_date": "2026-10-24",
-  "main": "worker/room-do.mjs",
+  "main": "worker/team-worker.mjs",
   "durable_objects": {
     "bindings": [
       {
