@@ -2,9 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "agent-relay-site",
   "compatibility_date": "2026-10-24",
-  // The marketing site is static files from site/. The one exception is the
-  // Team plan waitlist: only /api/* reaches worker/index.mjs, which stores
-  // sign-ups in the WAITLIST KV namespace.
+  // The marketing site is static files from site/. API, OAuth, MCP, Bridge,
+  // Login, and Team Shared Room routes run through worker/index.mjs.
   // "404-page" serves site/404.html for any missing path.
   "main": "worker/index.mjs",
   "assets": {
@@ -17,7 +16,10 @@
       "/openapi.json",
       "/.well-known/*",
       "/oauth/*",
-      "/bridge/*"
+      "/bridge/*",
+      "/login",
+      "/auth/*",
+      "/teams/*"
     ]
   },
   "durable_objects": {
@@ -25,6 +27,10 @@
       {
         "name": "HUB_DO",
         "class_name": "HubDO"
+      },
+      {
+        "name": "ROOM_DO",
+        "class_name": "RoomDO"
       }
     ]
   },
@@ -32,6 +38,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["HubDO"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["RoomDO"]
     }
   ],
   // Created by the first deploy on 2026-10-30 as "agent-relay-site-waitlist".

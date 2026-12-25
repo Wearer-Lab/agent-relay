@@ -170,3 +170,25 @@ Every MCP tool carries explicit MCP annotations (`readOnlyHint`, `destructiveHin
      - 5 failed pairing code guesses -> locked out (`429`/`403`).
      - Disconnected machine -> deterministic `503` / JSON-RPC `-32001 MACHINE_OFFLINE` while `list_rooms` still succeeds from cache.
      - Rate limiting (`429 Retry-After`) and oversized body (`413`).
+
+---
+
+## 6. Multi-Tenant Isolation, Encryption at Rest & Mode 2 Team Shared Rooms
+
+### 6.1 Physical Per-User Isolation (`HubDO` per `tenant_id`)
+- Every user signs in via GitHub or Google OAuth (`/login` -> `/auth/github` or `/auth/google` -> `/auth/callback` -> `/auth/me`), deriving a deterministic 16-char `tenant_id` (`sha256("agent-relay:tenant:v1:<provider>:<sub_or_id>").slice(0, 16)`) and an `HttpOnly; Secure; SameSite=Lax` `ar_session` cookie plus a tenant-bound daemon token (`ar_dm_<tenantId>_<random>`) saved via `agent-relay login --hub relay.next-notes.com --token <ar_dm_...>`.
+- Each user gets their own physically isolated Cloudflare Durable Object (`env.HUB_DO.idFromName("u:" + tenantId)`) with its own SQLite database, WebSocket pool, room namespace, and grants table. Two users hosting a room named `web-app` never share a database or collide.
+- **Zero-Shared-DB O(1) Edge Routing**: All tokens (`ar_at_<tid>_...`, `ar_rt_<tid>_...`, `ar_ac_<tid>_...`, `ar_ext_<tid>_...`, `ar_dm_<tid>_...`) and pairing codes (`<tid>-XXX-XXX`) embed `tenant_id` in the prefix so `worker/index.mjs` routes directly to `u:<tid>` with zero central lookup table.
+- **Stateless HMAC-SHA256 DCR**: `POST /oauth/register` mints tamper-proof `ar_cli_<b64url(payload)>.<b64url(sig)>` client IDs verified cryptographically inside any user's `HubDO` with zero shared DCR database.
+
+### 6.2 Per-Tenant & Per-Team AES-256-GCM Encryption at Rest
+- `worker/hub-crypto.mjs` implements `TenantCipher`: derives a distinct 256-bit AES-GCM Data Encryption Key via HKDF-SHA256 from the Cloudflare Worker secret `HUB_KEK` + `salt = "tenant:" + tenantId` (or `salt = "team:" + teamRoomKey` for Mode 2 rooms).
+- Stored metadata in `HubDO` (`machines.hostname`, `rooms_cache.display_name`, `grants.client_name`, `grants.allowed_rooms_json`, `audit_log.details_json`) and message/task payloads in `RoomDO` (`messages.body`, `messages.summary`, `members.display_name`, `handoffs.reason`) are encrypted as `enc:v1:<b64url(iv||ct||tag)>` before hitting SQLite.
+- Raw SQLite inspection returns ciphertext only; plaintext is never written to disk when `HUB_KEK` is configured.
+
+### 6.3 Two Collaboration Modes Side-by-Side
+1. **Mode 1 — Personal / Solo (`mode: "local"`)**: Local Mac SQLite (`relay.db`) is the sole system of record. `HubDO("u:<tenantId>")` stores zero messages and forwards external agent RPCs over the daemon's outbound WebSocket.
+2. **Mode 2 — Team Shared Room (`mode: "shared"`)**: One isolated `RoomDO("t:<teamId>:<roomAlias>")` SQLite instance at the edge acts as the authoritative sync middle ground (`/teams/:teamId/rooms/:roomAlias/*`).
+   - **Membership & RBAC**: Room creator bootstraps as `owner` (`POST .../members/init`), mints one-time SHA-256-hashed invite tokens (`POST .../members/invite`), and teammates join (`POST .../members/join`) as `collaborator` or `observer`. Non-members receive `403`.
+   - **Cursor-Based Delta Sync (Zero DB Cloning)**: Teammate daemons call `POST .../sync` with `{ since_cursor, push_events }` to push local writes and pull **only** events with `cursor > since_cursor`, keeping a fast local SQLite mirror without ever cloning full databases.
+   - **Offline Resilience**: When bound on a user's `HubDO` (`POST /bridge/team-rooms/bind`), external agents (Claude, ChatGPT/Dots, Meta Muse, Grokbot) route directly from `HubDO` -> `RoomDO` (`/ext-rpc`), so team collaboration continues even when one teammate's laptop sleeps.

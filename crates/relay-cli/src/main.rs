@@ -263,6 +263,15 @@ enum Commands {
         #[arg(long, env = "AGENT_RELAY_HUB_TOKEN")]
         hub_token: Option<String>,
     },
+    /// Sign in to a public Agent Relay Hub (GitHub/Google OAuth) or save a tenant-bound daemon token
+    Login {
+        /// Public Hub URL or hostname (default: relay.next-notes.com)
+        #[arg(long, env = "AGENT_RELAY_HUB", default_value = "relay.next-notes.com")]
+        hub: String,
+        /// Optional tenant-bound daemon token (ar_dm_<tenant>_<secret>) from /auth/callback
+        #[arg(long)]
+        token: Option<String>,
+    },
     /// Connect this machine outbound to a public Agent Relay Hub (external agent gateway)
     Hub {
         /// Action: connect
@@ -722,36 +731,43 @@ fn default_machine_id() -> String {
     relay_daemon::hub_bridge::slugify_room_alias(&raw, "machine")
 }
 
+fn hub_token_path(db: &Path) -> PathBuf {
+    db.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("hub-token")
+}
+
+fn save_hub_token(db: &Path, token: &str) -> anyhow::Result<PathBuf> {
+    let token_path = hub_token_path(db);
+    if let Some(parent) = token_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&token_path, token)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(token_path)
+}
+
 fn load_or_create_hub_token(db: &Path, explicit: Option<String>) -> anyhow::Result<String> {
     if let Some(tok) = explicit {
         if !tok.trim().is_empty() {
             return Ok(tok.trim().to_string());
         }
     }
-    let token_path = db
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("hub-token");
+    let token_path = hub_token_path(db);
     if let Ok(existing) = std::fs::read_to_string(&token_path) {
         let trimmed = existing.trim();
         if trimmed.len() >= 16 {
             return Ok(trimmed.to_string());
         }
     }
-    if let Some(parent) = token_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let fresh = format!(
-        "ar_dm_{}{}",
-        uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple()
-    );
-    std::fs::write(&token_path, &fresh)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600));
-    }
+    let tenant_id = uuid::Uuid::new_v4().simple().to_string();
+    let tid_prefix = &tenant_id[..16];
+    let fresh = format!("ar_dm_{tid_prefix}_{}", uuid::Uuid::new_v4().simple());
+    save_hub_token(db, &fresh)?;
     Ok(fresh)
 }
 
@@ -958,6 +974,27 @@ async fn main() -> anyhow::Result<()> {
                 });
             }
             relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
+        }
+        Commands::Login { hub, token } => {
+            let base = relay_daemon::hub_bridge::hub_http_base(&hub);
+            if let Some(tok) = token {
+                let trimmed = tok.trim();
+                if !trimmed.starts_with("ar_dm_") || trimmed.len() < 24 {
+                    anyhow::bail!("Invalid daemon token format (expected ar_dm_<tenant>_<secret>)");
+                }
+                let path = save_hub_token(&cli.db, trimmed)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "savedTo": path.display().to_string(),
+                        "hub": base
+                    }))?
+                );
+            } else {
+                println!("Open {base}/login in your browser to sign in with GitHub or Google, then run:");
+                println!("  agent-relay login --hub {hub} --token <daemon_token>");
+            }
         }
         Commands::Hub {
             action,

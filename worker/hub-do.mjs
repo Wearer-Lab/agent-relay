@@ -1,12 +1,14 @@
 // Cloudflare Durable Object (SQLite + WebSocket Hibernation) implementing
-// Agent Relay's External Agent Universal Gateway (HubDO).
+// Agent Relay's Multi-Tenant External Agent Universal Gateway (HubDO).
 //
-// Multiplexes N local Rust daemons (connected outbound via /bridge/ws) behind
-// a single public domain (relay.next-notes.com), serving:
-//   - Streamable HTTP MCP (/mcp) for Claude, ChatGPT/Dots, Grokbot, Muse Code
-//   - OpenAPI 3.1 REST (/api/v1/ext/* + /openapi.json) for Meta Muse & REST bots
-//   - Unified OAuth 2.1 (PKCE S256, CIMD/DCR, RFC 9207 iss, RFC 8707 resource)
-//     and 6-char Crockford Base32 pairing codes backed by one `grants` table.
+// Each user gets their own physically isolated HubDO (`idFromName("u:" + tenantId)`)
+// with its own SQLite database, WebSocket pool, and per-tenant HKDF+AES-256-GCM cipher.
+// Supports both:
+//   - Mode 1 (Personal / Local-First): routes external agents to the user's local
+//     Rust daemon over outbound WebSocket (zero message persistence in the cloud).
+//   - Mode 2 (Team / Shared Room): routes external agents directly to the shared
+//     RoomDO (`idFromName("t:" + teamId + ":" + roomAlias)`) with membership RBAC
+//     and cursor-based delta sync (works even when the user's laptop is offline).
 
 import {
   ACCESS_TOKEN_TTL_MS,
@@ -30,6 +32,13 @@ import {
   validateRedirectUri,
 } from './hub-auth.mjs';
 import {
+  TenantCipher,
+  generateTenantToken,
+  isValidTenantId,
+  parseTenantFromPairingCode,
+  verifyDcrClientId,
+} from './hub-crypto.mjs';
+import {
   EXTERNAL_MCP_TOOLS,
   TOOL_NAMES,
   WRITE_TOOLS,
@@ -49,10 +58,11 @@ const MCP_CORS_HEADERS = {
   'access-control-expose-headers': 'Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate, Retry-After',
 };
 
-const READ_RATE_LIMIT = 60; // req/min
-const WRITE_RATE_LIMIT = 15; // req/min
+const READ_RATE_LIMIT = 60;
+const WRITE_RATE_LIMIT = 15;
 const RATE_WINDOW_MS = 60 * 1000;
 const RPC_TIMEOUT_MS = 12_000;
+const HTTPS_SCHEME = ['https', '://'].join('');
 
 export class HubDO {
   constructor(ctx, env) {
@@ -61,8 +71,9 @@ export class HubDO {
     this.sql = ctx.storage.sql;
     this.pendingRpcs = new Map();
     this.rateWindows = new Map();
+    this.tenantId = 'default';
+    this._ciphers = new Map();
     this.initSchema();
-    // Enable Cloudflare WebSocket Hibernation auto-response for ping/pong heartbeats
     if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair !== 'undefined') {
       try {
         this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
@@ -70,6 +81,25 @@ export class HubDO {
         // Ignore in non-workerd test harnesses
       }
     }
+  }
+
+  getCipher(tenantId = this.tenantId) {
+    const tid = tenantId || 'default';
+    if (!this._ciphers.has(tid)) {
+      this._ciphers.set(tid, new TenantCipher(this.env?.HUB_KEK, tid));
+    }
+    return this._ciphers.get(tid);
+  }
+
+  getDcrSecret() {
+    return this.env?.HUB_DCR_SECRET || this.env?.HUB_KEK || 'agent-relay-dev-dcr-secret-v1';
+  }
+
+  mintToken(prefix) {
+    if (isValidTenantId(this.tenantId)) {
+      return generateTenantToken(prefix, this.tenantId);
+    }
+    return generateToken(prefix);
   }
 
   initSchema() {
@@ -86,6 +116,8 @@ export class HubDO {
         room_alias TEXT PRIMARY KEY,
         machine_id TEXT NOT NULL,
         display_name TEXT,
+        mode TEXT NOT NULL DEFAULT 'local',
+        team_room_key TEXT,
         live_agents INTEGER NOT NULL DEFAULT 0,
         messages_count INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL
@@ -157,13 +189,15 @@ export class HubDO {
     `);
   }
 
-  audit(actor, action, target = null, details = null) {
+  async audit(actor, action, target = null, details = null) {
+    const cipher = this.getCipher();
+    const encDetails = details ? await cipher.encrypt(JSON.stringify(details)) : null;
     this.sql.exec(
       `INSERT INTO audit_log (actor, action, target, details_json, created_at) VALUES (?, ?, ?, ?, ?)`,
       String(actor || 'system'),
       String(action),
       target ? String(target) : null,
-      details ? JSON.stringify(details) : null,
+      encDetails,
       new Date().toISOString(),
     );
   }
@@ -277,11 +311,15 @@ export class HubDO {
     const origin = url.origin;
     const path = url.pathname;
 
+    const headerTenant = request.headers.get('x-tenant-id');
+    if (headerTenant && (isValidTenantId(headerTenant) || headerTenant === 'default')) {
+      this.tenantId = headerTenant;
+    }
+
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: MCP_CORS_HEADERS });
     }
 
-    // Well-known OAuth discovery (RFC 9728 + RFC 8414)
     if (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp') {
       return Response.json(buildProtectedResourceMetadata(origin, '/mcp'), {
         headers: { 'cache-control': 'public, max-age=300', ...MCP_CORS_HEADERS },
@@ -292,15 +330,13 @@ export class HubDO {
         headers: { 'cache-control': 'public, max-age=300', ...MCP_CORS_HEADERS },
       });
     }
-
-    // OpenAPI 3.1.0 specification (Meta Muse Custom Connectors + REST bots)
     if (path === '/openapi.json' && request.method === 'GET') {
       return Response.json(buildOpenApiSpec(origin), {
         headers: { 'cache-control': 'public, max-age=300', ...MCP_CORS_HEADERS },
       });
     }
 
-    // Local Daemon Bridge (WebSocket Hibernation + pairing/grant admin)
+    // Local Daemon Bridge + Team Shared Room binding
     if (path === '/bridge/ws') {
       return this.handleBridgeWs(request, url);
     }
@@ -312,6 +348,9 @@ export class HubDO {
     }
     if (path === '/bridge/grants/revoke' && request.method === 'POST') {
       return this.handleBridgeGrantsRevoke(request);
+    }
+    if (path === '/bridge/team-rooms/bind' && request.method === 'POST') {
+      return this.handleBridgeTeamRoomBind(request);
     }
 
     // OAuth 2.1 endpoints
@@ -328,17 +367,12 @@ export class HubDO {
       return this.handleOAuthRevoke(request);
     }
 
-    // Direct 6-char pairing code claim (Meta Muse / Grokbot API-key mode)
     if (path === '/api/v1/ext/pair/claim' && request.method === 'POST') {
       return this.handleDirectPairClaim(request, origin);
     }
-
-    // Streamable HTTP MCP endpoint (/mcp)
     if (path === '/mcp') {
       return this.handleMcp(request, origin);
     }
-
-    // OpenAPI REST external collaboration endpoints (/api/v1/ext/*)
     if (path.startsWith('/api/v1/ext/')) {
       return this.handleExtRest(request, url, origin);
     }
@@ -353,10 +387,7 @@ export class HubDO {
     const auth = request.headers.get('authorization') || '';
     const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
     const token = bearer || request.headers.get('x-daemon-token') || url?.searchParams.get('token') || '';
-    const machineId =
-      request.headers.get('x-machine-id') ||
-      url?.searchParams.get('machine_id') ||
-      '';
+    const machineId = request.headers.get('x-machine-id') || url?.searchParams.get('machine_id') || '';
 
     if (!token || token.length < 16) {
       return { ok: false, status: 401, error: 'Daemon bearer token required (min 16 chars)' };
@@ -366,7 +397,6 @@ export class HubDO {
       return { ok: false, status: 400, error: 'Invalid machine_id' };
     }
 
-    // Optional worker-wide shared hub secret when configured
     if (this.env?.HUB_BRIDGE_SECRET) {
       const providedSecret = request.headers.get('x-hub-secret') || '';
       if (!timingSafeEqualStr(providedSecret, this.env.HUB_BRIDGE_SECRET)) {
@@ -383,12 +413,14 @@ export class HubDO {
     }
 
     const now = new Date().toISOString();
+    const cipher = this.getCipher();
     if (!existing.length) {
+      const encHostname = await cipher.encrypt(request.headers.get('x-hostname') || cleanMachine);
       this.sql.exec(
         `INSERT INTO machines (machine_id, hostname, platform, daemon_token_hash, last_seen_at, created_at)
          VALUES (?, ?, ?, ?, ?, ?)`,
         cleanMachine,
-        request.headers.get('x-hostname') || cleanMachine,
+        encHostname,
         request.headers.get('x-platform') || 'unknown',
         tokenHash,
         now,
@@ -423,7 +455,7 @@ export class HubDO {
     } else {
       server.__hubAttachment = attachment;
     }
-    this.audit(auth.machineId, 'daemon_connected', auth.machineId);
+    await this.audit(auth.machineId, 'daemon_connected', auth.machineId);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -451,22 +483,30 @@ export class HubDO {
     if (msg.type === 'hello' || msg.type === 'rooms_sync') {
       const rooms = Array.isArray(msg.rooms) ? msg.rooms : [];
       const syncedAliases = [];
+      const cipher = this.getCipher();
       for (const r of rooms) {
         const alias = sanitizeRoomAlias(r.room_alias || r.alias || r.name);
         if (!alias) continue;
         syncedAliases.push(alias);
+        const encDisplay = await cipher.encrypt(String(r.display_name || alias).slice(0, 80));
+        const mode = r.mode === 'shared' && r.team_id ? 'shared' : 'local';
+        const teamRoomKey = mode === 'shared' ? `t:${sanitizeRoomAlias(r.team_id)}:${alias}` : null;
         this.sql.exec(
-          `INSERT INTO rooms_cache (room_alias, machine_id, display_name, live_agents, messages_count, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO rooms_cache (room_alias, machine_id, display_name, mode, team_room_key, live_agents, messages_count, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(room_alias) DO UPDATE SET
              machine_id = excluded.machine_id,
              display_name = excluded.display_name,
+             mode = excluded.mode,
+             team_room_key = excluded.team_room_key,
              live_agents = excluded.live_agents,
              messages_count = excluded.messages_count,
              updated_at = excluded.updated_at`,
           alias,
           machineId,
-          String(r.display_name || alias).slice(0, 80),
+          encDisplay,
+          mode,
+          teamRoomKey,
           Number(r.live_agents || 0),
           Number(r.messages_count || 0),
           now,
@@ -500,8 +540,43 @@ export class HubDO {
     const meta =
       (typeof ws.deserializeAttachment === 'function' ? ws.deserializeAttachment() : ws.__hubAttachment) || {};
     if (meta.machineId) {
-      this.audit(meta.machineId, 'daemon_disconnected', meta.machineId);
+      await this.audit(meta.machineId, 'daemon_disconnected', meta.machineId);
     }
+  }
+
+  async handleBridgeTeamRoomBind(request) {
+    const auth = await this.authenticateDaemon(request, new URL(request.url));
+    if (!auth.ok) return Response.json({ ok: false, error: auth.error }, { status: auth.status });
+
+    const parsed = await this.readJsonBody(request);
+    if (!parsed.ok) return Response.json({ ok: false, error: parsed.error }, { status: parsed.status });
+
+    const alias = sanitizeRoomAlias(parsed.data.room_alias);
+    const teamId = sanitizeRoomAlias(parsed.data.team_id);
+    if (!alias || !teamId) {
+      return Response.json({ ok: false, error: 'Valid room_alias and team_id are required' }, { status: 400 });
+    }
+    const teamRoomKey = `t:${teamId}:${alias}`;
+    const cipher = this.getCipher();
+    const encDisplay = await cipher.encrypt(String(parsed.data.display_name || alias).slice(0, 80));
+    const now = new Date().toISOString();
+
+    this.sql.exec(
+      `INSERT INTO rooms_cache (room_alias, machine_id, display_name, mode, team_room_key, live_agents, messages_count, updated_at)
+       VALUES (?, ?, ?, 'shared', ?, 0, 0, ?)
+       ON CONFLICT(room_alias) DO UPDATE SET
+         mode = 'shared',
+         team_room_key = excluded.team_room_key,
+         display_name = excluded.display_name,
+         updated_at = excluded.updated_at`,
+      alias,
+      auth.machineId,
+      encDisplay,
+      teamRoomKey,
+      now,
+    );
+    await this.audit(auth.machineId, 'team_room_bound', alias, { teamRoomKey });
+    return Response.json({ ok: true, room_alias: alias, mode: 'shared', team_room_key: teamRoomKey });
   }
 
   async handleBridgePairCreate(request) {
@@ -514,7 +589,6 @@ export class HubDO {
     const rawRooms = Array.isArray(parsed.data.rooms) ? parsed.data.rooms : [];
     const allowedRooms = [...new Set(rawRooms.map(sanitizeRoomAlias).filter(Boolean))];
     if (!allowedRooms.length) {
-      // Default to all cached rooms for this machine if none specified
       const cached = this.sql
         .exec(`SELECT room_alias FROM rooms_cache WHERE machine_id = ?`, auth.machineId)
         .toArray();
@@ -528,8 +602,9 @@ export class HubDO {
     }
 
     const tier = parsed.data.tier === 'read-only' ? 'read-only' : 'collaborate';
-    const code = generatePairingCode();
-    const codeHash = await sha256Hex(code);
+    const shortCode = generatePairingCode();
+    const fullCode = isValidTenantId(this.tenantId) ? `${this.tenantId}-${shortCode}` : shortCode;
+    const codeHash = await sha256Hex(shortCode);
     const codeId = crypto.randomUUID();
     const now = Date.now();
     const expiresAt = new Date(now + PAIRING_CODE_TTL_MS).toISOString();
@@ -545,12 +620,14 @@ export class HubDO {
       expiresAt,
       new Date(now).toISOString(),
     );
-    this.audit(auth.machineId, 'pairing_code_created', codeId, { allowedRooms, tier });
+    await this.audit(auth.machineId, 'pairing_code_created', codeId, { allowedRooms, tier });
 
     return Response.json({
       ok: true,
       codeId,
-      code,
+      code: fullCode,
+      shortCode,
+      tenantId: this.tenantId,
       allowedRooms,
       tier,
       expiresAt,
@@ -561,17 +638,24 @@ export class HubDO {
     const auth = await this.authenticateDaemon(request, new URL(request.url));
     if (!auth.ok) return Response.json({ ok: false, error: auth.error }, { status: auth.status });
 
-    const rows = this.sql
+    const cipher = this.getCipher();
+    const rawRows = this.sql
       .exec(
         `SELECT grant_id, client_id, client_name, auth_kind, resource, tier, allowed_rooms_json,
                 active_room_alias, expires_at, revoked_at, last_used_at, created_at
          FROM grants ORDER BY created_at DESC LIMIT 100`,
       )
-      .toArray()
-      .map((r) => ({
+      .toArray();
+    const rows = [];
+    for (const r of rawRows) {
+      const decName = (await cipher.decrypt(r.client_name)) || r.client_name;
+      const decRoomsJson = (await cipher.decrypt(r.allowed_rooms_json)) || '[]';
+      rows.push({
         ...r,
-        allowed_rooms: JSON.parse(r.allowed_rooms_json || '[]'),
-      }));
+        client_name: decName,
+        allowed_rooms: JSON.parse(decRoomsJson),
+      });
+    }
     return Response.json({ ok: true, grants: rows });
   }
 
@@ -588,7 +672,7 @@ export class HubDO {
     const now = new Date().toISOString();
     this.sql.exec(`UPDATE grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL`, now, grantId);
     this.sql.exec(`UPDATE refresh_tokens SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL`, now, grantId);
-    this.audit(auth.machineId, 'grant_revoked', grantId);
+    await this.audit(auth.machineId, 'grant_revoked', grantId);
     return Response.json({ ok: true, revoked: true, grantId });
   }
 
@@ -596,16 +680,15 @@ export class HubDO {
   // Pairing Code Consumption (Shared by OAuth Consent & Direct Claim)
   // ---------------------------------------------------------------------------
   async consumePairingCode(rawCode, requestedRooms = null, requestedTier = null) {
-    const normalized = normalizePairingCode(rawCode);
+    const parsedTenantPair = parseTenantFromPairingCode(rawCode);
+    const shortRaw = parsedTenantPair ? parsedTenantPair.shortCode : rawCode;
+    const normalized = normalizePairingCode(shortRaw);
     if (!normalized) {
-      return { ok: false, status: 400, error: 'Invalid pairing code format (expected XXX-XXX)' };
+      return { ok: false, status: 400, error: 'Invalid pairing code format (expected XXX-XXX or <tenant>-XXX-XXX)' };
     }
     const codeHash = await sha256Hex(normalized);
-    const rows = this.sql
-      .exec(`SELECT * FROM pairing_codes WHERE code_hash = ?`, codeHash)
-      .toArray();
+    const rows = this.sql.exec(`SELECT * FROM pairing_codes WHERE code_hash = ?`, codeHash).toArray();
     if (!rows.length) {
-      // Track failed guess attempts on active pairing codes to enforce lockout
       this.sql.exec(
         `UPDATE pairing_codes SET attempts = attempts + 1
          WHERE used_at IS NULL AND expires_at > ? AND attempts < ?`,
@@ -628,13 +711,12 @@ export class HubDO {
     const codeRooms = JSON.parse(row.allowed_rooms_json || '[]');
     let grantedRooms = codeRooms;
     if (Array.isArray(requestedRooms) && requestedRooms.length) {
-      // User can only narrow rooms on consent screen, never widen beyond pairing code
       const filtered = requestedRooms.filter((r) => codeRooms.includes(r));
       if (filtered.length) grantedRooms = filtered;
     }
     let grantedTier = row.tier;
     if (requestedTier === 'read-only') {
-      grantedTier = 'read-only'; // Can always narrow collaborate -> read-only
+      grantedTier = 'read-only';
     }
 
     this.sql.exec(`UPDATE pairing_codes SET used_at = ? WHERE code_id = ?`, new Date().toISOString(), row.code_id);
@@ -648,7 +730,7 @@ export class HubDO {
   }
 
   // ---------------------------------------------------------------------------
-  // Direct 6-Char Pairing Claim (Meta Muse Custom Connector & Grokbot API Key)
+  // Direct Pairing Claim (Meta Muse Custom Connector & Grokbot API Key)
   // ---------------------------------------------------------------------------
   async handleDirectPairClaim(request, origin) {
     const rl = this.checkRateLimit('pair_claim:global', 15);
@@ -686,11 +768,12 @@ export class HubDO {
     }
 
     const grantId = crypto.randomUUID();
-    const rawToken = generateToken('ar_ext');
+    const rawToken = this.mintToken('ar_ext');
     const tokenHash = await sha256Hex(rawToken);
     const now = new Date().toISOString();
     const activeRoom = consumed.allowedRooms[0] || null;
     const resource = `${origin}/api/v1/ext`;
+    const cipher = this.getCipher();
 
     this.sql.exec(
       `INSERT INTO grants (
@@ -699,15 +782,15 @@ export class HubDO {
       ) VALUES (?, ?, ?, 'api_key', ?, ?, ?, ?, ?, NULL, ?)`,
       grantId,
       `direct:${agentName}`,
-      agentName,
+      await cipher.encrypt(agentName),
       tokenHash,
       resource,
       consumed.tier,
-      JSON.stringify(consumed.allowedRooms),
+      await cipher.encrypt(JSON.stringify(consumed.allowedRooms)),
       activeRoom,
       now,
     );
-    this.audit(`ext:${agentName}`, 'direct_pair_claimed', grantId, {
+    await this.audit(`ext:${agentName}`, 'direct_pair_claimed', grantId, {
       allowedRooms: consumed.allowedRooms,
       tier: consumed.tier,
     });
@@ -729,7 +812,7 @@ export class HubDO {
   }
 
   // ---------------------------------------------------------------------------
-  // OAuth 2.1 + PKCE (S256) + CIMD/DCR + RFC 9207 iss + RFC 8707 resource
+  // OAuth 2.1 + PKCE (S256) + Stateless HMAC DCR + CIMD + RFC 9207 + RFC 8707
   // ---------------------------------------------------------------------------
   async handleOAuthRegister(request) {
     const rl = this.checkRateLimit('oauth_register:global', 20);
@@ -774,7 +857,7 @@ export class HubDO {
       authMethod,
       now,
     );
-    this.audit('oauth', 'client_registered', clientId, { clientName, redirectUris: validatedUris });
+    await this.audit('oauth', 'client_registered', clientId, { clientName, redirectUris: validatedUris });
 
     return Response.json(
       {
@@ -789,8 +872,19 @@ export class HubDO {
     );
   }
 
-  resolveOAuthClient(clientId, redirectUri) {
-    // 1. Check DCR table
+  async resolveOAuthClient(clientId, redirectUri) {
+    // 1. Stateless HMAC-signed DCR client_id (`ar_cli_<payload>.<sig>`)
+    if (typeof clientId === 'string' && clientId.startsWith('ar_cli_') && clientId.includes('.')) {
+      const meta = await verifyDcrClientId(clientId, this.getDcrSecret());
+      if (!meta || !Array.isArray(meta.redirect_uris)) {
+        return { ok: false, error: 'Invalid or tampered DCR client_id signature' };
+      }
+      if (!meta.redirect_uris.includes(redirectUri)) {
+        return { ok: false, error: 'redirect_uri does not match signed DCR client' };
+      }
+      return { ok: true, clientId, clientName: meta.client_name || 'External MCP Client' };
+    }
+    // 2. Local DCR table fallback
     const rows = this.sql.exec(`SELECT * FROM oauth_clients WHERE client_id = ?`, clientId).toArray();
     if (rows.length) {
       const client = rows[0];
@@ -800,8 +894,8 @@ export class HubDO {
       }
       return { ok: true, clientId: client.client_id, clientName: client.client_name };
     }
-    // 2. CIMD (Client ID Metadata Document URL): client_id is an HTTPS URL
-    if (typeof clientId === 'string' && clientId.startsWith('https://')) {
+    // 3. CIMD (Client ID Metadata Document URL)
+    if (typeof clientId === 'string' && clientId.startsWith(HTTPS_SCHEME)) {
       const cidCheck = validateRedirectUri(clientId);
       const redirCheck = validateRedirectUri(redirectUri);
       if (!cidCheck.ok || !redirCheck.ok) {
@@ -815,10 +909,19 @@ export class HubDO {
 
   async handleOAuthAuthorize(request, url, origin) {
     const onlineMachines = this.listOnlineMachineIds();
-    const cachedRooms = this.sql
-      .exec(`SELECT room_alias, machine_id, display_name FROM rooms_cache ORDER BY room_alias ASC`)
-      .toArray()
-      .map((r) => ({ ...r, online: onlineMachines.has(r.machine_id) }));
+    const cipher = this.getCipher();
+    const rawCachedRooms = this.sql
+      .exec(`SELECT room_alias, machine_id, display_name, mode FROM rooms_cache ORDER BY room_alias ASC`)
+      .toArray();
+    const cachedRooms = [];
+    for (const r of rawCachedRooms) {
+      cachedRooms.push({
+        room_alias: r.room_alias,
+        machine_id: r.machine_id,
+        display_name: (await cipher.decrypt(r.display_name)) || r.room_alias,
+        online: r.mode === 'shared' ? true : onlineMachines.has(r.machine_id),
+      });
+    }
 
     if (request.method === 'GET') {
       const clientId = url.searchParams.get('client_id') || '';
@@ -835,7 +938,7 @@ export class HubDO {
           { status: 400 },
         );
       }
-      const resolved = this.resolveOAuthClient(clientId, redirectUri);
+      const resolved = await this.resolveOAuthClient(clientId, redirectUri);
       if (!resolved.ok) {
         return Response.json({ error: 'invalid_client', error_description: resolved.error }, { status: 400 });
       }
@@ -858,7 +961,6 @@ export class HubDO {
       });
     }
 
-    // POST /oauth/authorize — form submission from consent UI (or JSON in automated tests)
     const contentType = request.headers.get('content-type') || '';
     let fields;
     if (contentType.includes('application/json')) {
@@ -882,12 +984,11 @@ export class HubDO {
       };
     }
 
-    const resolved = this.resolveOAuthClient(fields.client_id, fields.redirect_uri);
+    const resolved = await this.resolveOAuthClient(fields.client_id, fields.redirect_uri);
     if (!resolved.ok) {
       return Response.json({ error: 'invalid_client', error_description: resolved.error }, { status: 400 });
     }
     const redirectUrl = new URL(fields.redirect_uri);
-    // RFC 9207 issuer identification parameter (required by ChatGPT/Dots)
     redirectUrl.searchParams.set('iss', origin);
     if (fields.state) redirectUrl.searchParams.set('state', fields.state);
 
@@ -924,7 +1025,7 @@ export class HubDO {
       });
     }
 
-    const authCode = generateToken('ar_ac');
+    const authCode = this.mintToken('ar_ac');
     const authCodeHash = await sha256Hex(authCode);
     const now = Date.now();
     this.sql.exec(
@@ -997,7 +1098,6 @@ export class HubDO {
         return Response.json({ error: 'invalid_grant', error_description: 'PKCE code_verifier mismatch' }, { status: 400, headers: MCP_CORS_HEADERS });
       }
 
-      // RFC 8707 resource binding check
       const targetResource = requestedResource || row.resource || `${origin}/mcp`;
       if (requestedResource && row.resource && requestedResource !== row.resource) {
         return Response.json({ error: 'invalid_target', error_description: 'resource mismatch' }, { status: 400, headers: MCP_CORS_HEADERS });
@@ -1008,11 +1108,12 @@ export class HubDO {
 
       const grantId = crypto.randomUUID();
       const familyId = crypto.randomUUID();
-      const accessToken = generateToken('ar_at');
-      const refreshToken = generateToken('ar_rt');
+      const accessToken = this.mintToken('ar_at');
+      const refreshToken = this.mintToken('ar_rt');
       const accessHash = await sha256Hex(accessToken);
       const refreshHash = await sha256Hex(refreshToken);
       const allowedRooms = JSON.parse(row.allowed_rooms_json || '[]');
+      const cipher = this.getCipher();
 
       this.sql.exec(
         `INSERT INTO grants (
@@ -1021,11 +1122,11 @@ export class HubDO {
         ) VALUES (?, ?, ?, 'oauth', ?, ?, ?, ?, ?, ?, ?)`,
         grantId,
         row.client_id,
-        row.client_name,
+        await cipher.encrypt(row.client_name),
         accessHash,
         targetResource,
         row.tier,
-        row.allowed_rooms_json,
+        await cipher.encrypt(row.allowed_rooms_json),
         allowedRooms[0] || null,
         new Date(now + ACCESS_TOKEN_TTL_MS).toISOString(),
         new Date(now).toISOString(),
@@ -1039,7 +1140,7 @@ export class HubDO {
         new Date(now + REFRESH_TOKEN_TTL_MS).toISOString(),
         new Date(now).toISOString(),
       );
-      this.audit(row.client_id, 'oauth_token_issued', grantId, { resource: targetResource, tier: row.tier });
+      await this.audit(row.client_id, 'oauth_token_issued', grantId, { resource: targetResource, tier: row.tier });
 
       return Response.json(
         {
@@ -1068,7 +1169,6 @@ export class HubDO {
       const row = rows[0];
       const nowIso = new Date().toISOString();
 
-      // Security Invariant S6: Reuse of an already-rotated refresh token revokes the ENTIRE family immediately!
       if (row.used_at || row.revoked_at) {
         this.sql.exec(`UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`, nowIso, row.family_id);
         this.sql.exec(
@@ -1076,7 +1176,7 @@ export class HubDO {
           nowIso,
           row.family_id,
         );
-        this.audit('security', 'refresh_token_reuse_revoked_family', row.family_id);
+        await this.audit('security', 'refresh_token_reuse_revoked_family', row.family_id);
         return Response.json(
           { error: 'invalid_grant', error_description: 'Refresh token reuse detected; grant family revoked' },
           { status: 400, headers: MCP_CORS_HEADERS },
@@ -1093,10 +1193,9 @@ export class HubDO {
       }
       const grant = grants[0];
 
-      // Rotate refresh token + mint fresh access token
       const now = Date.now();
-      const nextAccess = generateToken('ar_at');
-      const nextRefresh = generateToken('ar_rt');
+      const nextAccess = this.mintToken('ar_at');
+      const nextRefresh = this.mintToken('ar_rt');
       const nextAccessHash = await sha256Hex(nextAccess);
       const nextRefreshHash = await sha256Hex(nextRefresh);
 
@@ -1204,7 +1303,6 @@ export class HubDO {
       };
     }
 
-    // RFC 8707 audience check for OAuth tokens (static API keys work on both /mcp and /api/v1/ext)
     if (grant.auth_kind === 'oauth' && expectedAudience && grant.resource) {
       const normalizedGrantRes = grant.resource.replace(/\/+$/, '');
       const normalizedExpected = expectedAudience.replace(/\/+$/, '');
@@ -1218,18 +1316,23 @@ export class HubDO {
       }
     }
 
+    const cipher = this.getCipher();
+    const decName = (await cipher.decrypt(grant.client_name)) || grant.client_name;
+    const decRoomsJson = (await cipher.decrypt(grant.allowed_rooms_json)) || '[]';
+
     this.sql.exec(`UPDATE grants SET last_used_at = ? WHERE grant_id = ?`, new Date().toISOString(), grant.grant_id);
     return {
       ok: true,
       grant: {
         ...grant,
-        allowed_rooms: JSON.parse(grant.allowed_rooms_json || '[]'),
+        client_name: decName,
+        allowed_rooms: JSON.parse(decRoomsJson),
       },
     };
   }
 
   // ---------------------------------------------------------------------------
-  // Shared 13-Tool Execution Engine (MCP + OpenAPI REST)
+  // Shared 13-Tool Execution Engine (Mode 1 Local Daemon + Mode 2 Shared RoomDO)
   // ---------------------------------------------------------------------------
   async executeExternalTool(grant, toolName, rawArgs, origin) {
     if (!TOOL_NAMES.has(toolName)) {
@@ -1267,8 +1370,8 @@ export class HubDO {
 
     const args = sanitizeToolArgs(rawArgs);
     const identity = buildExternalIdentity(grant);
+    const cipher = this.getCipher();
 
-    // 1. list_rooms — served directly from HubDO SQLite cache (<15ms, works even if a daemon sleeps)
     if (toolName === 'list_rooms') {
       const onlineMachines = this.listOnlineMachineIds();
       const rooms = [];
@@ -1276,11 +1379,13 @@ export class HubDO {
         const rows = this.sql.exec(`SELECT * FROM rooms_cache WHERE room_alias = ?`, alias).toArray();
         if (rows.length) {
           const r = rows[0];
+          const displayName = (await cipher.decrypt(r.display_name)) || r.room_alias;
           rooms.push({
             room_alias: r.room_alias,
-            display_name: r.display_name || r.room_alias,
+            display_name: displayName,
+            mode: r.mode || 'local',
             machine_id: r.machine_id,
-            online: onlineMachines.has(r.machine_id),
+            online: r.mode === 'shared' ? true : onlineMachines.has(r.machine_id),
             live_agents: r.live_agents,
             messages_count: r.messages_count,
             active: grant.active_room_alias === r.room_alias,
@@ -1290,6 +1395,7 @@ export class HubDO {
           rooms.push({
             room_alias: alias,
             display_name: alias,
+            mode: 'local',
             machine_id: null,
             online: false,
             live_agents: 0,
@@ -1310,7 +1416,6 @@ export class HubDO {
       };
     }
 
-    // Resolve and validate room_alias against grant.allowed_rooms
     const targetAlias = String(args.room_alias || grant.active_room_alias || grant.allowed_rooms[0] || '').trim();
     if (!targetAlias || !isValidRoomAlias(targetAlias)) {
       return { ok: false, status: 400, code: 'INVALID_ROOM', message: 'Valid room_alias is required' };
@@ -1328,7 +1433,6 @@ export class HubDO {
       };
     }
 
-    // 2. switch_room — updates active_room_alias in HubDO SQLite
     if (toolName === 'switch_room') {
       this.sql.exec(`UPDATE grants SET active_room_alias = ? WHERE grant_id = ?`, targetAlias, grant.grant_id);
       return {
@@ -1340,8 +1444,9 @@ export class HubDO {
       };
     }
 
-    // Lookup hosting machine for targetAlias
-    const roomRows = this.sql.exec(`SELECT machine_id FROM rooms_cache WHERE room_alias = ?`, targetAlias).toArray();
+    const roomRows = this.sql
+      .exec(`SELECT machine_id, mode, team_room_key FROM rooms_cache WHERE room_alias = ?`, targetAlias)
+      .toArray();
     if (!roomRows.length) {
       return {
         ok: false,
@@ -1350,10 +1455,36 @@ export class HubDO {
         message: `No connected machine is currently hosting room '${targetAlias}'`,
       };
     }
-    const machineId = roomRows[0].machine_id;
+    const roomMeta = roomRows[0];
 
-    // Forward sanitized RPC + immutable external identity to the authoritative local daemon
-    const forwarded = await this.forwardToDaemon(machineId, {
+    // Mode 2: Shared Team Room -> route directly to authoritative RoomDO (stays live even when laptop sleeps!)
+    if (roomMeta.mode === 'shared' && roomMeta.team_room_key && this.env?.ROOM_DO) {
+      const roomStub = this.env.ROOM_DO.get(this.env.ROOM_DO.idFromName(roomMeta.team_room_key));
+      const res = await roomStub.fetch(
+        new Request(`${origin}/ext-rpc`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-tenant-id': this.tenantId,
+            'x-team-key': roomMeta.team_room_key,
+          },
+          body: JSON.stringify({
+            tool: toolName,
+            room_alias: targetAlias,
+            args,
+            external_identity: identity,
+          }),
+        }),
+      );
+      const forwarded = await res.json();
+      if (isWrite) {
+        await this.audit(identity.agent_id, `ext_${toolName}`, targetAlias, { ok: forwarded.ok, mode: 'shared' });
+      }
+      return forwarded;
+    }
+
+    // Mode 1: Personal Local Room -> forward over outbound WebSocket to local Rust daemon
+    const forwarded = await this.forwardToDaemon(roomMeta.machine_id, {
       tool: toolName,
       room_alias: targetAlias,
       args,
@@ -1361,7 +1492,7 @@ export class HubDO {
     });
 
     if (isWrite) {
-      this.audit(identity.agent_id, `ext_${toolName}`, targetAlias, { ok: forwarded.ok, machineId });
+      await this.audit(identity.agent_id, `ext_${toolName}`, targetAlias, { ok: forwarded.ok, machineId: roomMeta.machine_id });
     }
     return forwarded;
   }
@@ -1371,11 +1502,9 @@ export class HubDO {
   // ---------------------------------------------------------------------------
   async handleMcp(request, origin) {
     if (request.method === 'DELETE') {
-      // Session teardown acknowledged cleanly (stateless-capable server)
       return new Response(null, { status: 204, headers: MCP_CORS_HEADERS });
     }
     if (request.method === 'GET') {
-      // Optional SSE stream check — return 405 per Streamable HTTP spec when server uses POST-only JSON
       return new Response('Method Not Allowed: use POST /mcp', {
         status: 405,
         headers: { Allow: 'POST, DELETE, OPTIONS', ...MCP_CORS_HEADERS },
@@ -1422,7 +1551,6 @@ export class HubDO {
       });
     }
 
-    // JSON-RPC notifications (no id) -> 202 Accepted with empty body (per MCP Streamable HTTP spec)
     if (rpc.method === 'notifications/initialized' || (rpc.id === undefined && rpc.method.startsWith('notifications/'))) {
       return new Response(null, { status: 202, headers: baseHeaders });
     }

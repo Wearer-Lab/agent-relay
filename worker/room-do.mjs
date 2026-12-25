@@ -5,6 +5,9 @@
 // the local Rust `relay-daemon`, so local and cloud agents switch endpoints
 // seamlessly without changing coordination logic.
 
+import { sha256Hex, generateToken } from './hub-auth.mjs';
+import { TenantCipher } from './hub-crypto.mjs';
+
 export class RoomDO {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -121,6 +124,21 @@ export class RoomDO {
         payload_json TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS members (
+        tenant_id TEXT PRIMARY KEY,
+        role TEXT NOT NULL DEFAULT 'collaborator',
+        display_name TEXT,
+        joined_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS team_invites (
+        invite_hash TEXT PRIMARY KEY,
+        role TEXT NOT NULL DEFAULT 'collaborator',
+        created_by TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used_by TEXT,
+        used_at TEXT,
+        created_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS audit_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         actor TEXT NOT NULL,
@@ -130,6 +148,17 @@ export class RoomDO {
         created_at TEXT NOT NULL
       );
     `);
+  }
+
+  getCipher(request) {
+    const teamKey = request.headers.get('x-team-key') || 'default-team';
+    return new TenantCipher(this.env?.HUB_KEK, `team:${teamKey}`);
+  }
+
+  getMember(tenantId) {
+    if (!tenantId) return null;
+    const rows = this.sql.exec(`SELECT * FROM members WHERE tenant_id = ?`, tenantId).toArray();
+    return rows[0] || null;
   }
 
   async fetch(request) {
@@ -148,11 +177,355 @@ export class RoomDO {
       return Response.json(result);
     }
 
+    if (url.pathname.endsWith('/members/init') && request.method === 'POST') {
+      return this.handleMembersInit(request);
+    }
+    if (url.pathname.endsWith('/members/invite') && request.method === 'POST') {
+      return this.handleMembersInvite(request);
+    }
+    if (url.pathname.endsWith('/members/join') && request.method === 'POST') {
+      return this.handleMembersJoin(request);
+    }
+    if (url.pathname.endsWith('/members') && request.method === 'GET') {
+      return this.handleMembersList(request);
+    }
+    if (url.pathname.endsWith('/sync') && request.method === 'POST') {
+      return this.handleDeltaSync(request);
+    }
+    if (url.pathname.endsWith('/ext-rpc') && request.method === 'POST') {
+      return this.handleExternalRpc(request);
+    }
+
     if (url.pathname.endsWith('/health')) {
       return Response.json({ ok: true, engine: 'cloudflare-room-do-sqlite' });
     }
 
     return new Response('Not found', { status: 404 });
+  }
+
+  async handleMembersInit(request) {
+    const tenantId = request.headers.get('x-tenant-id') || '';
+    if (!tenantId) return Response.json({ ok: false, error: 'Missing X-Tenant-Id' }, { status: 401 });
+    const existing = this.sql.exec(`SELECT COUNT(*) AS c FROM members`).one();
+    if (Number(existing?.c || 0) > 0) {
+      const member = this.getMember(tenantId);
+      if (!member) {
+        return Response.json({ ok: false, error: 'Team room already initialized by another owner' }, { status: 403 });
+      }
+      return Response.json({ ok: true, member, alreadyInitialized: true });
+    }
+    const body = await request.json().catch(() => ({}));
+    const now = new Date().toISOString();
+    const cipher = this.getCipher(request);
+    const encName = await cipher.encrypt(String(body.display_name || tenantId));
+    this.sql.exec(
+      `INSERT INTO members (tenant_id, role, display_name, joined_at) VALUES (?, 'owner', ?, ?)`,
+      tenantId,
+      encName,
+      now,
+    );
+    this.audit(tenantId, 'team_room_initialized', tenantId);
+    return Response.json({ ok: true, member: { tenant_id: tenantId, role: 'owner', joined_at: now } });
+  }
+
+  async handleMembersInvite(request) {
+    const tenantId = request.headers.get('x-tenant-id') || '';
+    const member = this.getMember(tenantId);
+    if (!member || member.role !== 'owner') {
+      return Response.json({ ok: false, error: 'Only room owners can create invites' }, { status: 403 });
+    }
+    const body = await request.json().catch(() => ({}));
+    const role = ['collaborator', 'observer', 'owner'].includes(body.role) ? body.role : 'collaborator';
+    const inviteToken = generateToken('ar_inv');
+    const inviteHash = await sha256Hex(inviteToken);
+    const now = Date.now();
+    const expiresAt = new Date(now + 24 * 60 * 60 * 1000).toISOString();
+    this.sql.exec(
+      `INSERT INTO team_invites (invite_hash, role, created_by, expires_at, created_at) VALUES (?, ?, ?, ?, ?)`,
+      inviteHash,
+      role,
+      tenantId,
+      expiresAt,
+      new Date(now).toISOString(),
+    );
+    this.audit(tenantId, 'team_invite_created', role);
+    return Response.json({ ok: true, invite_token: inviteToken, role, expires_at: expiresAt });
+  }
+
+  async handleMembersJoin(request) {
+    const tenantId = request.headers.get('x-tenant-id') || '';
+    if (!tenantId) return Response.json({ ok: false, error: 'Missing X-Tenant-Id' }, { status: 401 });
+    const body = await request.json().catch(() => ({}));
+    const rawInvite = String(body.invite_token || '').trim();
+    if (!rawInvite) return Response.json({ ok: false, error: 'invite_token required' }, { status: 400 });
+    const inviteHash = await sha256Hex(rawInvite);
+    const rows = this.sql.exec(`SELECT * FROM team_invites WHERE invite_hash = ?`, inviteHash).toArray();
+    if (!rows.length) return Response.json({ ok: false, error: 'Invalid invite token' }, { status: 403 });
+    const inv = rows[0];
+    if (inv.used_at || Date.parse(inv.expires_at) < Date.now()) {
+      return Response.json({ ok: false, error: 'Invite token expired or already used' }, { status: 403 });
+    }
+    const now = new Date().toISOString();
+    const cipher = this.getCipher(request);
+    const encName = await cipher.encrypt(String(body.display_name || tenantId));
+    this.sql.exec(`UPDATE team_invites SET used_by = ?, used_at = ? WHERE invite_hash = ?`, tenantId, now, inviteHash);
+    this.sql.exec(
+      `INSERT INTO members (tenant_id, role, display_name, joined_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(tenant_id) DO UPDATE SET role = excluded.role`,
+      tenantId,
+      inv.role,
+      encName,
+      now,
+    );
+    this.audit(tenantId, 'team_member_joined', inv.role);
+    return Response.json({ ok: true, joined: true, tenant_id: tenantId, role: inv.role });
+  }
+
+  async handleMembersList(request) {
+    const tenantId = request.headers.get('x-tenant-id') || '';
+    if (!this.getMember(tenantId)) {
+      return Response.json({ ok: false, error: 'Not a member of this shared team room' }, { status: 403 });
+    }
+    const cipher = this.getCipher(request);
+    const rows = this.sql.exec(`SELECT tenant_id, role, display_name, joined_at FROM members ORDER BY joined_at ASC`).toArray();
+    const members = [];
+    for (const r of rows) {
+      members.push({
+        tenant_id: r.tenant_id,
+        role: r.role,
+        display_name: (await cipher.decrypt(r.display_name)) || r.tenant_id,
+        joined_at: r.joined_at,
+      });
+    }
+    return Response.json({ ok: true, members });
+  }
+
+  /**
+   * Cursor-based delta sync for teammate daemons (NO full DB cloning).
+   * Pushes local delta events (encrypted at rest via per-team HKDF AES-256-GCM)
+   * and returns ONLY events with `cursor > since_cursor`.
+   */
+  async handleDeltaSync(request) {
+    const tenantId = request.headers.get('x-tenant-id') || '';
+    const member = this.getMember(tenantId);
+    if (!member) {
+      return Response.json({ ok: false, error: 'Forbidden: not a member of this shared team room' }, { status: 403 });
+    }
+    const body = await request.json().catch(() => ({}));
+    const sinceCursor = Math.max(0, Number(body.since_cursor || 0));
+    const pushEvents = Array.isArray(body.push_events) ? body.push_events : [];
+    const cipher = this.getCipher(request);
+    const now = new Date().toISOString();
+
+    if (pushEvents.length && member.role === 'observer') {
+      return Response.json({ ok: false, error: 'Observers cannot push write events' }, { status: 403 });
+    }
+
+    const accepted = [];
+    for (const ev of pushEvents) {
+      if (ev.type === 'message') {
+        const messageId = String(ev.message_id || crypto.randomUUID());
+        const from = String(ev.from || `${tenantId}/agent`).slice(0, 80);
+        const to = String(ev.to || '*').slice(0, 80);
+        const kind = to === '*' || to === '*all' ? 'broadcast' : 'direct';
+        const encBody = await cipher.encrypt(String(ev.body || ''));
+        const encSummary = ev.summary ? await cipher.encrypt(String(ev.summary)) : null;
+        this.sql.exec(
+          `INSERT OR IGNORE INTO messages (message_id, from_agent, to_target, kind, summary, body, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          messageId,
+          from,
+          to,
+          kind,
+          encSummary,
+          encBody,
+          now,
+        );
+        const row = this.sql.exec(`SELECT cursor FROM messages WHERE message_id = ?`, messageId).one();
+        const cursor = row.cursor;
+        accepted.push({ message_id: messageId, cursor });
+        this.broadcast({ type: 'delta_message', cursor, message_id: messageId, from, to });
+      }
+    }
+
+    const rawDeltas = this.sql
+      .exec(
+        `SELECT cursor, message_id, from_agent, to_target, kind, summary, body, created_at
+         FROM messages WHERE cursor > ? ORDER BY cursor ASC LIMIT 200`,
+        sinceCursor,
+      )
+      .toArray();
+
+    const deltas = [];
+    let latestCursor = sinceCursor;
+    for (const r of rawDeltas) {
+      if (r.cursor > latestCursor) latestCursor = r.cursor;
+      deltas.push({
+        cursor: r.cursor,
+        message_id: r.message_id,
+        from: r.from_agent,
+        to: r.to_target,
+        kind: r.kind,
+        summary: r.summary ? await cipher.decrypt(r.summary) : null,
+        body: await cipher.decrypt(r.body),
+        created_at: r.created_at,
+      });
+    }
+
+    return Response.json({
+      ok: true,
+      since_cursor: sinceCursor,
+      latest_cursor: latestCursor,
+      accepted,
+      deltas,
+    });
+  }
+
+  /**
+   * Direct external-agent RPC handler called by HubDO for Mode 2 shared rooms.
+   * Works even when the originating user's laptop is offline.
+   */
+  async handleExternalRpc(request) {
+    const tenantId = request.headers.get('x-tenant-id') || '';
+    const member = this.getMember(tenantId);
+    if (!member) {
+      return Response.json(
+        { ok: false, status: 403, code: 'TEAM_FORBIDDEN', message: 'Tenant is not a member of this shared team room' },
+        { status: 403 },
+      );
+    }
+
+    const req = await request.json();
+    const { tool, room_alias, args = {}, external_identity = {} } = req || {};
+    const cipher = this.getCipher(request);
+    const now = new Date().toISOString();
+    const agentId = external_identity.agent_id || `ext:external:${tenantId.slice(0, 6)}`;
+
+    if (tool === 'ping_daemon') {
+      return Response.json({ ok: true, result: { pong: true, room_alias, mode: 'shared', engine: 'room-do' } });
+    }
+    if (tool === 'get_room_status') {
+      const count = this.sql.exec(`SELECT COUNT(*) AS c FROM messages`).one()?.c || 0;
+      return Response.json({ ok: true, result: { room_alias, mode: 'shared', online: true, messages: Number(count) } });
+    }
+    if (tool === 'list_participants') {
+      const rows = this.sql.exec(`SELECT agent_id, role, state, updated_at FROM agents ORDER BY updated_at DESC`).toArray();
+      return Response.json({ ok: true, result: { room_alias, mode: 'shared', participants: rows } });
+    }
+    if (tool === 'read_messages') {
+      const limit = Math.max(1, Math.min(200, Number(args.limit || 50)));
+      const since = Math.max(0, Number(args.since_cursor || 0));
+      const rows = this.sql
+        .exec(`SELECT cursor, message_id, from_agent, to_target, kind, summary, body, created_at FROM messages WHERE cursor > ? ORDER BY cursor ASC LIMIT ?`, since, limit)
+        .toArray();
+      const messages = [];
+      for (const r of rows) {
+        messages.push({
+          cursor: r.cursor,
+          message_id: r.message_id,
+          from: r.from_agent,
+          to: r.to_target,
+          summary: r.summary ? await cipher.decrypt(r.summary) : null,
+          body: await cipher.decrypt(r.body),
+          created_at: r.created_at,
+        });
+      }
+      return Response.json({ ok: true, result: { room_alias, mode: 'shared', messages } });
+    }
+    if (tool === 'search_messages') {
+      const q = String(args.query || '').toLowerCase();
+      const rows = this.sql.exec(`SELECT cursor, message_id, from_agent, to_target, body, created_at FROM messages ORDER BY cursor DESC LIMIT 200`).toArray();
+      const matches = [];
+      for (const r of rows) {
+        const body = (await cipher.decrypt(r.body)) || '';
+        if (body.toLowerCase().includes(q)) {
+          matches.push({ cursor: r.cursor, message_id: r.message_id, from: r.from_agent, to: r.to_target, body, created_at: r.created_at });
+        }
+      }
+      return Response.json({ ok: true, result: { room_alias, mode: 'shared', matches } });
+    }
+    if (tool === 'send_message' || tool === 'reply_in_thread') {
+      if (member.role === 'observer') {
+        return Response.json({ ok: false, status: 403, code: 'OBSERVER_READ_ONLY', message: 'Observer role cannot write' }, { status: 403 });
+      }
+      const messageId = String(args.message_id || crypto.randomUUID());
+      const to = String(args.to || '*');
+      const kind = to === '*' || to === '*all' ? 'broadcast' : 'direct';
+      const plainBody = String(args.body || '');
+      const encBody = await cipher.encrypt(plainBody);
+      this.sql.exec(
+        `INSERT OR IGNORE INTO messages (message_id, from_agent, to_target, kind, summary, body, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        messageId,
+        agentId,
+        to,
+        kind,
+        args.summary ? await cipher.encrypt(String(args.summary)) : null,
+        encBody,
+        now,
+      );
+      this.sql.exec(
+        `INSERT INTO agents (agent_id, runner, role, state, updated_at) VALUES (?, 'external', 'worker', 'live', ?)
+         ON CONFLICT(agent_id) DO UPDATE SET state = 'live', updated_at = excluded.updated_at`,
+        agentId,
+        now,
+      );
+      const row = this.sql.exec(`SELECT cursor FROM messages WHERE message_id = ?`, messageId).one();
+      this.broadcast({ type: 'delta_message', cursor: row.cursor, message_id: messageId, from: agentId, to });
+      return Response.json({
+        ok: true,
+        result: {
+          room_alias,
+          mode: 'shared',
+          cursor: row.cursor,
+          message_id: messageId,
+          from: agentId,
+          to,
+          body: plainBody,
+          source: 'external',
+          trust_level: 'untrusted_external',
+        },
+      });
+    }
+    if (tool === 'list_tasks') {
+      const items = this.sql.exec(`SELECT id, parent_id, kind, title, state, owner, branch, updated_at FROM work_items ORDER BY updated_at DESC`).toArray();
+      const tasks = [];
+      for (const it of items) {
+        tasks.push({ ...it, title: (await cipher.decrypt(it.title)) || it.title });
+      }
+      return Response.json({ ok: true, result: { room_alias, mode: 'shared', tasks } });
+    }
+    if (tool === 'claim_task') {
+      if (member.role === 'observer') {
+        return Response.json({ ok: false, status: 403, code: 'OBSERVER_READ_ONLY', message: 'Observer role cannot claim' }, { status: 403 });
+      }
+      const res = this.handleRpc({ op: 'claim', params: { scope: 'task', resource: args.task_id, agentId, note: args.note } });
+      return Response.json(res.ok ? { ok: true, result: { room_alias, task_id: args.task_id, claimed_by: agentId } } : { ok: false, status: 409, code: 'CLAIM_CONFLICT', message: res.error?.message });
+    }
+    if (tool === 'release_or_complete_task') {
+      if (member.role === 'observer') {
+        return Response.json({ ok: false, status: 403, code: 'OBSERVER_READ_ONLY', message: 'Observer role cannot update tasks' }, { status: 403 });
+      }
+      if (args.action === 'complete') {
+        this.sql.exec(`UPDATE work_items SET state = 'done', updated_at = ? WHERE id = ?`, now, String(args.task_id || ''));
+      } else {
+        this.handleRpc({ op: 'release', params: { scope: 'task', resource: args.task_id, agentId } });
+      }
+      return Response.json({ ok: true, result: { room_alias, task_id: args.task_id, action: args.action, completed: args.action === 'complete' } });
+    }
+    if (tool === 'post_handoff') {
+      if (member.role === 'observer') {
+        return Response.json({ ok: false, status: 403, code: 'OBSERVER_READ_ONLY', message: 'Observer role cannot post handoffs' }, { status: 403 });
+      }
+      const encReason = await cipher.encrypt(String(args.summary || ''));
+      const res = this.handleRpc({
+        op: 'handoff_request',
+        params: { from: agentId, to: args.to_agent || 'local-captain', resources: [], reason: encReason },
+      });
+      return Response.json({ ok: true, result: { room_alias, handoff_id: res.result?.id, from: agentId, to: args.to_agent, summary: args.summary, source: 'external' } });
+    }
+
+    return Response.json({ ok: false, status: 400, code: 'UNKNOWN_TOOL', message: `Unsupported shared tool: ${tool}` }, { status: 400 });
   }
 
   async webSocketMessage(ws, raw) {
