@@ -35,3 +35,8 @@ docs/roadmaps/reports/
 
 # Rust build artifacts
 target/
+
+.dev.vars*
+!.dev.vars.example
+!.env.example
+.cloudflare/
