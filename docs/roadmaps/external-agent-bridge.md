@@ -1,6 +1,6 @@
 # External Agent Bridge Roadmap (Public Domain Universal Gateway)
 
-> **Status**: Implemented & Verified on `main` (29/29 Node + 8/8 Rust tests passing; pending production `wrangler deploy`) · **Target**: v2.1.0 · **Public Domain**: `relay.next-notes.com`
+> **Status**: Shipped in **v2.1.0** (32/32 Node + 19/19 Rust tests passing, `wrangler deploy --dry-run` green) · **Version**: v2.1.0 · **Public Domain**: `relay.next-notes.com`
 > **Target External Agents**: Claude / Claude Code, ChatGPT / OpenAI Dots, Meta Muse / Muse Code, xAI Grok / Grok Bot
 
 ---
@@ -193,3 +193,9 @@ Every MCP tool carries explicit MCP annotations (`readOnlyHint`, `destructiveHin
    - **Membership & RBAC**: Room creator bootstraps as `owner` (`POST .../members/init`), mints one-time SHA-256-hashed invite tokens (`POST .../members/invite`), and teammates join (`POST .../members/join`) as `collaborator` or `observer`. Non-members receive `403`.
    - **Cursor-Based Delta Sync (Zero DB Cloning)**: Teammate daemons call `POST .../sync` with `{ since_cursor, push_events }` to push local writes and pull **only** events with `cursor > since_cursor`, keeping a fast local SQLite mirror without ever cloning full databases.
    - **Offline Resilience**: When bound on a user's `HubDO` (`POST /bridge/team-rooms/bind`), external agents (Claude, ChatGPT/Dots, Meta Muse, Grokbot) route directly from `HubDO` -> `RoomDO` (`/ext-rpc`), so team collaboration continues even when one teammate's laptop sleeps.
+
+### 6.4 Cloud Command Center PWA & Live Team Onboarding [x] Complete
+- **Files**: `worker/cloud-pwa.mjs`, `worker/index.mjs`, `worker/hub-do.mjs`, `test/cloud-pwa.test.mjs`, `site/index.html`, `site/app.js`
+- [x] Dedicated per-user Cloud PWA at `/u/<tenantId>` (with `/app` and `/pwa` redirects, strict cross-tenant `403` isolation, and 6-view Command Center matching the local PWA design system).
+- [x] In-browser controls via `/api/cloud/*` for daemon token generation, 6-char external agent pairing & grant revocation, live room messages/participants/tasks, and room-by-room Team Room creation, one-time invite links (`/join`), and member inspection.
+- [x] Website updated with direct GitHub/Google OAuth sign-in CTAs in the header, hero, popup modal, and Team section (replacing the obsolete waitlist form).

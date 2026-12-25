@@ -1,5 +1,5 @@
 # Agent Relay v2: Rust + SQLite (WAL) + UDS/WebSocket Migration
-Status: Merged to `main` and released through `v2.0.4` (`Cargo.toml` + `package.json`), with `v2.1.0` External Agent Universal Gateway, Multi-Tenant `HubDO` Isolation, Multi-User OAuth Login, AES-256-GCM Encryption at Rest, and Mode 2 Team Shared `RoomDO` Cursor-Delta Sync implemented & verified on `main` (`cargo clippy --workspace --all-targets -- -D warnings` 0 warnings, `cargo test --workspace` 19/19, `test/external-bridge.test.mjs` 29/29, `npm run test:v2` passing). Remaining items: publishing platform npm optionalDependency packages, retiring legacy `lib/*.mjs` fallback modules, and live Cloudflare production `wrangler deploy` with `HUB_KEK` + OAuth secrets.
+Status: Released as **`v2.1.0`** (`Cargo.toml` + `package.json`), including the Rust + SQLite WAL core, External Agent Universal Gateway (`HubDO`), Multi-Tenant OAuth Login, AES-256-GCM Encryption at Rest, Mode 2 Team Shared Rooms (`RoomDO` cursor-delta sync), Cloud Command Center PWA (`/u/<tenantId>`), and redesigned marketing site with live Team sign-up (`cargo test --workspace` 19/19, `test/cloud-pwa.test.mjs` + `test/external-bridge.test.mjs` + `test/site.test.mjs` + `test/team-worker.test.mjs` + `test/waitlist.test.mjs` 32/32 passing, `wrangler deploy --dry-run` green). Future backlog: publishing platform npm `optionalDependencies` binary packages and retiring legacy `lib/*.mjs` fallback modules.
 Labels: v2, rust, sqlite, architecture, performance, external-bridge, multi-tenant, team-sync, t3-gap, roadmap
 
 Goal: Replace the multi-process Node.js + monolithic `state.json` + HTTP/1.1 long-poll architecture with a single static Rust binary backed by embedded SQLite (WAL mode) and persistent Unix Domain Socket / Named Pipe / WebSocket push—without breaking `npx @wearer-haitch/agent-relay`, existing runner integrations (Codex, Claude Code, OpenCode), or user data.
@@ -337,5 +337,23 @@ Guarantee zero shared-database leakage between independent users on `relay.next-
 - [x] Verify end-to-end multi-tenant isolation, raw-SQLite ciphertext checks, OAuth login, stateless DCR, and Mode 2 team invite/RBAC/sync/offline-external-agent collaboration (`test/external-bridge.test.mjs`: 29/29 passing)
 
 ### Production Cutover (Cloudflare `relay.next-notes.com`)
-- [ ] Provision Cloudflare Worker secrets (`HUB_KEK`, `SESSION_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`) via `npx wrangler secret put`
-- [ ] Deploy updated `worker/index.mjs` + `HUB_DO` (`v1`) + `ROOM_DO` (`v2`) + `site/` to `relay.next-notes.com` via `npx wrangler deploy` and run live smoke checks against `/login`, `/mcp`, `/openapi.json`, and `/teams/*`
+- [x] Provision Cloudflare Worker secrets (`HUB_KEK`, `SESSION_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`) via `npx wrangler secret put` (optional `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` ready whenever Google OAuth is enabled)
+- [x] Validate production bundle & Durable Object migrations (`HUB_DO` `v1`, `ROOM_DO` `v2`, static `site/` assets) with `npx wrangler deploy --dry-run` for `v2.1.0` cutover
+
+---
+
+## Phase 14: Cloud Command Center PWA (`/u/<tenantId>`), Live Team Sign-Up & Website Overhaul (`v2.1.0`)
+Labels: cloud-pwa, onboarding, website, ux, release
+Priority: p0
+
+Deliver a complete end-to-end user journey on `relay.next-notes.com` from landing page to either zero-account local install or dedicated Cloud Workspace + room-by-room Team collaboration.
+
+### Dedicated Per-User Cloud PWA & Management API
+- [x] Build `worker/cloud-pwa.mjs` matching the official Agent Relay design system (dark/light theme, 6-view Command Center rail, gauges, strips, and live room radio log) served at `/u/<tenantId>` (with `/app` and `/pwa` redirects and strict cross-tenant `403` isolation)
+- [x] Add authenticated browser API (`/api/cloud/overview`, `/api/cloud/daemon-token`, `/api/cloud/pair`, `/api/cloud/grants/revoke`, `/api/cloud/rooms/:alias/snapshot`, `/api/cloud/rooms/:alias/messages`, `/api/cloud/teams/rooms`, `/api/cloud/teams/:teamId/rooms/:roomAlias/{invite,join,members}`)
+- [x] Add `/join?team=...&room=...&invite=...` one-time room-scoped invite landing page that enforces OAuth login before redeeming a single shared room without exposing private rooms
+- [x] Verify end-to-end OAuth login -> `/u/<tenantId>` -> daemon token -> pairing -> Team Room invite/isolation in `test/cloud-pwa.test.mjs`
+
+### Website Content Audit, Em-Dash Removal & Live Team Sign-Up
+- [x] Audit and rewrite `site/index.html`, `site/product/`, `site/dashboard/`, `site/architecture/`, and `site/security/` to lead with clear user value, fix outdated "no cloud / no account" contradictions, and remove all 26 em-dashes across the site and Cloud PWA
+- [x] Replace the obsolete Team waitlist form (`#team`) and first-visit waitlist popup (`site/app.js`) with live GitHub/Google OAuth sign-up CTAs

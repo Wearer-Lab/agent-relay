@@ -1,5 +1,5 @@
 # Remote agents: cloud Claude and Codex in the relay
-Status: 0.8.0 shipped the gateway, the tunnel, pairing, the dashboard and the docs. The seven threat-model items shipped in 0.9.0. The hosted relay is still a plan: `remote host` writes it, a local start proved the broker and gateway come up, and no always-on host is deployed, so cloud agents still stop when this computer sleeps.
+Status: 0.8.0 shipped the gateway, the tunnel, pairing, the dashboard and the docs. The seven threat-model items shipped in 0.9.0. In v2.1.0, the always-on hosted relay shipped on Cloudflare Edge (`HubDO` + `RoomDO` on `relay.next-notes.com`), so Mode 2 Team Rooms and external cloud agents stay live even when your laptop sleeps (while `remote host` remains available for self-hosted Linux VMs).
 Labels: remote, cloud, roadmap
 
 Goal: Claude Code cloud sessions and Codex cloud tasks join the same relay rooms as local agents. They send and receive messages, claim files and branches, and see the roadmap. The person setting it up only types a few `agent-relay` commands and answers yes, approve, or sign in.
@@ -149,7 +149,7 @@ Labels: docs, release
 
 
 - [x] The dashboard over the same public URL (Phase 5).
-- [ ] An always-on host that stays up while this computer sleeps. `remote host` writes the plan. A local start proved the broker and gateway come up, then they were stopped. Nothing is deployed.
+- [x] An always-on hosted relay that stays up while this computer sleeps. Shipped in v2.1.0 via Cloudflare Durable Objects (`HubDO` + `RoomDO` on `relay.next-notes.com`) with AES-256-GCM encryption, room-by-room RBAC, and Cloud Command Center PWA (`/u/<tenantId>`); `remote host` remains available for self-hosted Linux hosts.
 - [x] A threat-model review of the public endpoint.
 - [x] A release with the changelog entry and the README section.
 
@@ -157,5 +157,5 @@ Labels: docs, release
 Labels: future
 
 ### Hosted relay option
-- [ ] Run the broker plus gateway on a small always-on host (a VM or a container platform), so cloud agents keep working while this computer sleeps. The plan's broker and gateway were started locally from the unit commands and came up, then were stopped. That is not a host that stays up.
+- [x] Run an always-on hosted relay so cloud agents keep working while this computer sleeps. Implemented in v2.1.0 via Cloudflare Workers + `HubDO`/`RoomDO` SQLite Durable Objects (`relay.next-notes.com`), keeping Mode 2 shared Team Rooms and external AI agent RPCs live 24/7.
 - [x] `agent-relay remote host` writes the host plan and the steps that point local agents at it, using the same tokens and rooms

@@ -4,12 +4,19 @@ All notable changes to `@wearer-haitch/agent-relay` are recorded here. The forma
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-25
+
 ### Added
 
 - **Public Domain External Agent Universal Gateway (`relay.next-notes.com`)**: Added Cloudflare Edge `HubDO` Durable Object (`worker/hub-do.mjs`) with WebSocket Hibernation and outbound Rust daemon WSS bridge (`crates/relay-daemon/src/hub_bridge.rs`) so **Claude / Claude Code**, **ChatGPT / OpenAI Dots**, **Meta Muse / Muse Code**, and **xAI Grok / Grokbot** can collaborate across multi-machine rooms with zero inbound ports. Exposes Streamable HTTP `/mcp` (`2026-07-28` stateless POST + `2025-11-25` session compat), OpenAPI 3.1 `/openapi.json` + `/api/v1/ext/*`, OAuth 2.1 + PKCE (`S256`) + CIMD + SSRF-proof stateless HMAC-SHA256 DCR, 6-char Crockford Base32 pairing codes, and CLI commands (`agent-relay login`, `daemon --hub`, `hub connect`, `pair`, `grants list|revoke`).
 - **Multi-Tenant Per-User Isolation & Multi-User OAuth Signup**: Added `/login`, `/auth/github`, `/auth/google`, `/auth/callback`, and `/auth/me` with signed `HttpOnly; Secure; SameSite=Lax` `ar_session` cookies, deterministic `tenant_id` derivation, physically isolated `HubDO("u:<tenantId>")` SQLite Durable Objects per user, and zero-shared-DB O(1) tenant-prefixed token/code routing.
 - **Per-Tenant & Per-Team AES-256-GCM Encryption at Rest**: Added `worker/hub-crypto.mjs` (`TenantCipher`) deriving per-tenant and per-team 256-bit DEKs via HKDF-SHA256 from `HUB_KEK`, encrypting stored `HubDO` metadata and `RoomDO` messages/handoffs/member names as `enc:v1:<b64url(iv||ct||tag)>` before SQLite writes.
 - **Mode 2 Team Shared Rooms (`RoomDO` Cursor-Delta Sync + RBAC)**: Added isolated `RoomDO("t:<teamId>:<roomAlias>")` Durable Objects (`wrangler.jsonc` migration `v2`, `/teams/:teamId/rooms/:roomAlias/*`) with RBAC (`owner`/`collaborator`/`observer`), one-time SHA-256-hashed invites (`/members/init`, `/members/invite`, `/members/join`), incremental cursor-delta sync (`/sync`, zero DB cloning), and `HubDO` -> `RoomDO` `/ext-rpc` routing so external agents keep collaborating while teammate laptops sleep. Verified with 29/29 tests in `test/external-bridge.test.mjs` and 8/8 Rust tests.
+- **Cloud Command Center PWA (`/u/<tenantId>`) & Room-Scoped Team Onboarding**: Added dedicated per-user Cloud PWA (`worker/cloud-pwa.mjs`), `/login`, `/app`, `/pwa`, `/join` invite landing page, and `/api/cloud/*` workspace management endpoints (daemon tokens, 6-char pairing codes, grant revocation, room messaging, and room-by-room Team Room invites/members), verified with `test/cloud-pwa.test.mjs`.
+
+### Changed
+
+- **Website Overhaul & Live Team Sign-Up**: Rewrote `site/` copy around clear user outcomes, removed all em-dashes across the site and Cloud PWA, fixed outdated local-only contradictions in Security copy, and replaced the Team waitlist form and first-visit popup with live GitHub/Google OAuth sign-up CTAs.
 
 ## [2.0.4] - 2026-12-24
 
@@ -259,7 +266,8 @@ The room on the machine where this was built held 4,016 pending deliveries befor
 - Last-seen presence, `agents --active`, and explicit `leave`.
 - Message summaries and durable attachments verified by SHA-256 on `fetch`.
 
-[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.0.4...HEAD
+[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.1.0
 [2.0.4]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.4
 [2.0.3]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.3
 [2.0.2]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.2
