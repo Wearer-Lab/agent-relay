@@ -1,8 +1,9 @@
 mod setup;
 
-use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::process::Command;
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use futures_util::StreamExt;
@@ -88,6 +89,119 @@ fn friendly_local_origin(http: SocketAddr) -> String {
     } else {
         format!("{scheme}://{alias}:{}", http.port())
     }
+}
+
+fn format_dashboard_url(origin: &str) -> String {
+    let base = origin.trim_end_matches('/');
+    match std::env::var("AGENT_RELAY_DASHBOARD_SECRET").ok() {
+        Some(secret) if !secret.is_empty() => format!("{base}/#{secret}"),
+        _ => format!("{base}/"),
+    }
+}
+
+async fn probe_local_health(origin: &str) -> bool {
+    let health_url = format!("{}/health", origin.trim_end_matches('/'));
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_millis(500))
+        .danger_accept_invalid_certs(true)
+        .build()
+    else {
+        return false;
+    };
+    match client.get(&health_url).send().await {
+        Ok(resp) if resp.status().is_success() => resp
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("ok").and_then(Value::as_bool))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+fn portless_proxy_running() -> bool {
+    let addrs = [
+        SocketAddr::from(([127, 0, 0, 1], 443)),
+        SocketAddr::from(([127, 0, 0, 1], 1355)),
+    ];
+    addrs
+        .iter()
+        .any(|addr| TcpStream::connect_timeout(addr, Duration::from_millis(200)).is_ok())
+}
+
+fn find_portless_cmd() -> Option<(String, Vec<String>)> {
+    if Command::new("portless")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        return Some(("portless".to_string(), Vec::new()));
+    }
+    if Command::new("npx")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        return Some((
+            "npx".to_string(),
+            vec!["--yes".to_string(), "portless".to_string()],
+        ));
+    }
+    None
+}
+
+fn daemon_log_path(db: &Path) -> PathBuf {
+    db.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("daemon.log")
+}
+
+fn build_daemon_args(db: &Path, uds: &Path, http: Option<SocketAddr>, control: bool) -> Vec<String> {
+    let mut args = vec![
+        "--db".to_string(),
+        db.display().to_string(),
+        "--uds".to_string(),
+        uds.display().to_string(),
+        "daemon".to_string(),
+    ];
+    if let Some(addr) = http {
+        args.push("--http".to_string());
+        args.push(addr.to_string());
+    }
+    if control {
+        args.push("--control".to_string());
+    }
+    args
+}
+
+fn spawn_detached(program: &str, args: &[String], log_path: &Path) -> anyhow::Result<Child> {
+    if let Some(parent) = log_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let log_out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    let log_err = log_out.try_clone()?;
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_out))
+        .stderr(Stdio::from(log_err));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    Ok(cmd.spawn()?)
 }
 
 #[derive(Parser)]
@@ -317,12 +431,21 @@ enum Commands {
         #[arg(long, default_value = "127.0.0.1:47820")]
         http: SocketAddr,
     },
-    /// Start the embedded Dashboard + PWA HTTP/WS server
+    /// Start the embedded Dashboard + PWA HTTP/WS server (background + portless by default)
     Dashboard {
         #[arg(long, default_value_t = default_http_addr())]
         http: SocketAddr,
         #[arg(long, default_value_t = false)]
         control: bool,
+        /// Run in the foreground instead of detaching to the background
+        #[arg(long, default_value_t = false)]
+        foreground: bool,
+        /// Skip portless and bind directly to --http
+        #[arg(long, default_value_t = false)]
+        no_portless: bool,
+        /// Local subdomain name for portless (<name>.localhost)
+        #[arg(long, default_value = "relay")]
+        name: String,
     },
     /// View, update, or acknowledge the room bulletin
     Bulletin {
@@ -1020,41 +1143,115 @@ async fn main() -> anyhow::Result<()> {
                 "dashboardUrl": dashboard
             }))?);
         }
-        Commands::Dashboard { http, control } => {
-            let scheme = "http";
-            let origin = format!("{scheme}://{http}");
-            let health_url = format!("{origin}/health");
-            let already_running = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_millis(500))
-                .build()
-                .ok()
-                .map(|client| async move {
-                    match client.get(&health_url).send().await {
-                        Ok(resp) if resp.status().is_success() => {
-                            resp.json::<Value>()
-                                .await
-                                .ok()
-                                .and_then(|v| v.get("ok").and_then(Value::as_bool))
-                                .unwrap_or(false)
-                        }
-                        _ => false,
+        Commands::Dashboard {
+            http,
+            control,
+            foreground,
+            no_portless,
+            name,
+        } => {
+            let loopback_origin = format!("http://{http}");
+            let portless_https = format!("https://{name}.localhost");
+            let portless_http = format!("http://{name}.localhost:1355");
+
+            if !no_portless {
+                for candidate in [&portless_https, &portless_http] {
+                    if probe_local_health(candidate).await {
+                        println!("Agent Relay dashboard is already running:");
+                        println!("  Dashboard: {}", format_dashboard_url(candidate));
+                        println!("  PWA:       {candidate}/pwa");
+                        return Ok(());
                     }
-                });
-            if let Some(fut) = already_running {
-                if fut.await {
-                    let friendly = friendly_local_origin(http);
-                    let dash_url = match std::env::var("AGENT_RELAY_DASHBOARD_SECRET").ok() {
-                        Some(secret) if !secret.is_empty() => format!("{friendly}/#{secret}"),
-                        _ => format!("{friendly}/"),
-                    };
-                    println!("Agent Relay dashboard is already running:");
-                    println!("  Dashboard: {dash_url}");
-                    println!("  PWA:       {friendly}/pwa");
-                    println!("  Loopback:  {origin}/");
-                    return Ok(());
                 }
             }
-            relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
+            if probe_local_health(&loopback_origin).await {
+                let friendly = friendly_local_origin(http);
+                println!("Agent Relay dashboard is already running:");
+                println!("  Dashboard: {}", format_dashboard_url(&friendly));
+                println!("  PWA:       {friendly}/pwa");
+                println!("  Loopback:  {loopback_origin}/");
+                return Ok(());
+            }
+
+            let self_exe = std::env::current_exe()?.display().to_string();
+            if foreground {
+                if !no_portless {
+                    if let Some((prog, mut args)) = find_portless_cmd() {
+                        args.push(name);
+                        args.push(self_exe);
+                        args.extend(build_daemon_args(&cli.db, &cli.uds, None, control));
+                        let status = Command::new(&prog).args(&args).status()?;
+                        if !status.success() {
+                            std::process::exit(status.code().unwrap_or(1));
+                        }
+                        return Ok(());
+                    }
+                }
+                relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
+                return Ok(());
+            }
+
+            let log_path = daemon_log_path(&cli.db);
+            if !no_portless {
+                if let Some((prog, prefix_args)) = find_portless_cmd() {
+                    if !portless_proxy_running() {
+                        let mut proxy_args = prefix_args.clone();
+                        proxy_args.extend(["proxy".to_string(), "start".to_string()]);
+                        let _ = Command::new(&prog).args(&proxy_args).status();
+                    }
+                    let mut args = prefix_args;
+                    args.push(name.clone());
+                    args.push(self_exe.clone());
+                    args.extend(build_daemon_args(&cli.db, &cli.uds, None, control));
+                    let mut child = spawn_detached(&prog, &args, &log_path)?;
+                    let pid = child.id();
+                    for _ in 0..40 {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        for candidate in [&portless_https, &portless_http] {
+                            if probe_local_health(candidate).await {
+                                println!("Agent Relay dashboard started in background (portless):");
+                                println!("  Dashboard: {}", format_dashboard_url(candidate));
+                                println!("  PWA:       {candidate}/pwa");
+                                println!("  PID:       {pid}");
+                                println!("  Log:       {}", log_path.display());
+                                return Ok(());
+                            }
+                        }
+                        if let Ok(Some(_)) = child.try_wait() {
+                            break;
+                        }
+                    }
+                    let _ = child.kill();
+                    eprintln!(
+                        "Note: portless did not become ready at {portless_https} (see {}); falling back to direct loopback daemon.",
+                        log_path.display()
+                    );
+                } else {
+                    eprintln!(
+                        "Note: portless/npx not found on PATH; starting direct loopback daemon."
+                    );
+                }
+            }
+
+            let direct_args = build_daemon_args(&cli.db, &cli.uds, Some(http), control);
+            let mut child = spawn_detached(&self_exe, &direct_args, &log_path)?;
+            let pid = child.id();
+            for _ in 0..34 {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                if probe_local_health(&loopback_origin).await {
+                    break;
+                }
+                if let Ok(Some(_)) = child.try_wait() {
+                    break;
+                }
+            }
+            let friendly = friendly_local_origin(http);
+            println!("Agent Relay dashboard started in background:");
+            println!("  Dashboard: {}", format_dashboard_url(&friendly));
+            println!("  PWA:       {friendly}/pwa");
+            println!("  Loopback:  {loopback_origin}/");
+            println!("  PID:       {pid}");
+            println!("  Log:       {}", log_path.display());
         }
         Commands::Bulletin { set, author, ack_agent, revision } => {
             let store = RelayStore::open_cli(&cli.db)?;
