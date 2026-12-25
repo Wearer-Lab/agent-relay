@@ -1,6 +1,6 @@
 # External Agent Bridge Roadmap (Public Domain Universal Gateway)
 
-> **Status**: In Progress · **Target**: v2.1.0 · **Public Domain**: `relay.next-notes.com`
+> **Status**: Implemented & Verified on `main` (29/29 Node + 8/8 Rust tests passing; pending production `wrangler deploy`) · **Target**: v2.1.0 · **Public Domain**: `relay.next-notes.com`
 > **Target External Agents**: Claude / Claude Code, ChatGPT / OpenAI Dots, Meta Muse / Muse Code, xAI Grok / Grok Bot
 
 ---
@@ -117,43 +117,44 @@ Every MCP tool carries explicit MCP annotations (`readOnlyHint`, `destructiveHin
 
 ## 5. Phased Implementation Plan
 
-### Phase 1: Cloudflare Edge `HubDO` & Worker Routing
+### Phase 1: Cloudflare Edge `HubDO` & Worker Routing [x] Complete
 - **Files**: `worker/hub-do.mjs`, `worker/hub-auth.mjs`, `worker/hub-mcp.mjs`, `worker/hub-openapi.mjs`, `worker/index.mjs`, `wrangler.jsonc`
 - **Deliverables**:
-  - `HubDO` Durable Object with SQLite schema (`machines`, `rooms_cache`, `pairing_codes`, `oauth_clients`, `auth_codes`, `grants`, `refresh_tokens`, `audit_log`).
-  - WebSocket Hibernation (`/bridge/ws`) with `ctx.acceptWebSocket()`, `setWebSocketAutoResponse("ping" -> "pong")`, `ws.serializeAttachment()`, and correlation-ID RPC multiplexer (`requestId` -> Promise with timeout & `503 MACHINE_OFFLINE` fail-fast).
-  - `wrangler.jsonc` updated with `HUB_DO` Durable Object binding + SQLite migration `v1` + `run_worker_first` routes for `/mcp`, `/.well-known/*`, `/oauth/*`, `/openapi.json`, `/bridge/*`, `/api/*`.
+  - [x] `HubDO` Durable Object with SQLite schema (`machines`, `rooms_cache`, `pairing_codes`, `oauth_clients`, `auth_codes`, `grants`, `refresh_tokens`, `audit_log`).
+  - [x] WebSocket Hibernation (`/bridge/ws`) with `ctx.acceptWebSocket()`, `setWebSocketAutoResponse("ping" -> "pong")`, `ws.serializeAttachment()`, and correlation-ID RPC multiplexer (`requestId` -> Promise with timeout & `503 MACHINE_OFFLINE` fail-fast).
+  - [x] `wrangler.jsonc` updated with `HUB_DO` (`v1`) + `ROOM_DO` (`v2`) Durable Object bindings + `run_worker_first` routes for `/mcp`, `/.well-known/*`, `/oauth/*`, `/openapi.json`, `/bridge/*`, `/login`, `/auth/*`, `/teams/*`, `/api/*`.
 
-### Phase 2: Unified OAuth 2.1 + PKCE + CIMD/DCR + 6-Char Pairing Code Consent
+### Phase 2: Unified OAuth 2.1 + PKCE + CIMD/DCR + 6-Char Pairing Code Consent [x] Complete
 - **Files**: `worker/hub-auth.mjs`, `worker/hub-do.mjs`
 - **Deliverables**:
-  - `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`.
-  - `POST /oauth/register` (strict DCR with SSRF-proof `redirect_uri` validation) + CIMD metadata support.
-  - `GET /oauth/authorize` & `POST /oauth/authorize` (clean dark-mode consent page matching Agent Relay design system: enter 6-char pairing code, review/select rooms & tier, approve/deny; returns RFC 9207 `iss`).
-  - `POST /oauth/token` (PKCE `S256`, RFC 8707 `resource`/`aud`, 60-min access token, rotating refresh token with reuse-detection family revocation).
-  - `POST /oauth/revoke` (RFC 7009 instant revocation).
-  - `POST /api/v1/ext/pair/claim` (6-char Crockford Base32 direct pairing for Meta Muse / Grokbot / scripts, 5-attempt lockout, 10-min TTL).
+  - [x] `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`.
+  - [x] `POST /oauth/register` (stateless HMAC-SHA256 DCR with SSRF-proof `redirect_uri` validation) + CIMD metadata support.
+  - [x] `GET /oauth/authorize` & `POST /oauth/authorize` (clean dark-mode consent page matching Agent Relay design system: enter 6-char pairing code, review/select rooms & tier, approve/deny; returns RFC 9207 `iss`).
+  - [x] `POST /oauth/token` (PKCE `S256`, RFC 8707 `resource`/`aud`, 60-min access token, rotating refresh token with reuse-detection family revocation).
+  - [x] `POST /oauth/revoke` (RFC 7009 instant revocation).
+  - [x] `POST /api/v1/ext/pair/claim` (6-char Crockford Base32 direct pairing for Meta Muse / Grokbot / scripts, 5-attempt lockout, 10-min TTL).
 
-### Phase 3: Dual Protocol Surface (`/mcp` Streamable HTTP + `/api/v1/ext/*` OpenAPI 3.1)
+### Phase 3: Dual Protocol Surface (`/mcp` Streamable HTTP + `/api/v1/ext/*` OpenAPI 3.1) [x] Complete
 - **Files**: `worker/hub-mcp.mjs`, `worker/hub-openapi.mjs`, `worker/hub-do.mjs`
 - **Deliverables**:
-  - `POST /mcp` (and `GET`/`DELETE`/`OPTIONS /mcp`) supporting MCP `2026-07-28` stateless POST and `2025-11-25` session compatibility (`initialize`, `notifications/initialized` -> `202 Accepted`, `tools/list`, `tools/call`, `ping`).
-  - `401` with `WWW-Authenticate: Bearer resource_metadata="...", scope="..."`, `403` with `error="insufficient_scope"`.
-  - `/openapi.json` (valid OpenAPI 3.1.0 spec for Meta Muse Custom Connectors) + `/api/v1/ext/*` REST endpoints sharing the exact same authorization, rate-limiting, and RPC forwarding layer as `/mcp`.
-  - Immutable `source: "external"`, `trust_level: "untrusted_external"`, `agent_id: "ext:<client>:<grant_short>"` stamping on all writes.
+  - [x] `POST /mcp` (and `GET`/`DELETE`/`OPTIONS /mcp`) supporting MCP `2026-07-28` stateless POST and `2025-11-25` session compatibility (`initialize`, `notifications/initialized` -> `202 Accepted`, `tools/list`, `tools/call`, `ping`).
+  - [x] `401` with `WWW-Authenticate: Bearer resource_metadata="...", scope="..."`, `403` with `error="insufficient_scope"`.
+  - [x] `/openapi.json` (valid OpenAPI 3.1.0 spec for Meta Muse Custom Connectors) + `/api/v1/ext/*` REST endpoints sharing the exact same authorization, rate-limiting, and RPC forwarding layer as `/mcp`.
+  - [x] Immutable `source: "external"`, `trust_level: "untrusted_external"`, `agent_id: "ext:<client>:<grant_short>"` stamping on all writes.
 
-### Phase 4: Rust Local Daemon & CLI Hub Bridge
+### Phase 4: Rust Local Daemon & CLI Hub Bridge [x] Complete
 - **Files**: `crates/relay-daemon/src/hub_bridge.rs`, `crates/relay-daemon/src/lib.rs`, `crates/relay-cli/src/main.rs`
 - **Deliverables**:
-  - Outbound persistent WSS bridge (`hub_bridge.rs`) with exponential backoff, heartbeat pings, opaque `room_alias` generation/mapping (`slugify`), strict `scrub_paths()` on every outbound payload/error, and local `RelayStore` dispatch for all 13 external operations.
-  - Double-enforcement of `source: "external"` & `trust_level: "untrusted_external"` inside the Rust daemon (defense in depth even if edge were compromised).
-  - CLI commands:
+  - [x] Outbound persistent WSS bridge (`hub_bridge.rs`) with exponential backoff, heartbeat pings, opaque `room_alias` generation/mapping (`slugify`), strict `scrub_paths()` on every outbound payload/error, and local `RelayStore` dispatch for all 13 external operations.
+  - [x] Double-enforcement of `source: "external"` & `trust_level: "untrusted_external"` inside the Rust daemon (defense in depth even if edge were compromised).
+  - [x] CLI commands:
+    - `agent-relay login --hub <url> [--token <ar_dm_...>]`
     - `agent-relay daemon --hub <url> [--machine-id <id>] [--hub-token <tok>]`
     - `agent-relay hub connect <url> [--machine-id <id>]`
     - `agent-relay pair --rooms <a,b> --tier <read-only|collaborate> [--hub <url>]`
     - `agent-relay grants list|revoke <id> [--hub <url>]`
 
-### Phase 5: End-to-End Verification & Multi-Agent Test Suite
+### Phase 5: End-to-End Verification & Multi-Agent Test Suite [x] Complete
 - **Files**: `test/external-bridge.test.mjs`, Rust unit tests in `crates/relay-daemon/src/hub_bridge.rs`
 - **Test Matrix**:
   1. **Claude / Claude Code Persona**: RFC 9728 discovery -> DCR (loopback & HTTPS callback) -> OAuth 2.1 PKCE `S256` consent with 6-char pairing code -> `POST /mcp` (`initialize` -> `notifications/initialized` 202 -> `tools/list` -> `list_rooms` -> `switch_room` -> `send_message` -> `read_messages` -> `claim_task` -> `post_handoff`).

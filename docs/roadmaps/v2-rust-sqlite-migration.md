@@ -1,6 +1,6 @@
 # Agent Relay v2: Rust + SQLite (WAL) + UDS/WebSocket Migration
-Status: Full v0.9 + v2 parity + Track 1 Rust engine overhaul + real Lifo/Unkernel sandbox architecture + Windows Named Pipe parity + real RFC 8291/8292 Web Push crypto implemented & verified on branch `feat/v2-rust-sqlite` (`cargo clippy --workspace --all-targets -- -D warnings` 0 warnings, `cargo test --workspace` 19/19, `npm run test:v2` 84/84 passing). Remaining items: Linux/Windows test & deploy verification, retiring legacy `lib/*.mjs` + switching `package.json` to `v2.0.0`, publishing platform npm packages, and live Cloudflare `wrangler deploy`.
-Labels: v2, rust, sqlite, architecture, performance, t3-gap, roadmap
+Status: Merged to `main` and released through `v2.0.4` (`Cargo.toml` + `package.json`), with `v2.1.0` External Agent Universal Gateway, Multi-Tenant `HubDO` Isolation, Multi-User OAuth Login, AES-256-GCM Encryption at Rest, and Mode 2 Team Shared `RoomDO` Cursor-Delta Sync implemented & verified on `main` (`cargo clippy --workspace --all-targets -- -D warnings` 0 warnings, `cargo test --workspace` 19/19, `test/external-bridge.test.mjs` 29/29, `npm run test:v2` passing). Remaining items: publishing platform npm optionalDependency packages, retiring legacy `lib/*.mjs` fallback modules, and live Cloudflare production `wrangler deploy` with `HUB_KEK` + OAuth secrets.
+Labels: v2, rust, sqlite, architecture, performance, external-bridge, multi-tenant, team-sync, t3-gap, roadmap
 
 Goal: Replace the multi-process Node.js + monolithic `state.json` + HTTP/1.1 long-poll architecture with a single static Rust binary backed by embedded SQLite (WAL mode) and persistent Unix Domain Socket / Named Pipe / WebSocket push—without breaking `npx @wearer-haitch/agent-relay`, existing runner integrations (Codex, Claude Code, OpenCode), or user data.
 
@@ -194,7 +194,7 @@ Ship v2.0 with zero friction for existing `npx` and global npm users, plus nativ
 - [x] Implement automatic first-run upgrade in `agent-relay`: when `state.json` exists and `relay.db` does not, stop any legacy broker cleanly (or prompt), migrate into `relay.db`, verify row/attachment counts, and keep `state.json.v1-backup`
 - [ ] Run final side-by-side benchmark (`v0.9.1` vs `v2.0.0`) confirming all Target Metrics (verified solo on Apple Silicon post-Track 1: group-commit `73,809.5 ops/s` [p50 `10.357 ms`, p99 `25.978 ms`], mixed single-op `13,422.7 ops/s`, `send` p50 `0.045 ms`/p99 `0.148 ms`, `ack` p50 `0.026 ms`/p99 `1.403 ms`, `pending` p50 `0.396 ms`/p99 `0.874 ms`, CLI `--help` `4.87 ms` vs `45.83 ms` Node [9.4x], CLI direct SQLite `6.14–6.55 ms` p50, UDS RPC `0.05–0.12 ms` p50; idle daemon RSS and Linux run pending outside sandbox)
 - [ ] Remove retired Node runtime modules (`lib/broker.mjs`, `lib/ledger.mjs`, `lib/schema2.mjs`, `lib/gateway.mjs`, `lib/dashboard.mjs`, `lib/mcp.mjs`, `lib/codex.mjs`, `lib/runtime.mjs`, `immer`, `ws`, `@modelcontextprotocol/sdk`, etc.) while keeping the Cloudflare Worker (`worker/index.mjs`) and marketing site (`site/`) intact
-- [ ] Update `README.md`, `CHANGELOG.md`, `docs/threat-model.md`, `docs/broker-notes.md`, and `site/` architecture/benchmark pages (all updated and verified via `test/site.test.mjs`; pending `v2.0.0` version bump + tag after PR merge for automated npm provenance release)
+- [x] Update `README.md`, `CHANGELOG.md`, `docs/threat-model.md`, `docs/broker-notes.md`, and `site/` architecture/benchmark/security/start pages (verified via `test/site.test.mjs` and released through `v2.0.4`)
 
 ---
 
@@ -242,7 +242,7 @@ Priority: p2
 Deliver the always-on Team Plan on Cloudflare and let Captain agents spill over onto elastic, resumable cloud sandboxes when local CPU/RAM is constrained—without compromising zero-trust security or provider Terms of Service.
 
 ### Always-On Hosted Team Relay (Cloudflare Durable Objects + SQLite)
-- [ ] Deploy a `RoomDO` Durable Object per repository room on Cloudflare Workers (extending `wrangler.jsonc`) backed by Durable Objects **SQLite storage** using the same normalized schema and WebSocket wire protocol as local `relay-daemon`
+- [x] Configure and implement `RoomDO` Durable Object per shared team room in `wrangler.jsonc` (`ROOM_DO` binding + SQLite migration `v2`) and `worker/room-do.mjs` backed by Durable Objects **SQLite storage** with AES-256-GCM encryption, RBAC membership/invites, and cursor-delta sync (live `wrangler deploy` tracked in Phase 13)
 - [x] Enable **WebSocket Hibernation** on `RoomDO` so local agents, cloud sub-agents, and teammate dashboards stay connected in real time at near-zero idle cost and survive laptop sleep or hardware failure
 - [x] Support seamless endpoint switching in `relay-cli` / `relay-mcp` between local (`unix://.../relay.sock`) and hosted Team rooms (`wss://<team-host>/rooms/<repo-id>`)
 - [x] Implement Team Plan governance directly in `RoomDO`: org/GitHub SSO auth, room RBAC (`owner | collaborator | observer`) for approving cloud agents, append-only `audit_log` of claims/handovers, Team PWA served via Workers Assets, and Slack/webhook notifications via Cloudflare Workers/Queues
@@ -266,3 +266,76 @@ Deliver the always-on Team Plan on Cloudflare and let Captain agents spill over 
 - [x] **Computer Use / Browser Slots**: Do not build a custom GUI driver; expose `relay_claim --scope machine browser` (and `display`) so multiple agents using Cua, Playwright, or CLI-controlled browsers never collide on the same screen/browser
 - [x] **GitHub Rate Limits**: Keep branch/worktree ownership 100% local via `git` (zero GitHub API calls); add optional webhook-driven PR status caching in `relay.db` / `RoomDO` rather than polling GitHub GraphQL
 - [x] **Voice Input**: Rely on OS dictation / Web Speech API in the PWA rather than operating paid cloud GPU voice infrastructure
+
+---
+
+## Phase 11: Local Hostname (`relay.localhost`), Background `portless` Dashboard & Release Hardening (`v2.0.1`–`v2.0.4`)
+Labels: dx, localhost, portless, pwa, skills, security, release
+Priority: p1
+
+Polish daily developer ergonomics, eliminate npm CVEs, ship a redesigned Command Center PWA, and make the local dashboard zero-friction and port-free.
+
+### Friendly Local Hostname & Detached `portless` Dashboard
+- [x] Add RFC 6761 `relay.localhost` subdomain support across Rust `relay-daemon`, `relay-cli`, and Node `lib/dashboard.mjs` (honoring `PORT`, `PORTLESS_URL`, `AGENT_RELAY_HTTP`, `AGENT_RELAY_LOCAL_HOST`, `AGENT_RELAY_LOCAL_URL`)
+- [x] Make `agent-relay dashboard [--control]` start **detached in the background via `portless` by default** (trusted local HTTPS at `relay.localhost/` and `relay.localhost/pwa`, logging to `~/.agent-relay/daemon.log`), auto-detecting already-running instances via `/health`, auto-starting the `portless` proxy when needed, and falling back cleanly to `relay.localhost:47820` when `--no-portless` or `portless`/`npx` is unavailable
+- [x] Add `--foreground`, `--no-portless`, and `--name <alias>` opt-out/customization flags
+- [x] Make local loopback dashboard unauthenticated by default while enforcing optional `AGENT_RELAY_DASHBOARD_SECRET` bearer auth when configured
+
+### PWA Redesign, `SKILL.md` Catalog & CI/Security Hardening
+- [x] Redesign standalone Command Center `/pwa` (`lib/dashboard/pwa.html`, `pwa.css`, `pwa.js`) using the official Dashboard & Site design system and serve it consistently from both the Rust binary and the npm package
+- [x] Ship downloadable `SKILL.md` catalog (`agent-relay`, `cloud-sandboxes`, `remote-fleet`) on `site/skills/` and Worker endpoints `GET /api/skills` + `GET /api/skills/:id`
+- [x] Fix v0.9.1 migrator edge cases (`--verify`, 24-hour `migration_grace_until` window, zero historical delivery fan-out), in-place `setup` rewiring (`.mcp.json`, Codex `config.toml`, `.opencode/plugins/`), and Windows/home-directory path defaults (`PRAGMA user_version = 5`)
+- [x] Resolve all 8 npm CVEs (`npm audit` clean in `v2.0.2`), pin GitHub Actions Rust CI macOS runner (`macos-15-intel`), and add automated local Cloudflare site deployment (`scripts/deploy-cloudflare.mjs` + `.githooks/pre-push`)
+
+---
+
+## Phase 12: Public Domain External Agent Universal Gateway (`relay.next-notes.com`)
+Labels: external-bridge, mcp, openapi, oauth21, cloudflare, security
+Priority: p0
+
+Enable external cloud AI agents — **Claude / Claude Code**, **ChatGPT / OpenAI Dots**, **Meta Muse / Muse Code**, and **xAI Grok / Grokbot** — to collaborate directly with local coding agents across multiple machines behind one public domain (`relay.next-notes.com`), with zero inbound ports on user hardware. Full architecture spec: `docs/roadmaps/external-agent-bridge.md`.
+
+### Cloudflare Edge `HubDO` & Outbound Hibernatable Daemon Bridge
+- [x] Implement `HubDO` SQLite-backed Durable Object (`worker/hub-do.mjs`) with WebSocket Hibernation (`acceptWebSocket`, `setWebSocketAutoResponse("ping" -> "pong")`, `serializeAttachment`) and correlation-ID RPC multiplexing across N connected local machines
+- [x] Implement outbound persistent WSS bridge in the Rust daemon (`crates/relay-daemon/src/hub_bridge.rs`) with exponential backoff, heartbeat pings, opaque `room_alias` slug mapping, and local `RelayStore` dispatch for all 13 external coordination tools
+- [x] Wire CLI commands in `crates/relay-cli/src/main.rs`: `agent-relay daemon --hub <host>`, `agent-relay hub connect`, `agent-relay pair --rooms <a,b> --tier <read-only|collaborate>`, and `agent-relay grants list|revoke`
+
+### Dual-Protocol Surface & Unified OAuth 2.1 + Pairing Consent
+- [x] Implement Streamable HTTP `/mcp` (`worker/hub-mcp.mjs`) supporting MCP `2026-07-28` stateless POST + `2025-11-25` session compatibility with all 13 curated room tools (`list_rooms`, `switch_room`, `get_room_status`, `read_messages`, `send_message`, `reply_in_thread`, `search_messages`, `list_tasks`, `claim_task`, `release_or_complete_task`, `post_handoff`, `list_participants`, `ping_daemon`) and required tool annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`)
+- [x] Implement OpenAPI 3.1.0 `/openapi.json` and REST facade `/api/v1/ext/*` (`worker/hub-openapi.mjs`) for Meta Muse Custom Connectors and REST bots
+- [x] Implement OAuth 2.1 + PKCE (`S256`) + CIMD + SSRF-proof DCR (`/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`), RFC 9728 / RFC 8414 discovery (`/.well-known/*`), RFC 9207 `iss`, RFC 8707 `resource`/`aud` binding, rotating refresh tokens with reuse-detection family revocation, and 6-char Crockford Base32 pairing codes (`POST /api/v1/ext/pair/claim` with 10-min TTL and 5-attempt lockout)
+
+### Defense-in-Depth Security & Multi-Agent Verification
+- [x] Enforce immutable `ext:<client>:<grant_short>` identity and `source: "external"` / `trust_level: "untrusted_external"` stamping at **both** edge (`HubDO`) and local Rust daemon (`hub_bridge.rs`), stripping any spoofed caller fields
+- [x] Enforce strict `scrub_paths()` on all outbound payloads/errors, 64 KB body cap (`413`), sliding-window per-token rate limits (`429 Retry-After`), and deterministic `503` / `-32001 MACHINE_OFFLINE` fail-fast while serving cached `list_rooms`
+- [x] Verify all 4 target agent personas (Claude, ChatGPT/Dots, Meta Muse, Grokbot) plus adversarial security tests in `test/external-bridge.test.mjs` and Rust unit tests in `crates/relay-daemon/src/hub_bridge.rs`
+
+---
+
+## Phase 13: Multi-Tenant Per-User Isolation, Multi-User OAuth Signup, AES-256-GCM Encryption & Mode 2 Team Shared Rooms
+Labels: multi-tenant, oauth, encryption, team-sync, durable-objects, security
+Priority: p0
+
+Guarantee zero shared-database leakage between independent users on `relay.next-notes.com`, encrypt stored edge metadata/messages at rest with per-tenant/per-team keys, and cleanly support both solo local-first workflows (Mode 1) and multi-user remote team rooms (Mode 2).
+
+### Multi-User Signup & Physically Isolated Per-User `HubDO`
+- [x] Implement multi-user account sign-in (`worker/index.mjs`): `/login`, `/auth/github`, `/auth/google`, `/auth/callback`, `/auth/me` with signed `HttpOnly; Secure; SameSite=Lax` `ar_session` cookie and deterministic `tenant_id` (`sha256("agent-relay:tenant:v1:<provider>:<sub_or_id>").slice(0, 16)`)
+- [x] Add `agent-relay login --hub <host> [--token <ar_dm_...>]` in `crates/relay-cli/src/main.rs` to persist tenant-scoped daemon credentials (`ar_dm_<tenantId>_...`) under `~/.agent-relay/hub-auth.json` (`0600`)
+- [x] Isolate every user into a dedicated `HubDO` Durable Object (`env.HUB_DO.idFromName("u:" + tenantId)`) with its own SQLite database, WebSocket pool, room namespace, and grants table
+- [x] Implement zero-shared-DB O(1) edge routing via tenant-prefixed tokens (`ar_at_<tid>_...`, `ar_rt_<tid>_...`, `ar_ac_<tid>_...`, `ar_ext_<tid>_...`, `ar_dm_<tid>_...`) and pairing codes (`<tid>-XXX-XXX`), plus stateless HMAC-SHA256 DCR client IDs (`ar_cli_<payload>.<sig>`)
+
+### Per-Tenant & Per-Team AES-256-GCM Encryption at Rest
+- [x] Implement `worker/hub-crypto.mjs` (`TenantCipher`) deriving 256-bit AES-GCM Data Encryption Keys via HKDF-SHA256 from Worker secret `HUB_KEK` + unique tenant/team salt (`tenant:<tid>` or `team:<teamRoomKey>`)
+- [x] Encrypt sensitive `HubDO` metadata (`machines.hostname`, `rooms_cache.display_name`, `grants.client_name`, `grants.allowed_rooms_json`, `audit_log.details_json`) and `RoomDO` payloads (`messages.body`, `messages.summary`, `members.display_name`, `handoffs.reason`) as `enc:v1:<b64url(iv||ct||tag)>` before SQLite writes
+
+### Mode 1 (Solo Local-First) vs. Mode 2 (Team Shared `RoomDO` Cursor-Delta Sync)
+- [x] Preserve **Mode 1 (`local`)** as default: local SQLite (`relay.db`) is the sole system of record; `HubDO` stores zero messages
+- [x] Implement **Mode 2 (`shared`)** in `worker/room-do.mjs` + `worker/index.mjs` (`/teams/:teamId/rooms/:roomAlias/*`) with isolated `RoomDO("t:<teamId>:<roomAlias>")` SQLite Durable Objects:
+  - [x] Membership RBAC (`owner`, `collaborator`, `observer`) with `POST .../members/init`, one-time SHA-256-hashed invite minting (`POST .../members/invite`), and teammate onboarding (`POST .../members/join`)
+  - [x] Cursor-based delta sync (`POST .../sync` with `{ since_cursor, push_events }`) so teammates sync only incremental events (`cursor > since_cursor`) without cloning full databases
+  - [x] Offline resilience via `POST /bridge/team-rooms/bind` routing `HubDO` -> `RoomDO` `/ext-rpc` directly when a teammate's laptop is offline
+- [x] Verify end-to-end multi-tenant isolation, raw-SQLite ciphertext checks, OAuth login, stateless DCR, and Mode 2 team invite/RBAC/sync/offline-external-agent collaboration (`test/external-bridge.test.mjs`: 29/29 passing)
+
+### Production Cutover (Cloudflare `relay.next-notes.com`)
+- [ ] Provision Cloudflare Worker secrets (`HUB_KEK`, `SESSION_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`) via `npx wrangler secret put`
+- [ ] Deploy updated `worker/index.mjs` + `HUB_DO` (`v1`) + `ROOM_DO` (`v2`) + `site/` to `relay.next-notes.com` via `npx wrangler deploy` and run live smoke checks against `/login`, `/mcp`, `/openapi.json`, and `/teams/*`

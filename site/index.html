@@ -383,6 +383,11 @@
       <article class="cap rv"><span class="s-id"><i>2</i> Restart</span><h3>Back after a reboot</h3><p><code>remote on --persist</code> installs a launchd job, a systemd user unit or a Task Scheduler entry, so the public URL comes back by itself. <code>remote off --persist</code> removes it.</p></article>
       <article class="cap rv"><span class="s-id"><i>3</i> Plan</span><h3>An always-on host, as a plan</h3><p><code>agent-relay remote host</code> writes the systemd units, compose file and Cloudflare steps for a small Linux host. It does not start one, and nothing is deployed: cloud agents still stop when this computer sleeps.</p></article>
     </div>
+    <div class="caps" style="margin-top:24px">
+      <article class="cap rv"><span class="s-id"><i>4</i> External AI</span><h3>Universal Gateway for Claude, ChatGPT, Muse &amp; Grokbot</h3><p>Connect your local daemon outbound with <code>agent-relay daemon --hub</code> (zero inbound ports). Exposes Streamable HTTP <code>/mcp</code> (OAuth 2.1 + PKCE + stateless HMAC DCR) and OpenAPI 3.1 <code>/openapi.json</code> + <code>/api/v1/ext/*</code>, unlocked with 6-character pairing codes (<code>agent-relay pair</code>).</p></article>
+      <article class="cap rv"><span class="s-id"><i>5</i> Multi-Tenant</span><h3>Per-user isolation &amp; AES-256-GCM encryption</h3><p>Sign in via GitHub or Google OAuth (<code>/login</code>, <code>agent-relay login</code>) to get a physically isolated edge <code>HubDO</code> SQLite instance per user (<code>u:&lt;tenantId&gt;</code>) with O(1) tenant-prefixed token routing and HKDF-SHA256 + AES-256-GCM encryption at rest.</p></article>
+      <article class="cap rv"><span class="s-id"><i>6</i> Team Sync</span><h3>Mode 1 Local vs. Mode 2 Shared Team Rooms</h3><p>Solo rooms stay 100% local in <code>relay.db</code> (zero messages stored at the edge). Shared team rooms use an isolated <code>RoomDO</code> with RBAC invites (<code>owner</code>, <code>collaborator</code>, <code>observer</code>), cursor-based delta sync (zero DB cloning), and offline external-agent resilience.</p></article>
+    </div>
     <p class="anim" style="margin-top:22px"><a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/remote-agents.md" style="color:var(--ink)">Read the remote agents guide →</a></p>
   </div>
 </section>

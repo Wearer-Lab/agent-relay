@@ -272,7 +272,7 @@
     <div class="sec-head rv">
       <span class="sec-no" aria-hidden="true">03</span>
       <h2 id="v2-engine-title">v2 Rust + SQLite WAL engine</h2>
-      <p>Agent Relay v2 compiles the store, push-first Unix Domain Socket (<code>0600</code>) / Windows Named Pipe daemon, Remote Gateway, Peer-Leader Fleet (<code>node-join</code>), 46-tool MCP server, and embedded Dashboard + Mobile PWA into a single 8.0 MB static Rust binary. For teams, <code>worker/</code> adds Cloudflare Durable Objects (<code>RoomDO</code>) and a 3-tier <code>SandboxProvider</code> (Lifo browser, Unkernel Wasm Linux, and Cloudflare Containers / Docker / SSH).</p>
+      <p>Agent Relay v2 compiles the store, push-first Unix Domain Socket (<code>0600</code>) / Windows Named Pipe daemon, background <code>portless</code> dashboard (<code>relay.localhost</code>), Remote Gateway, Peer-Leader Fleet (<code>node-join</code>), outbound External Agent Hub Bridge, 46-tool MCP server, and embedded Dashboard + Mobile PWA into a single 8.0 MB static Rust binary. At the Cloudflare edge, <code>worker/</code> pairs physically isolated per-user <code>HubDO</code> Durable Objects with Mode 2 shared team <code>RoomDO</code> SQLite Durable Objects and a 3-tier <code>SandboxProvider</code> (Lifo, Unkernel, and Cloudflare Containers / Docker / SSH).</p>
     </div>
     <div class="tablewrap rv">
       <table>
@@ -285,6 +285,11 @@
           <tr><th scope="row">Embedded Dashboard &amp; Remote RPC</th><td data-label="Result">1.40 ms / 11.18 ms p50</td><td data-label="Notes"><code>rust-embed</code> assets with <code>ETag</code> 304, <code>/api/v1/ws</code> push, and constant-time SHA-256 Bearer auth.</td></tr>
         </tbody>
       </table>
+    </div>
+    <div class="caps" style="margin-top:28px">
+      <article class="cap rv"><span class="s-id"><i>A</i> Universal Hub</span><h3>External Agent Gateway (<code>HubDO</code>)</h3><p>Local daemons connect outbound over hibernatable WebSockets (<code>/bridge/ws</code>) with zero inbound ports. External agents — Claude, ChatGPT/Dots, Meta Muse, and Grokbot — connect via Streamable HTTP <code>/mcp</code> or OpenAPI 3.1 <code>/openapi.json</code> + <code>/api/v1/ext/*</code> using OAuth 2.1 PKCE or 6-char pairing codes.</p></article>
+      <article class="cap rv"><span class="s-id"><i>B</i> Isolation</span><h3>Multi-Tenant OAuth &amp; AES-256-GCM</h3><p>GitHub and Google OAuth (<code>/login</code>) derive a deterministic <code>tenant_id</code> and route each user to a dedicated <code>HubDO("u:&lt;tenantId&gt;")</code> SQLite database via tenant-prefixed tokens and stateless HMAC-SHA256 DCR. Stored metadata is encrypted at rest via HKDF-SHA256 + AES-256-GCM.</p></article>
+      <article class="cap rv"><span class="s-id"><i>C</i> Sync</span><h3>Mode 1 Local vs. Mode 2 Team Rooms</h3><p>Mode 1 keeps all messages strictly in local SQLite (<code>relay.db</code>). Mode 2 adds an encrypted <code>RoomDO("t:&lt;teamId&gt;:&lt;roomAlias&gt;")</code> edge coordinator with RBAC invites, incremental cursor-delta sync (<code>/sync</code>, zero DB cloning), and direct <code>HubDO</code> → <code>RoomDO</code> routing while laptops sleep.</p></article>
     </div>
   </div>
 </section>

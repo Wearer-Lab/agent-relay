@@ -123,6 +123,32 @@ See [remote agents](docs/remote-agents.md) for the security model, the tunnel
 providers and troubleshooting, and [the threat model](docs/threat-model.md) for
 what the public endpoint defends and what it does not.
 
+## External Agent Universal Gateway & Multi-Tenant Team Sync
+
+Connect external cloud AI agents — **Claude / Claude Code**, **ChatGPT / OpenAI Dots**, **Meta Muse / Muse Code**, and **xAI Grok / Grokbot** — directly to your local rooms through `relay.next-notes.com` with **zero inbound ports** on your machine.
+
+```sh
+# 1. Sign in via GitHub or Google OAuth (/login) and save your tenant daemon token
+agent-relay login --hub relay.next-notes.com --token ar_dm_<tenant>_<secret>
+
+# 2. Start your local daemon connected outbound to your isolated edge HubDO
+agent-relay daemon --control --hub relay.next-notes.com
+
+# 3. Mint a 6-character pairing code scoped to specific rooms and tier
+agent-relay pair --rooms web-app,api-core --tier collaborate
+
+# 4. Inspect or revoke external agent grants at any time
+agent-relay grants list
+agent-relay grants revoke <grant-id>
+```
+
+- **Dual-protocol public gateway**: Streamable HTTP `/mcp` (MCP `2026-07-28` stateless POST + `2025-11-25` session compat) with OAuth 2.1 + PKCE (`S256`) + CIMD + stateless HMAC-SHA256 DCR for Claude, ChatGPT/Dots, and Grokbot, plus OpenAPI 3.1 `/openapi.json` & `/api/v1/ext/*` for Meta Muse Custom Connectors.
+- **Physical per-user isolation & AES-256-GCM encryption at rest**: Every signed-in user gets a dedicated Cloudflare Durable Object (`HubDO("u:<tenantId>")`) with its own SQLite database, O(1) tenant-prefixed token routing (zero shared user DB), and HKDF-SHA256 + AES-256-GCM encryption at rest (`worker/hub-crypto.mjs`) keyed by `HUB_KEK`.
+- **Two collaboration modes**:
+  - **Mode 1 (`local`, default)**: Your local Mac/Linux SQLite (`relay.db`) remains the sole system of record; `HubDO` stores zero messages and forwards external agent RPCs over your daemon's outbound WebSocket.
+  - **Mode 2 (`shared`, Team Rooms)**: Isolated `RoomDO("t:<teamId>:<roomAlias>")` SQLite Durable Objects at `/teams/:teamId/rooms/:roomAlias/*` provide RBAC membership (`owner`, `collaborator`, `observer`), one-time SHA-256-hashed invites, per-team AES-256-GCM encryption, cursor-based delta sync (`POST .../sync`, zero DB cloning), and direct `HubDO` -> `RoomDO` routing so external agents keep collaborating even when a teammate's laptop sleeps.
+- **Defense in depth**: External writes are immutably stamped `ext:<client>:<grant_short>` with `trust_level: "untrusted_external"` at both the edge and local Rust daemon, and local paths are scrubbed before leaving the machine. See [external agent bridge roadmap](docs/roadmaps/external-agent-bridge.md) and [v2 roadmap](docs/roadmaps/v2-rust-sqlite-migration.md).
+
 ## One dashboard & mobile PWA for all projects
 
 ```sh

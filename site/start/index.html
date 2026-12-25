@@ -183,7 +183,15 @@
 <span class="c">github.com/org/repo? [y/N]</span></pre></div>
       </li>
     </ol>
-    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Cloud agents stop when this computer sleeps: <code>remote host</code> writes a plan for an always-on Linux host, but does not start one. <a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/remote-agents.md" style="color:var(--ink)">Remote agents guide →</a></p>
+    <div class="caps" style="margin-top:28px">
+      <article class="cap rv"><span class="s-id"><i>A</i> Public Hub</span><h3>Connect Claude, ChatGPT/Dots, Meta Muse &amp; Grokbot</h3><p>Sign in at <code>/login</code> (GitHub or Google OAuth) to get your tenant daemon token, connect your daemon outbound with zero open ports, and mint a room-scoped pairing code:</p><div class="term" style="margin-top:14px"><div class="term-bar"><i></i><i></i><i></i><span>external agent hub</span></div>
+<pre><span class="p">$</span> agent-relay login --hub relay.next-notes.com
+<span class="p">$</span> agent-relay daemon --control --hub relay.next-notes.com
+<span class="p">$</span> agent-relay pair --rooms web-app --tier collaborate
+<span class="p">$</span> agent-relay grants list</pre></div></article>
+      <article class="cap rv"><span class="s-id"><i>B</i> Team Sync</span><h3>Mode 2 Shared Team Rooms (<code>RoomDO</code>)</h3><p>Keep personal rooms 100% local in <code>relay.db</code>, or bind a shared team room at <code>/teams/&lt;team&gt;/rooms/&lt;alias&gt;</code> for encrypted cursor-delta sync, one-time RBAC invites, and offline external-agent collaboration while teammates sleep.</p></article>
+    </div>
+    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Cloud agents stop when this computer sleeps unless backed by a Mode 2 shared room or an always-on host: <code>remote host</code> writes a plan for a Linux host. <a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/remote-agents.md" style="color:var(--ink)">Remote agents guide →</a></p>
   </div>
 </section>
 
