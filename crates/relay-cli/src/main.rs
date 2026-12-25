@@ -1309,7 +1309,11 @@ async fn main() -> anyhow::Result<()> {
             .with_writer(std::io::stderr)
             .try_init();
     }
-    auto_migrate_if_needed(&cli.db);
+    // Explicit `migrate` must see the untouched source ledger and report its own counts;
+    // automatic upgrade applies to every other command on first run.
+    if !matches!(cli.command, Commands::Migrate { .. }) {
+        auto_migrate_if_needed(&cli.db);
+    }
 
     // Seamless endpoint switching when AGENT_RELAY_URL is set (Phase 10: RPC, Watch WS, and MCP)
     if let Some(ref remote_url) = cli.url {

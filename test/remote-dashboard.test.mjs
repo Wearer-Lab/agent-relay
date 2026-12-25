@@ -1,12 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {promises as fs} from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import {boot, modelContext, textOf, findAll, byClass, plain} from './dashboard-dom.mjs';
-import {createDashboardHandler} from '../lib/dashboard.mjs';
-import {startGateway, PAIRINGS_PATH} from '../lib/gateway.mjs';
+import {SKIP_NO_BIN, startDaemon} from './support/v2-client.mjs';
 
+const PAIRINGS_PATH = '/api/v1/pairings';
 const ago=minutes=>new Date(Date.now()-minutes*60000).toISOString();
 const rooms={rooms:[{project:'/w',agentCount:2,messageCount:1,pendingDeliveries:3,lastActivityAt:null}],preferredProject:'/w'};
 const agent=(agentId,extra={})=>({agentId,runner:'codex',status:'working',frozen:false,task:'Ship it',updatedAt:ago(1),live:true,...extra});
@@ -164,102 +162,51 @@ test('the tower falls back to the old single number when the broker reports no s
   assert.match(textOf(strip),/3 awaiting ack/);
 });
 
-// ---- The gateway --------------------------------------------------------------------------
-const temp=async t=>{
-  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'relay-remote-dashboard-'));
-  t.after(()=>fs.rm(dir,{recursive:true,force:true,maxRetries:15,retryDelay:200}));
-  return dir;
-};
-const gatewayWith=async(t,{call,...options}={})=>{
-  const dataDir=await temp(t),calls=[];
-  const gateway=await startGateway({dataDir,port:0,call:call??(async(room,fields)=>{calls.push([room,fields]);return {ok:true,echoed:fields};}),...options});
-  t.after(()=>gateway.close());
-  return {gateway,dataDir,calls};
-};
-test('the gateway marks what came through it, and a client cannot claim otherwise',async t=>{
-  const {gateway,calls}=await gatewayWith(t);
-  const token=gateway.store.issue({room:'/work/alpha',agentPrefix:'cloud-',runner:'claude'});
-  await gateway.store.save();
-  const headers={authorization:`Bearer ${token.value}`};
-  const register=await fetch(`${gateway.url}/rpc`,{method:'POST',headers,body:JSON.stringify({op:'register',agentId:'cloud-1',runner:'claude'})});
-  assert.equal(register.status,200);
-  assert.deepEqual(calls.at(-1)[1].cloud,{runner:'claude',prefix:'cloud-'});
-  const send=await fetch(`${gateway.url}/rpc`,{method:'POST',headers,body:JSON.stringify({op:'send',from:'cloud-1',to:'atlas',body:'hi'})});
-  assert.equal(send.status,200);
-  assert.deepEqual(calls.at(-1)[1].cloud,{runner:'claude',prefix:'cloud-'});
-  // A client cannot claim to be local, and cannot pretend to be somebody else's runner.
-  // The token is already bound to cloud-1, so a second identity is refused and does not rebind.
-  const rebound=await fetch(`${gateway.url}/rpc`,{method:'POST',headers,body:JSON.stringify({op:'register',agentId:'cloud-2',runner:'claude',cloud:false})});
-  assert.equal(rebound.status,403);
-  assert.equal(gateway.store.find(token.value).agentId,'cloud-1');
-  // Every operation carries the marker, including one that is not a register or a send.
-  const status=await fetch(`${gateway.url}/rpc`,{method:'POST',headers,body:JSON.stringify({op:'status',agentId:'cloud-1',cloud:{runner:'local',prefix:''}})});
-  assert.equal(status.status,200);
-  assert.deepEqual(calls.at(-1)[1].cloud,{runner:'claude',prefix:'cloud-'});
-  // A token may not post in the name of an identity outside its prefix.
-  const forged=await fetch(`${gateway.url}/rpc`,{method:'POST',headers,body:JSON.stringify({op:'send',from:'atlas',to:'cloud-1',body:'hi'})});
-  assert.equal(forged.status,403);
-});
-test('the gateway serves the pending pairing requests read-only',async t=>{
-  const dataDir=await temp(t);
-  let origin='http://127.0.0.1:1';
-  const secret='dashboard-secret';
-  const dashboard={handler:createDashboardHandler({project:'/w',secret,origin:()=>origin,assets:new Map(),
-    getRooms:async()=>({rooms:[{project:'/w'}]}),getSnapshot:async()=>({})}),secret,pages:new Set(['/'])};
-  const gateway=await startGateway({dataDir,port:0,dashboard,call:async()=>({ok:true})});
-  t.after(()=>gateway.close());
-  origin=gateway.url;
-  const paired=await fetch(`${gateway.url}/pair`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({repo:'github.com/org/repo',runner:'claude'})});
-  assert.equal(paired.status,200);
-  const request=await paired.json();
-  const before=JSON.stringify(gateway.store.pendingPairings());
-  const listed=await fetch(`${gateway.url}${PAIRINGS_PATH}`,{headers:{authorization:`Bearer ${secret}`}});
-  assert.equal(listed.status,200);
-  const body=await listed.json();
-  assert.equal(body.available,true);
-  assert.equal(body.pairings.length,1);
-  assert.equal(body.pairings[0].code,request.code);
-  assert.equal(body.pairings[0].runner,'claude');
-  assert.equal(body.pairings[0].repo,'github.com/org/repo');
-  // The dashboard secret is the only way in.
-  assert.equal((await fetch(`${gateway.url}${PAIRINGS_PATH}`)).status,401);
-  assert.equal((await fetch(`${gateway.url}${PAIRINGS_PATH}`,{headers:{authorization:'Bearer nope'}})).status,401);
-  // Nothing can be approved or denied from here.
-  const write=await fetch(`${gateway.url}${PAIRINGS_PATH}`,{method:'POST',headers:{authorization:`Bearer ${secret}`}});
-  assert.equal(write.status,405);
-  const after=JSON.stringify(gateway.store.pendingPairings());
-  assert.equal(after,before,'the token store is not touched by reading');
-  assert.equal(gateway.store.pendingPairings()[0].approvedAt,null);
-  assert.equal(gateway.store.pendingPairings()[0].deniedAt,null);
-});
-test('the local dashboard answers the pairing route without a gateway and never fails',async()=>{
-  let origin='http://127.0.0.1:1';
-  const secret='dashboard-secret';
-  const handler=createDashboardHandler({project:'/w',secret,origin:()=>origin,assets:new Map(),
-    getRooms:async()=>({rooms:[{project:'/w'}]}),getSnapshot:async()=>({}),getPairings:async()=>({available:false})});
-  const request=async(url,headers={})=>{
-    const response={headers:{},status:0,body:'',setHeader(k,v){this.headers[k.toLowerCase()]=v;},writeHead(status,h={}){this.status=status;for(const [k,v] of Object.entries(h))this.setHeader(k,v);},end(body=''){this.body=body;}};
-    await handler({url,method:'GET',headers:{host:'127.0.0.1:1',authorization:`Bearer ${secret}`,...headers}},response);
-    return response;
-  };
-  const answer=await request(PAIRINGS_PATH);
-  assert.equal(answer.status,200);
-  assert.deepEqual(JSON.parse(answer.body),{available:false});
-  assert.equal((await request(PAIRINGS_PATH,{authorization:''})).status,401);
+
+test('the Rust dashboard serves pending pairing requests read-only behind its own secret', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t, {env: {AGENT_RELAY_DASHBOARD_SECRET: 'dashboard-secret'}});
+  const auth = {authorization: 'Bearer dashboard-secret'};
+  const created = await d.postJson('/pair', {project: d.project, agentHint: 'claude'});
+  assert.equal(created.status, 200);
+  const pairingId = created.data.result.pairingId;
+  const query = '?project=' + encodeURIComponent(d.project);
+  // Unauthenticated or wrong-secret reads fail closed.
+  assert.equal((await d.http(PAIRINGS_PATH + query)).status, 401);
+  assert.equal((await d.http(PAIRINGS_PATH + query, {headers: {authorization: 'Bearer nope'}})).status, 401);
+  const listed = await d.http(PAIRINGS_PATH + query, {headers: auth});
+  assert.equal(listed.status, 200);
+  const body = await listed.json();
+  assert.equal(body.pairings.length, 1);
+  assert.equal(body.pairings[0].id, pairingId);
+  assert.equal(body.pairings[0].state, 'pending');
+  assert.equal(body.pairings[0].agent_hint, 'claude');
+  // The dashboard feed is read-only; approving happens on the explicit gateway route.
+  assert.equal((await d.http(PAIRINGS_PATH + query, {method: 'POST', headers: auth})).status, 405);
+  assert.equal((await d.postJson('/api/v1/pairings', {project: d.project}, auth)).status, 405);
+  // The pairing remains pending until an explicit approval.
+  const still = await (await d.http(PAIRINGS_PATH + query, {headers: auth})).json();
+  assert.equal(still.pairings[0].state, 'pending');
+  await d.postJson(`/pair/${pairingId}/approve`, {role: 'collaborator'});
+  const approved = await (await d.http(PAIRINGS_PATH + query, {headers: auth})).json();
+  assert.equal(approved.pairings[0].state, 'approved');
 });
 
-test('the strips show the per-identity split the broker reports', async () => {
-  // The broker reports the split under `pending.byAgent`; the dashboard has to read
-  // that map, not only the older plain total.
-  const snapshot = { pending: { counts: { live: 3, dormant: 2, retired: 1, expired: 4 },
-      byAgent: { atlas: { live: 3, dormant: 2, retired: 1, expired: 4, total: 10 } } },
-    pendingByAgent: { atlas: 10 } };
-  const pending = M.pendingForAgent(snapshot, 'atlas');
-  assert.equal(pending.split, true);
-  assert.deepEqual({ live: pending.live, dormant: pending.dormant, retired: pending.retired, expired: pending.expired },
-    { live: 3, dormant: 2, retired: 1, expired: 4 });
-  // An identity the broker says nothing about still shows a number.
-  const unknown = M.pendingForAgent(snapshot, 'nobody');
-  assert.equal(unknown.split, false);
-  assert.equal(unknown.total, 0);
+test('dashboard tokens and pairing handover never leak raw tokens over the read-only API', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t, {env: {AGENT_RELAY_DASHBOARD_SECRET: 'dashboard-secret'}});
+  const auth = {authorization: 'Bearer dashboard-secret'};
+  const created = await d.postJson('/pair', {project: d.project, agentHint: 'cloud-1'});
+  const pairingId = created.data.result.pairingId;
+  await d.postJson(`/pair/${pairingId}/approve`, {role: 'collaborator'});
+  const collected = await (await d.http(`/pair/${pairingId}`)).json();
+  const rawToken = collected.result.token;
+  assert.ok(rawToken.startsWith('ar_'));
+  const tokens = await (await d.http('/api/v1/tokens?project=' + encodeURIComponent(d.project), {headers: auth})).json();
+  assert.equal(tokens.tokens.length, 1);
+  assert.equal(tokens.tokens[0].role, 'collaborator');
+  assert.equal(JSON.stringify(tokens).includes(rawToken), false);
+  // Revoking through the dashboard token endpoint closes the remote door.
+  const revoked = await d.postJson('/api/v1/tokens/revoke', {project: d.project, tokenHashPrefix: tokens.tokens[0].tokenHashPrefix}, auth);
+  assert.equal(revoked.status, 200);
+  const after = await d.postJson('/remote/rpc', {op: 'agents', project: d.project, params: {}}, {authorization: `Bearer ${rawToken}`});
+  assert.equal(after.status, 401);
 });

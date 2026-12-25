@@ -1,79 +1,63 @@
+// Remote gateway cloud markers: remote writes carry the gateway marker; local writes stay unmarked.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import {EventEmitter} from 'node:events';
-import {createBroker} from '../lib/broker.mjs';
+import {SKIP_NO_BIN, startDaemon} from './support/v2-client.mjs';
 
-// A cloud write carries the gateway's marker on the row it writes. A local write,
-// which sends no cloud field, stays unmarked. The marker is not an identity check.
-async function fixture(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'relay-cloud-'));
-  const dataDir = path.join(root, 'data'), project = path.join(root, 'project');
-  await Promise.all([dataDir, project].map(dir => fs.mkdir(dir)));
-  let handler;
-  const broker = await createBroker({
-    dataDir,
-    serverFactory: callback => {
-      handler = callback;
-      const server = new EventEmitter();
-      server.listen = (_port, _host, ready) => queueMicrotask(ready);
-      server.address = () => ({port: 0});
-      server.close = done => done?.();
-      return server;
-    },
-  });
-  t.after(async () => {
-    await broker.close();
-    await fs.rm(root, {recursive: true, force: true, maxRetries: 15, retryDelay: 200});
-  });
-  const rpc = async fields => {
-    let result;
-    const response = new EventEmitter();
-    response.writeHead = () => {};
-    response.end = body => { result = JSON.parse(body); };
-    const incoming = {
-      method: 'POST', url: '/rpc', headers: {authorization: 'Bearer ' + broker.token},
-      destroyed: false,
-      async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify({project, ...fields})); },
-    };
-    await handler(incoming, response);
-    assert.equal(result.ok, true, JSON.stringify(result));
-    return result;
+test('remote-gateway sends carry the gateway cloud marker, client values are overwritten, and local writes stay unmarked', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t);
+  await d.rpc('register', {agentId: 'local-1', runner: 'test'});
+  const paired = await d.postJson('/pair', {project: d.project, agentHint: 'cloud-1'});
+  assert.equal(paired.status, 200);
+  const pairingId = paired.data.result.pairingId;
+  const approved = await d.postJson(`/pair/${pairingId}/approve`, {role: 'collaborator'});
+  assert.equal(approved.status, 200);
+  const collected = await d.http(`/pair/${pairingId}`);
+  const token = (await collected.json()).result.token;
+  assert.ok(token.startsWith('ar_'));
+  const remote = async (op, params = {}) => {
+    const response = await d.postJson('/remote/rpc', {op, project: d.project, params}, {authorization: `Bearer ${token}`});
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    assert.equal(response.data.ok, true, JSON.stringify(response.data));
+    return response.data.result;
   };
-  return {rpc, project, dataDir};
-}
+  await remote('register', {agentId: 'cloud-1', runner: 'claude'});
 
-const cloud = {runner: 'claude', prefix: 'cloud-'};
+  // The remote gateway overwrites a client-supplied cloud object with its own marker.
+  const remoteSend = await remote('send', {
+    from: 'cloud-1', to: 'local-1', body: 'from the cloud', messageId: 'remote-msg',
+    cloud: {runner: 'fake-local', prefix: ''},
+  });
+  assert.deepEqual(remoteSend.message.cloud_json, {via: 'remote-gateway', role: 'collaborator'});
 
-test('a cloud claim, task, handoff and ack carry the marker, and a local write does not', async t => {
-  const {rpc, project, dataDir} = await fixture(t);
-  await rpc({op: 'register', agentId: 'cloud-1', runner: 'claude', cloud});
-  await rpc({op: 'register', agentId: 'local-1', runner: 'test'});
-  const file = path.join(project, 'src.txt');
-  await fs.writeFile(file, 'x');
+  // A local send carries no cloud marker.
+  const localSend = await d.rpc('send', {from: 'local-1', to: 'cloud-1', body: 'local reply', messageId: 'local-msg'});
+  assert.equal(localSend.message.cloud_json, null);
 
-  const claimed = await rpc({op: 'claim', agentId: 'cloud-1', resources: [file], cloud});
-  const cloudClaim = claimed.claims.find(row => row.agentId === 'cloud-1');
-  assert.ok(cloudClaim, 'the cloud agent holds the claim');
-  assert.deepEqual(cloudClaim.cloud, cloud);
-  const localClaim = path.join(project, 'local.txt');
-  await fs.writeFile(localClaim, 'y');
-  const unmarked = await rpc({op: 'claim', agentId: 'local-1', resources: [localClaim]});
-  assert.equal(unmarked.claims.find(row => row.agentId === 'local-1').cloud, undefined);
+  // Historical rows retain their respective markers through export.
+  const exported = await d.rpc('export');
+  const byId = Object.fromEntries(exported.messages.map(message => [message.message_id, message]));
+  assert.deepEqual(byId['remote-msg'].cloud_json, {via: 'remote-gateway', role: 'collaborator'});
+  assert.equal(byId['local-msg'].cloud_json, null);
+  assert.equal(exported.agents.find(agent => agent.agent_id === 'cloud-1').runner, 'claude');
+});
 
-  await rpc({op: 'tasks', action: 'upsert', agentId: 'cloud-1', id: 'job', title: 'Do the job', cloud});
-  await rpc({op: 'send', from: 'local-1', to: 'cloud-1', body: 'please', messageId: 'note'});
-  await rpc({op: 'ack', agentId: 'cloud-1', messageId: 'note', cloud});
-  const handoff = await rpc({op: 'requestHandoff', agentId: 'cloud-1', to: 'local-1', resources: [file], reason: 'yours', cloud});
-  assert.deepEqual(handoff.handoff.cloud, cloud);
-
-  const state = JSON.parse(await fs.readFile(path.join(dataDir, 'state.json'), 'utf8'));
-  const room = state.rooms.find(row => row.agents?.some(agent => agent.agentId === 'cloud-1'));
-  assert.ok(room, 'the room was written');
-  assert.deepEqual(room.tasks.find(row => row.id === 'job').cloud, cloud);
-  const note = room.messages.find(row => row.messageId === 'note');
-  assert.deepEqual(note.acks.find(row => row.agentId === 'cloud-1').cloud, cloud);
-  assert.equal(room.agents.find(row => row.agentId === 'local-1').cloud, undefined);
+test('remote operations enforce the gateway allowlist and forced-release / bulk-sweep refusal', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t);
+  await d.rpc('register', {agentId: 'cloud-1', runner: 'claude'});
+  const paired = await d.postJson('/pair', {project: d.project, agentHint: 'cloud-1'});
+  const pairingId = paired.data.result.pairingId;
+  await d.postJson(`/pair/${pairingId}/approve`, {role: 'collaborator'});
+  const token = (await (await d.http(`/pair/${pairingId}`)).json()).result.token;
+  const raw = async (op, params = {}) => d.postJson('/remote/rpc', {op, project: d.project, params}, {authorization: `Bearer ${token}`});
+  for (const op of ['fetch', 'export', 'restore', 'prune', 'compact', 'usage', 'retire', 'processes_list', 'status']) {
+    const response = await raw(op, {});
+    assert.equal(response.status, 403, `${op} must be denied over remote gateway`);
+  }
+  const forced = await raw('release', {agentId: 'cloud-1', resource: 'src', force: true});
+  assert.equal(forced.status, 403);
+  const actor = await raw('send', {from: 'cloud-1', to: '*', body: 'x', actor: 'someone'});
+  assert.equal(actor.status, 403);
+  const allowed = await raw('send', {from: 'cloud-1', to: '*', body: 'hello', messageId: 'remote-ok'});
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.data.ok, true);
 });

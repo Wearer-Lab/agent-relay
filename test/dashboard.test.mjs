@@ -2,100 +2,91 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createContext,runInContext} from 'node:vm';
-import {createDashboardHandler} from '../lib/dashboard.mjs';
-import {projectSummaries,roomSnapshot} from '../lib/observability.mjs';
+import {SKIP_NO_BIN, cliJson, startDaemon} from './support/v2-client.mjs';
 
-const fixture=()=>({rooms:[{project:'/work/alpha',cursor:2,agents:[{agentId:'a',updatedAt:'2026-10-05T01:00:00Z'},{agentId:'b',updatedAt:'2026-10-05T01:01:00Z'}],claims:[{resource:'build',agentId:'a',claimedAt:'2026-10-05T01:02:00Z'}],messages:[{messageId:'one',cursor:1,from:'a',to:'b',recipients:['b'],ackedBy:['b'],notified:[],body:'Question?',createdAt:'2026-10-05T01:03:00Z'},{messageId:'two',cursor:2,from:'b',to:'*',recipients:['a'],ackedBy:[],notified:[],body:'Reply',createdAt:'2026-10-05T01:04:00Z'}]},{project:'/work/beta',cursor:0,agents:[],messages:[],claims:[]}]});
-test('observability summarizes all rooms and isolates, bounds, and clones a project snapshot without changing state',()=>{
- const state=fixture(),before=JSON.stringify(state),summary=projectSummaries(state);
- assert.deepEqual(summary.map(r=>r.project),['/work/alpha','/work/beta']);assert.equal(summary[0].pendingDeliveries,1);assert.equal(summary[1].lastActivityAt,null);
- const view=roomSnapshot('/work/alpha',state.rooms[0],1);assert.equal(view.messages.length,1);assert.equal(view.messages[0].messageId,'two');assert.equal(view.totalMessages,2);assert.deepEqual(view.pendingByAgent,{a:1,b:0});
- view.agents[0].agentId='changed';view.messages[0].ackedBy.push('a');assert.equal(JSON.stringify(state),before);
- assert.deepEqual(roomSnapshot('/work/beta',state.rooms[1]).messages,[]);
-});
-function harness({getHistory}={}){
- const calls=[],state=fixture();
- const handler=createDashboardHandler({project:'/work/alpha',secret:'dashboard-secret',origin:()=> 'http://127.0.0.1:1234',assets:new Map([['/index.html',{type:'text/html',body:'<h1>Dashboard</h1>'}]]),getRooms:async()=>({rooms:projectSummaries(state)}),getSnapshot:async project=>{calls.push(project);return roomSnapshot(project,state.rooms.find(r=>r.project===project));},getHistory});
- const request=async(url,options={})=>{const response={headers:{},status:0,body:'',setHeader(k,v){this.headers[k.toLowerCase()]=v;},writeHead(status,headers={}){this.status=status;for(const [k,v] of Object.entries(headers))this.setHeader(k,v);},end(body=''){this.body=body;}};await handler({url,method:'GET',headers:{host:'127.0.0.1:1234',authorization:'Bearer dashboard-secret',...options.headers},...options,headers:{host:'127.0.0.1:1234',authorization:'Bearer dashboard-secret',...options.headers}},response);return response;};
- return {request,calls};
-}
-test('dashboard requires its own read-only token and trusted origin; refuses writes and unknown projects',async()=>{
- const h=harness();
- assert.equal((await h.request('/api/v1/projects',{headers:{authorization:''}})).status,401);
- assert.equal((await h.request('/api/v1/projects',{headers:{host:'attacker.example'}})).status,403);
- assert.equal((await h.request('/api/v1/projects',{headers:{origin:'https://attacker.example'}})).status,403);
- assert.equal((await h.request('/api/v1/projects',{headers:{host:'relay.localhost:1234',origin:'http://relay.localhost:1234'}})).status,200);
- assert.equal((await h.request('/api/v1/projects',{headers:{host:'relay.localhost',origin:'https://relay.localhost'}})).status,200);
- assert.equal((await h.request('/api/v1/snapshot',{method:'POST'})).status,405);
- assert.equal((await h.request('/api/v1/snapshot?project=%2Fprivate%2Funregistered')).status,404);assert.deepEqual(h.calls,[]);
- const projects=await h.request('/api/v1/projects');assert.equal(projects.status,200);assert.equal(JSON.parse(projects.body).rooms.length,2);
- assert.equal((await h.request('/')).status,200);assert.match((await h.request('/')).headers['content-security-policy'],/frame-ancestors 'none'/);
- assert.equal((await h.request('/../token')).status,404);
-});
-test('one dashboard switches projects and returns conditional snapshots with no writes',async()=>{
- const h=harness();const alpha=await h.request('/api/v1/snapshot?project=%2Fwork%2Falpha');assert.equal(alpha.status,200);assert.equal(JSON.parse(alpha.body).messages.length,2);
- const beta=await h.request('/api/v1/snapshot?project=%2Fwork%2Fbeta');assert.equal(JSON.parse(beta.body).messages.length,0);assert.deepEqual(h.calls,['/work/alpha','/work/beta']);
- assert.equal((await h.request('/api/v1/snapshot?project=%2Fwork%2Falpha',{headers:{'if-none-match':alpha.headers.etag}})).status,304);
-});
+test('the Rust dashboard requires its secret and serves read-only room views from SQLite', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t, {env: {AGENT_RELAY_DASHBOARD_SECRET: 'dashboard-secret'}});
+  await d.rpc('register', {agentId: 'a', runner: 'test'});
+  await d.rpc('send', {from: 'a', to: 'a', body: 'Question?', messageId: 'one'});
+  await d.rpc('work_upsert', {id: 't1', kind: 'task', title: 'First task', owner: 'a'});
+  const headers = {authorization: 'Bearer dashboard-secret'};
+  const get = async pathname => {
+    const response = await d.http(pathname, {headers});
+    return {status: response.status, body: await response.json()};
+  };
+  // Missing/wrong bearer secret fails closed before touching the database.
+  assert.equal((await d.http('/api/v1/projects')).status, 401);
+  assert.equal((await d.http('/api/v1/projects', {headers: {authorization: 'Bearer wrong'}})).status, 401);
+  assert.equal((await d.http('/api/v1/snapshot?project=' + encodeURIComponent(d.project))).status, 401);
+  const projects = await get('/api/v1/projects');
+  assert.equal(projects.status, 200);
+  assert.ok(Array.isArray(projects.body.rooms));
+  assert.ok(projects.body.rooms.some(room => room.project === d.project));
+  assert.equal(projects.body.preferredProject, d.project);
+  assert.ok(Array.isArray(projects.body.fleetNodes));
 
-test('legacy observer reads committed history without restarting, writing, or swallowing broker faults',async t=>{
- const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
- const {createObserver}=await import('../lib/dashboard.mjs');
- const directory=await fs.mkdtemp(path.join(os.tmpdir(),'relay-observer-'));t.after(()=>fs.rm(directory,{recursive:true,force:true,maxRetries:15,retryDelay:200}));
- const state=fixture();state.version=1;state.nextCursor=3;
- for(const room of state.rooms)for(const agent of room.agents)Object.assign(agent,{runner:'test',registeredAt:agent.updatedAt,status:'idle',frozen:false,resources:[],task:null});
- await fs.writeFile(path.join(directory,'state.json'),JSON.stringify(state));const before=await fs.readFile(path.join(directory,'state.json'),'utf8');
- let calls=0,healthChecks=0;
- const observer=createObserver({project:'/work/unregistered',dataDir:directory,call:async()=>{calls++;throw Object.assign(new Error('Old broker'),{code:'UNKNOWN_ROOM'});},ensure:async()=>{healthChecks++;}});
- assert.equal((await observer.getRooms()).rooms.length,2);assert.equal((await observer.getSnapshot('/work/alpha')).messages.length,2);
- await observer.getRooms();assert.equal(calls,1);assert.equal(healthChecks,2);assert.equal(await fs.readFile(path.join(directory,'state.json'),'utf8'),before);
- const broken=createObserver({project:'/work/alpha',dataDir:directory,call:async()=>{throw Object.assign(new Error('disk fault'),{code:'STORE_IO'});}});
- await assert.rejects(broken.getRooms(),/disk fault/);
-});
-
-test('history endpoint pages older messages with durable cursors and falls back to the window when history is absent',async()=>{
- const asked=[];
- const h=harness({getHistory:async(project,{before,limit})=>{asked.push([project,before,limit]);return {available:true,messages:[{messageId:'old',cursor:before-1}],nextCursor:before-1,done:false};}});
- const page=await h.request('/api/v1/history?project=%2Fwork%2Falpha&before=2&limit=1');
- assert.equal(page.status,200);assert.deepEqual(JSON.parse(page.body),{available:true,messages:[{messageId:'old',cursor:1}],nextCursor:1,done:false});
- assert.deepEqual(asked,[['/work/alpha',2,1]]);
- const defaults=await h.request('/api/v1/history?project=%2Fwork%2Falpha');assert.deepEqual(asked.at(-1),['/work/alpha',Number.MAX_SAFE_INTEGER,100]);
- assert.equal((await h.request('/api/v1/history?project=%2Fwork%2Falpha&before=2',{headers:{authorization:''}})).status,401);
- assert.equal((await h.request('/api/v1/history?project=%2Fwork%2Falpha&before=x')).status,400);
- assert.equal((await h.request('/api/v1/history?project=%2Fwork%2Falpha&limit=201')).status,400);
- assert.equal((await h.request('/api/v1/history?project=%2Fprivate%2Funregistered')).status,404);
- assert.equal((await h.request('/api/v1/history?project=%2Fwork%2Falpha',{method:'POST'})).status,405);
- assert.equal(defaults.status,200);
- const plain=harness();
- assert.deepEqual(JSON.parse((await plain.request('/api/v1/history?project=%2Fwork%2Falpha')).body),{available:false,messages:[],nextCursor:null,done:true});
+  const query = '?project=' + encodeURIComponent(d.project);
+  const snapshot = await get('/api/v1/snapshot' + query);
+  assert.equal(snapshot.status, 200);
+  assert.equal(snapshot.body.project, d.project);
+  assert.equal(snapshot.body.agents.length, 1);
+  assert.equal(snapshot.body.messages.length, 1);
+  assert.equal(snapshot.body.workItems.length, 1);
+  assert.equal(snapshot.body.totalMessages, 1);
+  assert.equal(snapshot.body.overview.agents.length, 1);
+  const overview = await get('/api/v1/overview' + query);
+  assert.equal(overview.status, 200);
+  assert.equal(overview.body.agents[0].agent_id, 'a');
+  const agents = await get('/api/v1/agents' + query);
+  assert.equal(agents.status, 200);
+  assert.deepEqual(agents.body.agents.map(agent => agent.agent_id), ['a']);
+  const messages = await get('/api/v1/messages' + query);
+  assert.equal(messages.status, 200);
+  assert.deepEqual(messages.body.messages.map(message => message.message_id), ['one']);
+  const claims = await get('/api/v1/claims' + query);
+  assert.equal(claims.status, 200);
+  assert.deepEqual(claims.body.claims, []);
+  const pairings = await get('/api/v1/pairings' + query);
+  assert.equal(pairings.status, 200);
+  assert.deepEqual(pairings.body.pairings, []);
+  const history = await get('/api/v1/history' + query);
+  assert.equal(history.status, 200);
+  assert.equal(history.body.messages.length, 1);
+  // Read-only routes reject writes.
+  for (const path of ['/api/v1/projects', '/api/v1/snapshot' + query, '/api/v1/work' + query, '/api/v1/usage' + query]) {
+    assert.equal((await d.http(path, {method: 'POST', headers})).status, 405, path);
+  }
+  // Feeding reads does not mutate stored rows.
+  assert.equal((await d.rpc('usage')).messages, 1);
+  assert.equal((await d.rpc('usage')).agents, 1);
 });
 
-test('observer feature-detects broker history paging and falls back to the labeled window when the op is absent',async t=>{
- const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
- const {createObserver}=await import('../lib/dashboard.mjs');
- const directory=await fs.mkdtemp(path.join(os.tmpdir(),'relay-history-'));t.after(()=>fs.rm(directory,{recursive:true,force:true,maxRetries:15,retryDelay:200}));
- const asked=[];
- const paging=createObserver({project:'/work/alpha',dataDir:directory,call:async(project,fields)=>{asked.push({project,...fields});if(fields.op==='history')return {messages:[{messageId:'old',cursor:fields.before-1}],nextCursor:fields.before-1,done:false};return {rooms:[]};},ensure:async()=>{}});
- const page=await paging.getHistory('/work/alpha',{before:2,limit:5});
- assert.deepEqual(asked.at(-1),{project:'/work/alpha',op:'history',before:2,limit:5});
- assert.deepEqual(page,{available:true,messages:[{messageId:'old',cursor:1}],nextCursor:1,done:false});
- let calls=0;
- const absent=createObserver({project:'/work/alpha',dataDir:directory,call:async()=>{calls++;throw Object.assign(new Error('Old broker'),{code:'UNKNOWN_OPERATION'});},ensure:async()=>{}});
- assert.deepEqual(await absent.getHistory('/work/alpha'),{available:false,messages:[],nextCursor:null,done:true});
- assert.deepEqual(await absent.getHistory('/work/alpha',{before:1}),{available:false,messages:[],nextCursor:null,done:true});
- assert.equal(calls,1);
- const state=fixture();state.version=1;state.nextCursor=4;
- state.rooms[0].messages.push({messageId:'three',cursor:3,from:'a',to:'b',recipients:['b'],ackedBy:[],notified:[],body:'Third',createdAt:'2026-10-05T01:05:00Z'});state.rooms[0].cursor=3;
- for(const room of state.rooms)for(const agent of room.agents)Object.assign(agent,{runner:'test',registeredAt:agent.updatedAt,status:'idle',frozen:false,resources:[],task:null});
- await fs.writeFile(path.join(directory,'state.json'),JSON.stringify(state));
- const legacy=createObserver({project:'/work/alpha',dataDir:directory,call:async()=>{throw Object.assign(new Error('Old broker'),{code:'UNKNOWN_ROOM'});},ensure:async()=>{}});
- await legacy.getRooms();
- const first=await legacy.getHistory('/work/alpha',{before:3,limit:1});
- assert.equal(first.available,true);assert.deepEqual(first.messages.map(m=>m.messageId),['two']);assert.equal(first.nextCursor,2);assert.equal(first.done,false);
- const older=await legacy.getHistory('/work/alpha',{before:3,limit:2});
- assert.deepEqual(older.messages.map(m=>m.messageId),['two','one']);assert.equal(older.nextCursor,1);assert.equal(older.done,true);
+test('the Rust dashboard serves embedded static views, assets, PWA metadata and fonts', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t);
+  for (const pathname of ['/', '/roadmap/', '/branches/', '/agents/', '/messages/', '/claims/', '/pwa', '/manifest.webmanifest', '/sw.js']) {
+    const response = await d.http(pathname);
+    assert.equal(response.status, 200, pathname);
+    assert.ok((await response.text()).length > 0, pathname);
+  }
+  for (const asset of ['dashboard.js', 'dashboard.css', 'pwa.js', 'pwa.css', 'voice.js', 'theme.js', 'model.js', 'logo.svg', 'favicon.svg', 'fonts/BubbledotICG-FinePos.woff2', 'fonts/GeistPixel-Circle.woff2', 'fonts/Inter-latin.woff2']) {
+    const response = await d.http('/assets/' + asset);
+    assert.equal(response.status, 200, asset);
+    assert.ok((await response.arrayBuffer()).byteLength > 10, asset);
+  }
+  assert.equal((await d.http('/assets/does-not-exist.js')).status, 404);
+  assert.equal((await d.http('/../relay.db')).status, 404);
+  const shell = await (await d.http('/')).text();
+  assert.match(shell, /agent-relay|Next Notes|dashboard/i);
+  assert.doesNotMatch(shell, /https?:\/\//, 'embedded shell has no third-party URLs');
+  // Access tokens and pairing lists stay behind dashboard authentication.
+  const token = d.cliJson(['token-issue', '--role', 'observer']);
+  const d2 = await startDaemon(t, {env: {AGENT_RELAY_DASHBOARD_SECRET: 's3cret'}});
+  d2.cliJson(['token-issue', '--role', 'observer']);
+  const tokens = await (await d2.http('/api/v1/tokens?project=' + encodeURIComponent(d2.project), {headers: {authorization: 'Bearer s3cret'}})).json();
+  assert.equal(tokens.tokens.length, 1);
+  assert.equal(JSON.stringify(tokens).includes(token.token), false);
+  assert.equal((await d2.http('/api/v1/tokens?project=' + encodeURIComponent(d2.project))).status, 401);
 });
-
 const dashboardSource=await readFile(new URL('../lib/dashboard/assets/dashboard.js',import.meta.url),'utf8');
 const modelSource=await readFile(new URL('../lib/dashboard/assets/model.js',import.meta.url),'utf8');
 const textOf=el=>(el.textContent??'')+(el.children??[]).map(textOf).join('');
@@ -278,27 +269,4 @@ test('reply threads link parents and replies for navigation inside the loaded wi
  findButton(page.$('messages'),'child').listeners.click();
  const details=findAll(page.$('messages'),el=>el.tag==='details'&&el.dataset.message==='child')[0],row=findAll(page.$('messages'),el=>el.tag==='article'&&el.dataset.message==='child')[0];
  assert.equal(details.open,true);assert.equal(row.scrolled,true);
-});
-
-test('real dashboard serves packaged assets and discovers two broker rooms through authenticated HTTP',async t=>{
- const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
- const {createBroker}=await import('../lib/broker.mjs'),{startDashboard}=await import('../lib/dashboard.mjs');
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-dashboard-http-')),dataDir=path.join(root,'data'),project=path.join(root,'one'),other=path.join(root,'two');
- await Promise.all([dataDir,project,other].map(dir=>fs.mkdir(dir)));const broker=await createBroker({dataDir});let dashboard;
- t.after(async()=>{await dashboard?.close();await broker.close();await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- await fs.writeFile(path.join(dataDir,'broker.json'),JSON.stringify({pid:process.pid,url:broker.url,token:broker.token}));
- const write=async(fields,room=project)=>{const response=await fetch(broker.url+'/rpc',{method:'POST',headers:{authorization:'Bearer '+broker.token,'content-type':'application/json'},body:JSON.stringify({project:room,...fields})});const result=await response.json();assert.equal(result.ok,true,JSON.stringify(result));return result;};
- await write({op:'register',agentId:'a',runner:'test'});await write({op:'register',agentId:'b',runner:'test'},other);
- const before=await fs.readFile(path.join(dataDir,'state.json'),'utf8');dashboard=await startDashboard({project,dataDir});
- const link=new URL(dashboard.url),headers={authorization:'Bearer '+link.hash.slice(1)};
- assert.equal((await fetch(link.origin+'/api/v1/projects')).status,401);
- const projects=await (await fetch(link.origin+'/api/v1/projects',{headers})).json();assert.equal(projects.rooms.length,2);
- const beta=projects.rooms.find(r=>r.project.endsWith(path.sep+'two'));
- const view=await (await fetch(link.origin+'/api/v1/snapshot?project='+encodeURIComponent(beta.project),{headers})).json();assert.equal(view.agents[0].agentId,'b');
- const history=await (await fetch(link.origin+'/api/v1/history?project='+encodeURIComponent(beta.project)+'&before=5&limit=5',{headers})).json();
- assert.equal(typeof history.available,'boolean');
-  for(const file of ['/','/roadmap/','/branches/','/agents/','/messages/','/claims/','/assets/dashboard.js','/assets/dashboard.css','/assets/theme.js','/assets/model.js','/assets/voice.js','/assets/logo.svg']){const response=await fetch(link.origin+file);assert.equal(response.status,200,file);assert.ok((await response.text()).length>100,file);}
-  const missing=await fetch(link.origin+'/assets/nope.js');assert.equal(missing.status,404);
-  const redirect=await fetch(link.origin+'/branches',{redirect:'manual'});assert.equal(redirect.status,301);assert.equal(redirect.headers.get('location'),'/branches/');
- assert.equal(await fs.readFile(path.join(dataDir,'state.json'),'utf8'),before);
 });

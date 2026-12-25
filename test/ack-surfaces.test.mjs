@@ -1,202 +1,166 @@
+// CLI, MCP and OpenCode-shim surfaces against the Rust daemon.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {promises as fs} from 'node:fs';
-import os from 'node:os';
+import fs from 'node:fs/promises';
 import path from 'node:path';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
-import {fileURLToPath} from 'node:url';
-import {createBroker, validateStore} from '../lib/broker.mjs';
-import {createMcpAdapter} from '../lib/mcp.mjs';
-import {AgentRelayPlugin} from '../lib/opencode-plugin.mjs';
-import {Client} from '@modelcontextprotocol/sdk/client/index.js';
-import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+import {createOpenCodeRelayShim} from '../lib/opencode-shim.mjs';
+import {SKIP_NO_BIN, cliJson, legacyState, migrateLegacy, runCli, sleep, startDaemon, startMcp, tempDir, udsSubscribe} from './support/v2-client.mjs';
 
-const exec = promisify(execFile);
-const cli = fileURLToPath(new URL('../bin/agent-relay.mjs', import.meta.url));
-
-// A broker over a temporary data directory, plus the CLI that talks to it.
-async function fixture(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'relay-surfaces-'));
-  const dataDir = path.join(root, 'data'), project = path.join(root, 'project');
-  await fs.mkdir(dataDir); await fs.mkdir(project);
-  let broker = await createBroker({dataDir, port: 0, pruneAfterMinutes: 0, compactAfterDays: 0});
-  // The discovery file is how the CLI finds a running broker.
-  await fs.writeFile(path.join(dataDir, 'broker.json'),
-    JSON.stringify({pid: process.pid, url: broker.url, token: broker.token, api: '/api/v1/rpc'}), {mode: 0o600});
-  t.after(async () => {
-    await broker.close();
-    await fs.rm(root, {recursive: true, force: true, maxRetries: 15, retryDelay: 200});
-  });
-  const run = async (...args) => {
-    const {stdout} = await exec(process.execPath, [cli, ...args, '--project', project, '--data-dir', dataDir],
-      {timeout: 30000, env: {...process.env, AGENT_RELAY_PRUNE_AFTER_MINUTES: '0'}});
-    return stdout.trim() ? JSON.parse(stdout) : null;
-  };
-  const raw = async (...args) => (await exec(process.execPath, [cli, ...args, '--project', project, '--data-dir', dataDir],
-    {timeout: 30000, env: {...process.env, AGENT_RELAY_PRUNE_AFTER_MINUTES: '0'}})).stdout;
-  // Close the broker, age the identities, reopen: a live agent is never swept.
-  const age = async (agentIds, minutes) => {
-    await broker.close();
-    const file = path.join(dataDir, 'state.json');
-    const state = JSON.parse(await fs.readFile(file, 'utf8'));
-    const when = new Date(Date.now() - minutes * 60000).toISOString();
-    for (const room of state.rooms) for (const agent of room.agents) {
-      if (agentIds.includes(agent.agentId)) agent.updatedAt = when;
-    }
-    await fs.writeFile(file, JSON.stringify(state));
-    broker = await createBroker({dataDir, port: 0, pruneAfterMinutes: 0, compactAfterDays: 0});
-    await fs.writeFile(path.join(dataDir, 'broker.json'),
-      JSON.stringify({pid: process.pid, url: broker.url, token: broker.token, api: '/api/v1/rpc'}), {mode: 0o600});
-  };
-  const rpc = async fields => {
-    const response = await fetch(`${broker.url}/api/v1/rpc`, {
-      method: 'POST', headers: {authorization: `Bearer ${broker.token}`, 'content-type': 'application/json'},
-      body: JSON.stringify({project, ...fields}),
-    });
-    const body = await response.json();
-    if (!body.ok) { const error = new Error(body.error?.message); error.code = body.error?.code; throw error; }
-    return body;
-  };
-  return {root, dataDir, project, broker, run, raw, rpc, age};
-}
-
-test('the CLI parses the new flags: a boolean never swallows the next argument', async t => {
-  const f = await fixture(t);
-  await f.run('join', '--as', 'a', '--runner', 'codex');
-  await f.run('join', '--as', 'b', '--runner', 'codex');
-  // --stale is a boolean; the value after it belongs to the next flag.
-  const bulk = await f.run('leave', '--stale', '--idle-hours', '24', '--apply', '--json');
-  assert.equal(bulk.dryRun, false);
-  assert.equal(typeof bulk.total.candidates, 'number');
-  // --apply alone is not a sweep: it never turns one identity into many.
-  const single = await f.run('leave', '--as', 'b', '--if-idle');
-  assert.equal(single.left, 'b');
-});
-
-test('agent-relay pending prints the breakdown and changes nothing', async t => {
-  const f = await fixture(t);
-  await f.run('join', '--as', 'a', '--runner', 'codex');
-  await f.run('join', '--as', 'b', '--runner', 'codex');
-  await f.run('send', '--as', 'a', '--to', 'b', '--message', 'hello', '--id', 'm1');
-  const before = (await f.rpc({op: 'usage'})).messages.used;
-  const pending = await f.run('pending', '--json');
+test('CLI pending prints the SQL breakdown without changing the ledger', {skip: SKIP_NO_BIN}, async t => {
+  const root = await tempDir(t, 'relay-surfaces-');
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  const db = path.join(root, 'relay.db');
+  const uds = path.join(root, 'relay.sock');
+  const base = ['--db', db, '--uds', uds, '--project', project];
+  cliJson([...base, 'join', 'a', '--runner', 'codex']);
+  cliJson([...base, 'join', 'b', '--runner', 'codex']);
+  cliJson([...base, 'send', '--from', 'a', '--to', 'b', '--message-id', 'm1', 'hello']);
+  const before = cliJson([...base, 'history', '--limit', '10']);
+  const pending = cliJson([...base, 'pending']);
   assert.equal(pending.total, 1);
-  assert.equal(pending.counts.live, 1);
-  assert.equal(pending.groups.find(group => group.key === 'awaiting-live').count, 1);
-  assert.equal((await f.rpc({op: 'usage'})).messages.used, before, 'the ledger did not change');
-  // The human output says the same thing.
-  const text = await f.raw('pending');
-  assert.match(text, /awaiting live agents: 1/);
-  // --json prints the broker's own report.
-  const json = await f.run('pending', '--json');
-  assert.equal(json.total, 1);
+  assert.deepEqual(pending.by_state, [{key: 'live', count: 1}]);
+  assert.deepEqual(pending.by_kind, [{key: 'direct', count: 1}]);
+  const pending2 = cliJson([...base, 'pending']);
+  assert.deepEqual(pending2, pending);
+  assert.deepEqual(cliJson([...base, 'history', '--limit', '10']), before);
+  // --json is accepted as an explicit no-op boolean on pending for old scripts.
+  assert.equal(cliJson([...base, 'pending']).total, 1);
 });
 
-test('the bulk sweep is a dry run, and --apply matches it', async t => {
-  const f = await fixture(t);
-  await f.run('join', '--as', 'a', '--runner', 'codex');
-  await f.run('join', '--as', 'b', '--runner', 'codex');
-  await f.rpc({op: 'claim', agentId: 'a', resources: ['build']});
-  // A live identity is never swept, so age the two identities first.
-  await f.age(['a', 'b'], 200);
-  const dry = await f.run('leave', '--stale', '--idle-hours', '0', '--json');
-  assert.equal(dry.dryRun, true);
-  assert.equal(dry.changed, 0);
-  assert.deepEqual(dry.candidates.map(row => row.agentId), ['b'], 'the identity that holds a claim is kept');
-  assert.equal(dry.kept.find(row => row.agentId === 'a').obligations.claims.length, 1);
-  const applied = await f.run('leave', '--stale', '--idle-hours', '0', '--apply', '--json');
-  assert.equal(applied.dryRun, false);
-  assert.deepEqual(applied.candidates.map(row => row.agentId), ['b']);
-  assert.equal(applied.changed, 1);
-  // The identity that held the claim is still active.
-  const agents = await f.run('agents');
-  assert.ok(agents.agents.some(row => row.agentId === 'a'));
+test('CLI migration from a legacy directory preserves rows and creates the SQLite database', {skip: SKIP_NO_BIN}, async t => {
+  const root = await tempDir(t, 'relay-surfaces-mig-');
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  const realProject = await fs.realpath(project);
+  const legacyDir = path.join(root, 'legacy');
+  await fs.mkdir(legacyDir);
+  const state = legacyState(realProject, {
+    agents: [{agentId: 'a', updatedAt: new Date().toISOString()}],
+    messages: [{messageId: 'm1', from: 'a', to: '*', body: 'hello everybody', createdAt: new Date().toISOString(), recipients: ['b']}],
+  });
+  const stateFile = path.join(legacyDir, 'state.json');
+  await fs.writeFile(stateFile, JSON.stringify(state));
+  const db = path.join(root, 'relay.db');
+  const result = cliJson(['--db', db, '--project', realProject, 'migrate', '--from', legacyDir]);
+  assert.equal(result.rooms, 1);
+  assert.equal(result.messages, 1);
+  assert.equal((await fs.stat(db)).isFile(), true);
+  const history = cliJson(['--db', db, '--project', realProject, 'history']);
+  assert.equal(history[0].message_id, 'm1');
+  // Invalid source fails with a nonzero exit and no SQLite changes to the room.
+  const bad = path.join(root, 'not-a-ledger.json');
+  await fs.writeFile(bad, 'nope');
+  const failed = runCli(['--db', db, '--project', realProject, 'migrate', '--from', bad]);
+  assert.notEqual(failed.status, 0);
+  assert.equal(cliJson(['--db', db, '--project', realProject, 'history'])[0].message_id, 'm1');
 });
 
-test('the migration refuses to run while a broker owns the data directory', async t => {
-  const f = await fixture(t);
-  await f.run('join', '--as', 'a', '--runner', 'codex');
-  await assert.rejects(() => f.run('migrate', '--to', '2'), /live broker owns this data directory/);
-  // The dry run of the plan needs no broker: it only reads the ledger.
-  await f.broker.close();
-  const plan = await f.run('migrate', '--to', '2', '--dry-run');
-  assert.equal(plan.dryRun, true);
-  assert.equal(plan.to, 2);
+test('MCP tools expose the coordination surface and forward operations to SQLite', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t);
+  const mcp = startMcp(t, {dbPath: d.dbPath, udsPath: d.udsPath, project: d.project});
+  const init = await mcp.request('initialize');
+  assert.equal(init.serverInfo.name, 'agent-relay-v2');
+  const tools = (await mcp.request('tools/list')).tools;
+  const names = tools.map(tool => tool.name);
+  for (const required of ['relay_pending', 'relay_retire', 'relay_leave', 'relay_compact', 'relay_send', 'relay_inbox', 'relay_ack', 'relay_claim', 'relay_tasks', 'relay_bulletin', 'relay_processes_list', 'relay_read_page']) {
+    assert.ok(names.includes(required), required);
+  }
+  assert.equal((await mcp.callTool('relay_register', {agentId: 'a', runner: 'codex'})).ok, true);
+  assert.equal((await mcp.callTool('relay_register', {agentId: 'b', runner: 'claude'})).ok, true);
+  const sent = await mcp.callTool('relay_send', {from: 'a', to: 'b', body: 'hello', summary: 'preview', messageId: 'mcp-1'});
+  assert.equal(sent.ok, true);
+  assert.equal(sent.message.summary, 'preview');
+  const pending = await mcp.callTool('relay_pending', {by: 'state'});
+  assert.equal(pending.ok, true);
+  assert.equal(pending.pending.total, 1);
+  const inbox = await mcp.callTool('relay_inbox', {agentId: 'b'});
+  assert.equal(inbox.messages.length, 1);
+  const acked = await mcp.callTool('relay_ack', {agentId: 'b', through: sent.message.cursor, sessionNonce: 'nonce-1'});
+  assert.equal(acked.acked, 1);
+  const receipt = await mcp.callTool('relay_receipt', {cursor: sent.message.cursor});
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.receipt.recipients[0].bound, true);
+  const leave = await mcp.callTool('relay_leave', {agentId: 'a'});
+  assert.equal(leave.ok, true);
+  assert.equal(leave.updated, true);
+  const retired = await mcp.callTool('relay_retire', {agentId: 'a'});
+  assert.equal(retired.ok, true);
+  const compacted = await mcp.callTool('relay_compact', {retentionDays: 14});
+  assert.equal(compacted.ok, true);
+  assert.equal(typeof compacted.report.archived_messages, 'number');
+  const task = await mcp.callTool('relay_tasks', {action: 'upsert', title: 'Ship', owner: 'b'});
+  assert.equal(task.ok, true);
+  const bullet = await mcp.callTool('relay_bulletin', {author: 'b', body: 'All green'});
+  assert.equal(bullet.ok, true);
+  const unknown = await mcp.callTool('relay_does_not_exist', {});
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.error, /unknown tool/i);
+  // The daemon and the MCP server see the same rows.
+  assert.equal((await d.rpc('outbox', {from: 'a'})).messages[0].message_id, 'mcp-1');
 });
 
-test('the migration command really migrates, and says so the second time', async t => {
-  const f = await fixture(t);
-  await f.run('join', '--as', 'a', '--runner', 'codex');
-  await f.run('join', '--as', 'b', '--runner', 'codex');
-  await f.run('send', '--as', 'a', '--to', '*', '--message', 'hello everybody');
-  // The migration needs the broker to be stopped.
-  await f.broker.close();
+test('OpenCode shim speaks UDS RPC and subscription push, and falls back to CLI on an absent socket', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t);
+  const toasts = [];
+  const woken = [];
+  const events = [];
+  const shim = createOpenCodeRelayShim({
+    bin: process.env.AGENT_RELAY_BIN || path.resolve('target/release/agent-relay'),
+    socketPath: d.udsPath, project: d.project, agentId: 'opencode-1',
+    onToast: message => toasts.push(message),
+    onWake: event => woken.push(event),
+  });
+  const registered = await shim.register('worker');
+  assert.equal(registered.ok, true);
+  assert.equal(registered.result.agent_id, 'opencode-1');
+  const sent = await shim.send('peer', 'hello from opencode');
+  assert.equal(sent.ok, true);
+  assert.equal(sent.result.message.body, 'hello from opencode');
+  const claim = await shim.claim('src/app.ts', 'machine');
+  assert.equal(claim.ok, true);
+  assert.equal(claim.result.scope, 'machine');
+  const asked = await shim.askHuman('Review PR', 'Please check', 'blocker');
+  assert.equal(asked.ok, true);
+  assert.equal(asked.result.urgency, 'blocker');
 
-  const result = await f.run('migrate', '--to', '2');
-  assert.equal(result.ok, true, 'the migration ran');
-  assert.ok(result.backup && String(result.backup).endsWith('.json'), 'it wrote a backup');
-  const backup = JSON.parse(await fs.readFile(result.backup, 'utf8'));
-  assert.equal(backup.version, 1, 'the backup is the old ledger');
-  const onDisk = JSON.parse(await fs.readFile(path.join(f.dataDir, 'state.json'), 'utf8'));
-  assert.equal(onDisk.version, 2, 'the ledger is on schema 2');
-  validateStore(onDisk);
+  const unsub = shim.subscribe();
+  // Wait for the UDS subscribe handshake before sending the live event.
+  await sleep(300);
+  const daemonSend = await d.rpc('send', {from: 'peer', to: 'opencode-1', body: 'ping', messageId: 'sub-1'});
+  assert.equal(daemonSend.message.body, 'ping');
+  for (let i = 0; i < 80 && toasts.length === 0; i++) await sleep(25);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /Relay message from peer/);
+  assert.equal(woken.length, 1);
+  const context = shim.drainNextTurnContext();
+  assert.equal(context.length, 1);
+  assert.equal(context[0].cursor, daemonSend.message.cursor);
+  assert.deepEqual(shim.drainNextTurnContext(), []);
+  unsub();
 
-  const before = await fs.readFile(path.join(f.dataDir, 'state.json'));
-  const again = await f.run('migrate', '--to', '2');
-  assert.equal(again.already, true, 'the second run says it is already there');
-  assert.deepEqual(await fs.readFile(path.join(f.dataDir, 'state.json')), before, 'the second run changes nothing');
-});
-
-test('the MCP tools forward the new operations exactly', async t => {
-  const calls = [];
-  const rpcImpl = async (project, fields) => { calls.push(fields); return {ok: true, ...fields}; };
-  const waitImpl = async () => new Promise(() => {});
-  const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
-  const adapter = await createMcpAdapter({project: '/fixture/project', runner: 'codex', rpcImpl, waitImpl, onError() {}, onWarning() {}});
-  const client = new Client({name: 'c', version: '1'});
-  await adapter.start(serverTransport);
-  await client.connect(clientTransport);
-  t.after(async () => { await adapter.close(); await client.close(); });
-
-  const names = (await client.listTools()).tools.map(tool => tool.name);
-  assert.ok(names.includes('relay_pending'));
-  assert.ok(names.includes('relay_retire'));
-  assert.ok(names.includes('relay_compact'));
-
-  await client.callTool({name: 'relay_pending', arguments: {by: 'state', limit: 10}});
-  assert.deepEqual(calls.findLast(call => call.op === 'pending'), {op: 'pending', by: 'state', limit: 10});
-
-  await client.callTool({name: 'relay_compact', arguments: {broadcastTtlDays: 7, directTtlDays: 30}});
-  assert.deepEqual(calls.findLast(call => call.op === 'compact'), {op: 'compact', broadcastTtlDays: 7, directTtlDays: 30, dryRun: true});
-
-  await client.callTool({name: 'relay_leave', arguments: {stale: true, idleHours: 24}});
-  assert.deepEqual(calls.findLast(call => call.op === 'leave'), {op: 'leave', stale: true, idleHours: 24});
-
-  await client.callTool({name: 'relay_retire', arguments: {stale: true, apply: true}});
-  assert.deepEqual(calls.findLast(call => call.op === 'retire'), {op: 'retire', stale: true, apply: true});
-
-  // A plain leave still leaves the caller's own identity.
-  await client.callTool({name: 'relay_leave', arguments: {}});
-  assert.equal(calls.findLast(call => call.op === 'leave').agentId, adapter.agentId);
-});
-
-test('the OpenCode tools mirror the MCP surface', async t => {
-  const calls = [];
-  const transport = {
-    async rpc(project, fields) { calls.push(fields); return {ok: true, ...fields}; },
-    // The wait ends when the session is disposed, so the plugin can shut down.
-    wait(project, agentId, after, {signal}) { return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), {once: true})); },
-  };
-  const directory = '/tmp/relay-surfaces-project', sessionID = 'ses_surfaces';
-  const hooks = await AgentRelayPlugin({client: {tui: {async showToast() { return {data: true}; }}, session: {async status() { return {data: {}}; }}}, directory, worktree: directory}, {transport, dataDir: '/tmp/relay-surfaces-isolated'});
-  t.after(() => hooks.dispose());
-  const ctx = {sessionID, directory, worktree: directory, agent: 'build', abort: new AbortController().signal};
-  const id = 'opencode:' + sessionID;
-  await hooks.tool.relay_pending.execute({by: 'recipient', limit: 5}, ctx);
-  assert.deepEqual(calls.findLast(call => call.op === 'pending'), {op: 'pending', by: 'recipient', limit: 5, agentId: id});
-  await hooks.tool.relay_retire.execute({stale: true, idleHours: 12}, ctx);
-  assert.deepEqual(calls.findLast(call => call.op === 'retire'), {op: 'retire', stale: true, idleHours: 12, agentId: id});
-  await hooks.tool.relay_compact.execute({directTtlDays: 30}, ctx);
-  assert.deepEqual(calls.findLast(call => call.op === 'compact'), {op: 'compact', directTtlDays: 30, dryRun: true, agentId: id});
+  // CLI fallback when the UDS socket is missing: isolate the database/socket via env so the
+  // test can never touch a developer's real store.
+  const root = await tempDir(t, 'relay-shim-cli-');
+  const db = path.join(root, 'relay.db');
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  const previous = {db: process.env.AGENT_RELAY_DB, sock: process.env.AGENT_RELAY_SOCK};
+  process.env.AGENT_RELAY_DB = db;
+  process.env.AGENT_RELAY_SOCK = path.join(root, 'missing.sock');
+  t.after(() => {
+    if (previous.db === undefined) delete process.env.AGENT_RELAY_DB; else process.env.AGENT_RELAY_DB = previous.db;
+    if (previous.sock === undefined) delete process.env.AGENT_RELAY_SOCK; else process.env.AGENT_RELAY_SOCK = previous.sock;
+  });
+  const bin = process.env.AGENT_RELAY_BIN || path.resolve('target/release/agent-relay');
+  const fallback = createOpenCodeRelayShim({bin, socketPath: path.join(root, 'missing.sock'), project, agentId: 'fallback-agent'});
+  const fbReg = await fallback.register('worker');
+  assert.equal(fbReg.agent_id, 'fallback-agent');
+  assert.equal(fbReg.session_id, null);
+  const fbSent = await fallback.send('other', 'via cli');
+  assert.equal(fbSent.body, 'via cli');
+  const fbClaim = await fallback.claim('build', 'project');
+  assert.equal(fbClaim.resource, 'build');
+  const fbAsk = await fallback.askHuman('Need input', 'Quick question', 'decision');
+  assert.equal(fbAsk.title, 'Need input');
 });

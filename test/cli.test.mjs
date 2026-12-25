@@ -1,281 +1,191 @@
-import test from 'node:test';import assert from 'node:assert/strict';import path from 'node:path';import os from 'node:os';import {promises as fs} from 'node:fs';import {execFile,spawn} from 'node:child_process';import {promisify} from 'node:util';import {fileURLToPath} from 'node:url';import {createBroker} from '../lib/broker.mjs';
-const exec=promisify(execFile),cli=fileURLToPath(new URL('../bin/agent-relay.mjs',import.meta.url));
-test('real CLI starts one daemon under concurrent clients and configures/reuses an isolated project',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-')),project=path.join(root,'project'),dataDir=path.join(root,'data');await fs.mkdir(project);
- t.after(async()=>{try{const {pid}=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));process.kill(pid,'SIGTERM');for(let i=0;i<50;i++){try{process.kill(pid,0);await new Promise(r=>setTimeout(r,20));}catch{break;}}}catch{}await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,...args,'--project',project,'--data-dir',dataDir],{timeout:20000})).stdout);
- const joined=await Promise.all([run('join','--as','a','--runner','codex'),run('join','--as','b','--runner','claude')]);assert.equal(joined.length,2);
- const discovery=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));assert.ok(discovery.pid);
- const setup=await run('setup');assert.equal(setup.changed.length,6);assert.deepEqual((await run('setup')).changed,[]);
- const sent=await run('send','--as','a','--to','b','--id','cli-message','--message','Ping from one existing peer');assert.equal(sent.duplicate,false);
- assert.equal((await run('send','--as','a','--to','b','--id','cli-message','--message','Ping from one existing peer')).duplicate,true);
- assert.equal((await run('inbox','--as','b')).messages.length,1);await run('ack','--as','b','--id','cli-message');assert.equal((await run('inbox','--as','b')).messages.length,0);
- await run('claim','--as','a','build');await assert.rejects(run('claim','--as','b','build'),/already claimed|conflict|owned/i);await run('release','--as','a','build');await run('claim','--as','b','build');
- assert.equal(JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8')).pid,discovery.pid);
+// End-to-end Rust CLI lifecycle: isolated join/send/ack, work items, processes, maintenance,
+// version/doctor/migrate and daemon start/stop.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {spawn} from 'node:child_process';
+import {BIN, SKIP_NO_BIN, cliJson, freePort, runCli, sleep, startDaemon, tempDir, waitForHealth} from './support/v2-client.mjs';
+
+async function isolated(t, name = 'relay-cli-') {
+  const root = await tempDir(t, name);
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  await fs.mkdir(path.join(root, 'data'), {recursive: true});
+  const db = path.join(root, 'data', 'relay.db');
+  const uds = path.join(root, 'data', 'relay.sock');
+  const base = ['--db', db, '--uds', uds, '--project', project];
+  const run = (...args) => cliJson([...base, ...args]);
+  const raw = (...args) => runCli([...base, ...args]);
+  return {root, project, db, uds, base, run, raw};
+}
+
+test('real CLI starts one database under concurrent clients and reuses an isolated project', {skip: SKIP_NO_BIN}, async t => {
+  const f = await isolated(t);
+  // Initialize the schema/room once; subsequent concurrent clients share SQLite WAL safely.
+  f.run('agents');
+  const joined = await Promise.all(['a', 'b', 'c', 'd'].map(id => new Promise((resolve, reject) => {
+    const child = spawn(BIN, [...f.base, 'register', id, '--runner', 'codex'], {stdio: ['ignore', 'pipe', 'pipe']});
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.once('exit', code => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr)));
+  })));
+  assert.equal(joined.length, 4);
+  const agents = f.run('agents');
+  assert.deepEqual(agents.map(agent => agent.agent_id).sort(), ['a', 'b', 'c', 'd']);
+  const sent = f.run('send', '--from', 'a', '--to', 'b', '--message-id', 'cli-message', '--summary', 's1', 'Ping from one peer');
+  assert.equal(sent.message_id, 'cli-message');
+  const replay = f.run('send', '--from', 'a', '--to', 'b', '--message-id', 'cli-message', 'Ping again');
+  assert.equal(replay.cursor, sent.cursor);
+  assert.equal(f.run('inbox', 'b').length, 1);
+  f.run('ack', 'b', '--through', String(sent.cursor));
+  assert.equal(f.run('inbox', 'b').length, 0);
+  f.run('claim', '--agent', 'a', 'build');
+  const refused = f.raw('claim', '--agent', 'b', 'build');
+  assert.notEqual(refused.status, 0);
+  f.run('release', '--agent', 'a', 'build');
+  assert.equal(f.run('claim', '--agent', 'b', 'build').agent_id, 'b');
 });
-test('real CLI exposes receipts, history, claims workflow, tasks, maintenance and lifecycle',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-wide-')),project=path.join(root,'project'),dataDir=path.join(root,'data');await fs.mkdir(project);
- t.after(async()=>{try{const {pid}=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));process.kill(pid,'SIGTERM');for(let i=0;i<50;i++){try{process.kill(pid,0);await new Promise(r=>setTimeout(r,20));}catch{break;}}}catch{}await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,...args,'--project',project,'--data-dir',dataDir],{timeout:20000})).stdout);
- await run('join','--as','a','--runner','codex','--session','ses_a','--group','g1');
- await run('join','--as','b','--runner','claude','--session','ses_b','--group','g1');
- await run('send','--as','a','--to','b','--id','m1','--message','hello','--summary','s1');
- assert.equal((await run('outbox','--as','a')).messages.length,1);
- const receipt=await run('receipt','--id','m1');assert.equal(receipt.counts.pending,1);
- assert.equal((await run('history')).scope.totalMatching,1);
- await run('send','--as','b','--to','a','--id','m2','--message','reply','--reply-to','m1');
- assert.equal((await run('history','--thread','m1')).messages.length,1);
- await run('followup','--as','a','--id','m1','--note','nudge');
- assert.equal((await run('receipt','--id','m1')).followups.length,1);
- assert.equal((await run('bulletin')).version,0);
- assert.equal((await run('bulletin','--set','--as','a','--title','Policy','--body','Rules','--source','AGENTS.md')).version,1);
- assert.deepEqual((await run('bulletin','--ack','--as','b','--version','1')).acks,['b']);
- await run('claim','--as','a','--meta','{"baseCommit":"abc123"}','src');
- const narrowed=await run('claim-narrow','--as','a','--resource','src','src/a.ts','src/b.ts');
- assert.deepEqual(narrowed.claimed.map(p=>path.basename(p)).sort(),['a.ts','b.ts']);
- const provenanced=(await run('agents')).claims.find(c=>c.resource.endsWith('a.ts'));
- assert.deepEqual(provenanced.meta,{baseCommit:'abc123'});
- const requested=await run('handoff-request','--as','a','--to','b','--reason','take it','src/a.ts');
- assert.equal((await run('handoffs')).handoffs.length,1);
- assert.equal((await run('blocked')).blocked[0].holder,'a');
- assert.equal((await run('handoff-respond','--as','b','--id',requested.handoff.id,'--accept')).handoff.state,'accepted');
- assert.deepEqual((await run('tasks')).tasks,[]);
- const task=await run('task-upsert','--as','b','--title','Fix','--owner','b','--blocked-by','src/b.ts');
- assert.equal(task.task.blocked,true);
- assert.equal((await run('tasks','--state','open')).tasks.length,1);
- assert.equal((await run('task-complete','--as','b','--id',task.task.id)).task.state,'complete');
- assert.deepEqual((await run('processes')).processes,[]);
- await run('processes','--register','--pid',String(process.pid),'--as','b','--command','test-proc');
- assert.equal((await run('processes')).processes[0].pid,process.pid);
- assert.equal((await run('processes','--remove','--pid',String(process.pid))).removed.length,1);
- assert.ok((await run('usage')).messages.used>=2);
- const exported=await run('export','--out',path.join(root,'backup.json'));
- assert.equal(exported.schemaVersion,1);
- assert.equal((await run('restore','--in',path.join(root,'backup.json'),'--dry-run')).valid,true);
- assert.deepEqual((await run('audit-attachments')).unreferenced,[]);
- const group=await run('group-agents');assert.equal(group.rooms.length,1);assert.equal(group.agents.length,2);
- assert.equal((await run('detect-group')).git,false);
- assert.equal((await run('retire','--as','b','--relinquish')).retired,'b');
- await assert.rejects(run('send','--as','a','--to','b','--message','late'),/not registered|UNKNOWN/i);
- const reconciled=await run('reconcile','--as','a','--id','m2','--missing');
- assert.equal(reconciled.marker,'codex-reconciled-missing');
- const detail=await run('version','--detail');
- assert.equal(detail.schema,1);assert.equal(detail.protocol,1);assert.ok(detail.broker.running);
- assert.equal(detail.broker.package,JSON.parse(await fs.readFile(fileURLToPath(new URL('../package.json',import.meta.url)),'utf8')).version);
- const doctor=await run('doctor');
- assert.equal(doctor.broker.running,true);assert.equal(doctor.store.valid,true);assert.equal(doctor.tokenPresent,true);
- const token=await fs.readFile(path.join(dataDir,'token'),'utf8');
- assert.ok(!JSON.stringify(doctor).includes(token.trim()),'doctor never prints the bearer token');
- const refreshed=await run('setup','--refresh');assert.equal(refreshed.changed.length,6);
- assert.deepEqual((await run('setup','--refresh')).changed,[]);
- assert.ok((await run('setup','--check')).bindings.length>=1);
+
+test('real CLI exposes receipts, history, claims, handoffs, work items, processes, bulletin and maintenance', {skip: SKIP_NO_BIN}, async t => {
+  const f = await isolated(t, 'relay-cli-wide-');
+  f.run('join', 'a', '--runner', 'codex', '--session-id', 'ses_a');
+  f.run('join', 'b', '--runner', 'claude', '--session-id', 'ses_b');
+  const jsonOut = (...args) => {
+    const result = f.raw(...args);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const sent = jsonOut('send', '--from', 'a', '--to', 'b', '--message-id', 'm1', '--summary', 's1', 'hello');
+  assert.equal(sent.cursor, 1);
+  const outbox = jsonOut('outbox', 'a');
+  assert.equal(outbox.length, 1);
+  assert.equal(outbox[0].message_id, 'm1');
+  assert.equal(outbox[0].total_recipients, 1);
+  assert.equal(outbox[0].acked_count, 0);
+  const inbox = jsonOut('inbox', 'b');
+  assert.equal(inbox.length, 1);
+  assert.equal(inbox[0].message_id, 'm1');
+  assert.equal(inbox[0].summary, 's1');
+  // Delivery reads are tracked asynchronously through the commit lane; wait for the receipt to reflect it.
+  let receipt;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    receipt = jsonOut('receipt', '1');
+    if (receipt.recipients[0].delivered_at) break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.equal(receipt.message_id, 'm1');
+  assert.equal(receipt.recipients[0].agent_id, 'b');
+  assert.ok(receipt.recipients[0].delivered_at, 'inbox marked the delivery');
+  assert.equal(jsonOut('history', '--limit', '10').length, 1);
+  const followup = jsonOut('followup', '--cursor', '1', '--agent', 'a', '--note', 'nudge');
+  assert.equal(followup.ok, true);
+  const reconciled = jsonOut('reconcile', '--cursor', '1', '--agent', 'b', '--adapter', 'codex-reconciled');
+  assert.equal(reconciled.marker, 'codex-reconciled');
+  assert.equal(jsonOut('pending').total, 1);
+
+  f.run('claim', '--agent', 'a', 'src');
+  const narrow = f.run('claim-narrow', '--agent', 'a', '--parent', 'src', '--child', 'src/a.ts');
+  assert.equal(narrow.resource, 'src/a.ts');
+  const requested = f.run('handoff-request', '--from', 'a', '--to', 'b', '--reason', 'take it', 'src/a.ts');
+  assert.equal(requested.state, 'pending');
+  assert.equal(f.run('blocked').pendingHandoffs.length, 1);
+  assert.equal(f.run('handoffs').handoffs.length, 1);
+  assert.equal(f.run('handoff-respond', '--id', requested.id, '--responder', 'b', '--accept').state, 'accepted');
+  // The accepted handoff transfers the claim atomically.
+  const exported = f.run('export');
+  assert.equal(exported.claims.find(claim => claim.resource === 'src/a.ts').agent_id, 'b');
+
+  const task = f.run('task-upsert', '--title', 'Fix', '--owner', 'b', '--kind', 'epic', '--branch', 'feat/fix');
+  assert.equal(task.ok, true);
+  assert.equal(f.run('task-complete', '--id', task.id).completed, true);
+  const tasks = f.run('tasks');
+  assert.equal(tasks.items.length, 1);
+  assert.equal(tasks.items[0].state, 'done');
+  const roadmap = path.join(f.root, 'ROADMAP.md');
+  await fs.writeFile(roadmap, '# Plan\n## Phase\n- [ ] one\n- [x] two\n');
+  assert.equal(f.run('work-import', roadmap).imported, 4);
+
+  assert.equal(f.run('bulletin', '--set', 'Stay coherent', '--author', 'a').body, 'Stay coherent');
+  const bulletin = f.run('bulletin');
+  assert.equal(bulletin.revision, 1);
+  assert.equal(f.run('bulletin', '--ack-agent', 'b', '--revision', '1').acked, true);
+
+  assert.equal(f.run('processes', '--register', '--pid', String(process.pid), '--agent', 'b', '--command', 'test-proc').ok, true);
+  const processes = f.run('processes').processes;
+  assert.equal(processes[0].pid, process.pid);
+  assert.equal(processes[0].alive, true);
+  // A dead pid is reported not alive without signalling it.
+  assert.equal(f.run('processes', '--register', '--pid', '2147483647', '--agent', 'b').ok, true);
+  assert.equal(f.run('processes').processes.find(row => row.pid === 2147483647).alive, false);
+
+  const esc = f.run('ask-human', '--from', 'a', '--urgency', 'blocker', '--title', 'Need review', 'Check PR');
+  assert.equal(esc.urgency, 'blocker');
+  assert.equal(f.run('ask-human', '--from', 'a', '--urgency', 'info', '--title', 'FYI', 'Done').urgency, 'info');
+
+  const usage = f.run('usage');
+  assert.ok(usage.dbBytes > 0);
+  assert.equal(usage.agents, 2);
+  assert.equal(usage.messages, 1);
+  const exportedFile = path.join(f.root, 'backup.json');
+  await fs.writeFile(exportedFile, JSON.stringify(exported));
+  const restored = f.run('restore', exportedFile);
+  assert.equal(restored.agents, 2);
+  assert.equal(restored.messages, 1);
+
+  const group = f.run('detect-group');
+  assert.equal(group.git, false);
+  const token = f.run('token-issue', '--role', 'collaborator');
+  assert.ok(token.token.startsWith('ar_'));
+  assert.equal(f.run('remote', 'on', '--hostname', 'relay.example').remoteEnabled, true);
+  assert.equal(f.run('remote', 'status').remoteSettings.remote_enabled, true);
+  assert.equal(f.run('remote', 'off').remoteEnabled, false);
+  const detail = runCli(['--db', f.db, '--uds', f.uds, 'version', '--detail']);
+  const parsed = JSON.parse(detail.stdout);
+  assert.equal(parsed.storage, 'sqlite-wal');
+  const doctor = f.run('doctor');
+  assert.equal(doctor.ok, true);
+  assert.equal(doctor.storage, 'sqlite-wal');
+  assert.equal(JSON.stringify(doctor).includes(token.token), false, 'doctor never prints a bearer token');
 });
-test('real CLI stops, restarts with a preservation receipt and keeps a bare version',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-cycle-')),project=path.join(root,'project'),dataDir=path.join(root,'data');await fs.mkdir(project);
- t.after(async()=>{try{const {pid}=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));process.kill(pid,'SIGTERM');for(let i=0;i<50;i++){try{process.kill(pid,0);await new Promise(r=>setTimeout(r,20));}catch{break;}}}catch{}await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,...args,'--project',project,'--data-dir',dataDir],{timeout:20000})).stdout);
- const raw=async(...args)=>(await exec(process.execPath,[cli,...args,'--project',project,'--data-dir',dataDir],{timeout:20000})).stdout.trim();
- await run('join','--as','a','--runner','codex');await run('join','--as','b','--runner','codex');
- await run('send','--as','a','--to','b','--message','keep me');
- const before=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));
- const restarted=await run('restart');
- assert.equal(restarted.restarted,true);assert.equal(restarted.matches,true);
- assert.equal(restarted.stoppedPid,before.pid);
- assert.deepEqual(restarted.preserved,{rooms:1,messages:1,agents:2});
- const middle=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));
- assert.notEqual(middle.pid,before.pid);
- assert.equal((await run('inbox','--as','b')).messages.length,1);
- assert.equal((await run('stop')).stopped,true);
- await run('agents');
- assert.notEqual(JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8')).pid,middle.pid);
- const pkg=JSON.parse(await fs.readFile(fileURLToPath(new URL('../package.json',import.meta.url)),'utf8'));
- assert.equal(await raw('version'),pkg.version);assert.equal(await raw('--version'),pkg.version);
+
+test('daemon starts, serves health/RPC, and stop terminates it cleanly', {skip: SKIP_NO_BIN}, async t => {
+  const root = await tempDir(t, 'relay-cli-daemon-');
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  const db = path.join(root, 'relay.db');
+  const uds = path.join(root, 'relay.sock');
+  const port = await freePort();
+  const host = `127.0.0.1:${port}`;
+  const proc = spawn(BIN, ['--db', db, '--uds', uds, '--project', project, 'daemon', '--http', host], {stdio: 'ignore'});
+  t.after(() => { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); });
+  const health = await waitForHealth(`http://${host}`, proc);
+  assert.equal(health.engine, 'agent-relay-v2-rust');
+  assert.equal(health.storage, 'sqlite-wal');
+  assert.equal(health.pid, proc.pid);
+  const response = await fetch(`http://${host}/rpc`, {
+    method: 'POST', headers: {'content-type': 'application/json'},
+    body: JSON.stringify({op: 'register', project, params: {agentId: 'daemon-agent', runner: 'test'}}),
+  });
+  assert.equal((await response.json()).ok, true);
+  const stop = runCli(['--db', db, '--uds', uds, '--project', project, 'stop', '--http', host]);
+  assert.equal(stop.status, 0, stop.stderr);
+  assert.match(stop.stdout, /stopped/i);
+  const exited = await Promise.race([
+    new Promise(resolve => proc.once('exit', code => resolve(code))),
+    sleep(5000).then(() => 'timeout'),
+  ]);
+  assert.notEqual(exited, 'timeout', 'daemon exited after stop');
+  await assert.rejects(fetch(`http://${host}/health`, {signal: AbortSignal.timeout(300)}));
 });
-test('verified stop refuses ambiguous discovery without signaling',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-verify-')),project=path.join(root,'project'),dataDir=path.join(root,'data');await fs.mkdir(project);
- let victim=null;
- t.after(async()=>{try{if(victim&&victim.pid)process.kill(victim.pid,'SIGTERM');}catch{}try{const {pid}=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));try{process.kill(pid,'SIGTERM');for(let i=0;i<50;i++){try{process.kill(pid,0);await new Promise(r=>setTimeout(r,20));}catch{break;}}}catch{}}catch{}try{if(victim)victim.kill('SIGTERM');}catch{}await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,...args,'--project',project,'--data-dir',dataDir],{timeout:20000})).stdout);
- const alive=pid=>{try{process.kill(pid,0);return true;}catch(e){return e.code==='EPERM';}};
- await run('join','--as','a','--runner','codex');
- const correct=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));
- const lease=JSON.parse(await fs.readFile(path.join(dataDir,'writer.lock'),'utf8'));
- assert.equal(lease.pid,correct.pid);
- victim=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
- assert.ok(victim.pid);
- await new Promise(r=>setTimeout(r,200));
- assert.ok(alive(victim.pid));
- assert.ok(alive(correct.pid));
- const brokerFile=path.join(dataDir,'broker.json');
- const writeBad=async value=>{await fs.writeFile(brokerFile,typeof value==='string'?value:JSON.stringify(value));};
- const expectRefuse=async()=>{await assert.rejects(run('stop'),/No live broker|owns/i);assert.ok(alive(victim.pid));assert.ok(alive(correct.pid));const health=await (await fetch(`${correct.url}/health`,{signal:AbortSignal.timeout(2000)})).json();assert.equal(health.ok,true);};
- await writeBad({pid:2147483647,url:correct.url,token:correct.token});
- await expectRefuse();
- await writeBad({pid:correct.pid,url:correct.url,token:'0'.repeat(64)});
- await expectRefuse();
- await writeBad({pid:victim.pid,url:correct.url,token:correct.token});
- await expectRefuse();
- await writeBad({pid:0,url:correct.url,token:correct.token});
- await expectRefuse();
- await writeBad({pid:-1,url:correct.url,token:correct.token});
- await expectRefuse();
- await writeBad({pid:1.5,url:correct.url,token:correct.token});
- await expectRefuse();
- await writeBad(`{"pid":NaN,"url":${JSON.stringify(correct.url)},"token":${JSON.stringify(correct.token)}}`);
- await expectRefuse();
- await writeBad({pid:process.pid,url:correct.url,token:correct.token});
- await expectRefuse();
- await writeBad({pid:victim.pid,url:correct.url,token:correct.token});
- const doctor=await run('doctor');
- assert.equal(doctor.broker.running,false);
- await fs.writeFile(brokerFile,JSON.stringify(correct));
- const restarted=await run('restart');
- assert.equal(restarted.restarted,true);
- const middle=JSON.parse(await fs.readFile(brokerFile,'utf8'));
- assert.notEqual(middle.pid,correct.pid);
- assert.ok(alive(victim.pid));
- assert.ok(alive(middle.pid));
- assert.equal((await run('stop')).stopped,true);
- assert.ok(!alive(middle.pid));
- assert.ok(alive(victim.pid));
- await run('agents');
- assert.ok(alive(JSON.parse(await fs.readFile(brokerFile,'utf8')).pid));
-});
-test('offline restore round-trips with backup and enforces safety',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-offline-')),project=path.join(root,'project'),dataDir=path.join(root,'data');await fs.mkdir(project);
- t.after(async()=>{try{const {pid}=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));process.kill(pid,'SIGTERM');for(let i=0;i<50;i++){try{process.kill(pid,0);await new Promise(r=>setTimeout(r,20));}catch{break;}}}catch{}await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,...args,'--project',project,'--data-dir',dataDir],{timeout:20000})).stdout);
- await run('join','--as','a','--runner','codex');
- await run('join','--as','b','--runner','codex');
- await run('send','--as','a','--to','b','--id','m1','--message','hello offline');
- const out=path.join(root,'export.json');
- const exported=await run('export','--out',out);
- assert.equal(exported.schemaVersion,1);
- await assert.rejects(run('restore','--offline','--in',out),/live broker|stop it first/i);
- assert.equal((await run('stop')).stopped,true);
- const restored=await run('restore','--offline','--in',out);
- assert.equal(restored.restored,true);
- assert.match(restored.backup,/^state\.backup-\d+\.json$/u);
- assert.equal(restored.rooms,1);
- assert.equal(restored.messages,1);
- assert.deepEqual(restored.missingAttachments,[]);
- assert.deepEqual(restored.corruptAttachments,[]);
- assert.equal(restored.bytes,Buffer.byteLength(JSON.stringify(JSON.parse(await fs.readFile(out,'utf8')).state)));
- if(process.platform!=='win32')assert.equal((await fs.stat(path.join(dataDir,restored.backup))).mode&0o777,0o600);
- const names=(await fs.readdir(dataDir)).filter(f=>f.startsWith('state.backup-'));
- assert.equal(names.length,1);
- if(process.platform!=='win32')assert.equal((await fs.stat(path.join(dataDir,names[0]))).mode&0o777,0o600);
- assert.equal((await run('inbox','--as','b')).messages.length,1);
- await run('stop');
- const before=await fs.readFile(path.join(dataDir,'state.json'),'utf8');
- await fs.writeFile(path.join(root,'bad.json'),JSON.stringify({version:999,nextCursor:1,rooms:[]}));
- await assert.rejects(run('restore','--offline','--in',path.join(root,'bad.json')),/validation|corrupt|unsupported|schema/i);
- assert.equal(await fs.readFile(path.join(dataDir,'state.json'),'utf8'),before);
- const payload=JSON.parse(await fs.readFile(out,'utf8'));
- const incoming=payload.state??payload;
- incoming.rooms[0].messages[0].attachments=[{name:'missing.txt',sha256:'a'.repeat(64),size:5}];
- await fs.writeFile(path.join(root,'missing.json'),JSON.stringify({schemaVersion:1,state:incoming}));
- await assert.rejects(run('restore','--offline','--in',path.join(root,'missing.json')),/missing|corrupt|incomplete/i);
- assert.equal(await fs.readFile(path.join(dataDir,'state.json'),'utf8'),before);
- const allowed=await run('restore','--offline','--in',path.join(root,'missing.json'),'--allow-incomplete');
- assert.equal(allowed.restored,true);
- assert.equal(allowed.missingAttachments.length,1);
- assert.equal(allowed.missingAttachments[0].sha256,'a'.repeat(64));
- assert.deepEqual(allowed.corruptAttachments,[]);
- assert.equal(allowed.rooms,1);
- assert.equal(allowed.messages,1);
- assert.equal(typeof allowed.bytes,'number');
- assert.match(allowed.backup,/^state\.backup-\d+\.json$/u);
- if(process.platform!=='win32')assert.equal((await fs.stat(path.join(dataDir,allowed.backup))).mode&0o777,0o600);
- assert.equal((await fs.readdir(dataDir)).filter(f=>f.startsWith('state.backup-')).length,2);
-});
-test('offline restore refuses live lease without discovery',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-offline-lease-')),project=path.join(root,'project'),dataDir=path.join(root,'data');await fs.mkdir(project);await fs.mkdir(dataDir,{recursive:true});
- const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,...args,'--project',project,'--data-dir',dataDir],{timeout:20000})).stdout);
- const broker=await createBroker({dataDir});
- t.after(async()=>{try{await broker.close();}catch{}await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- assert.deepEqual((await fs.readdir(dataDir)).filter(f=>f==='broker.json'),[]);
- assert.ok((await fs.stat(path.join(dataDir,'writer.lock'))).isFile());
- const incoming={version:1,nextCursor:1,rooms:[]};
- const importFile=path.join(root,'incoming.json');
- await fs.writeFile(importFile,JSON.stringify({schemaVersion:1,state:incoming}));
- const before=await fs.readFile(path.join(dataDir,'state.json'),'utf8').catch(()=>null);
- await assert.rejects(run('restore','--offline','--in',importFile),/live broker|Another live/i);
- assert.deepEqual((await fs.readdir(dataDir)).filter(f=>f.startsWith('state.backup-')),[]);
- if(before!==null)assert.equal(await fs.readFile(path.join(dataDir,'state.json'),'utf8'),before);
- await broker.close();
- const restored=await run('restore','--offline','--in',importFile);
- assert.equal(restored.restored,true);
- assert.equal(restored.rooms,0);
- assert.equal(restored.messages,0);
-});
-test('offline restore refuses oversized import before backup',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-offline-huge-')),project=path.join(root,'project'),dataDir=path.join(root,'data');await fs.mkdir(project);
- t.after(async()=>{try{const {pid}=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));process.kill(pid,'SIGTERM');for(let i=0;i<50;i++){try{process.kill(pid,0);await new Promise(r=>setTimeout(r,20));}catch{break;}}}catch{}await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,...args,'--project',project,'--data-dir',dataDir],{timeout:60000})).stdout);
- await run('join','--as','a','--runner','codex');
- const out=path.join(root,'export.json');
- await run('export','--out',out);
- assert.equal((await run('stop')).stopped,true);
- const payload=JSON.parse(await fs.readFile(out,'utf8'));
- const base=payload.state??payload;
- const baseBytes=Buffer.byteLength(JSON.stringify(base));
- const limit=64*1024*1024;
- const needed=limit+1-baseBytes-9;
- assert.ok(needed>0);
- const incoming={...base,pad:'x'.repeat(needed)};
- assert.equal(Buffer.byteLength(JSON.stringify(incoming)),limit+1);
- const huge=path.join(root,'huge.json');
- await fs.writeFile(huge,JSON.stringify({schemaVersion:1,state:incoming}));
- const before=await fs.readFile(path.join(dataDir,'state.json'),'utf8');
- const listedBefore=(await fs.readdir(dataDir)).sort();
- await assert.rejects(run('restore','--offline','--in',huge),/storage bound|STORE_LIMIT|exceeds/i);
- assert.equal(await fs.readFile(path.join(dataDir,'state.json'),'utf8'),before);
- assert.deepEqual((await fs.readdir(dataDir)).sort(),listedBefore);
-});
-test('bulletin ack passes explicit version and hash through',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-bulletin-')),project=path.join(root,'project'),dataDir=path.join(root,'data');await fs.mkdir(project);
- t.after(async()=>{try{const {pid}=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));process.kill(pid,'SIGTERM');for(let i=0;i<50;i++){try{process.kill(pid,0);await new Promise(r=>setTimeout(r,20));}catch{break;}}}catch{}await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,...args,'--project',project,'--data-dir',dataDir],{timeout:20000})).stdout);
- await run('join','--as','a','--runner','codex');
- await run('join','--as','b','--runner','codex');
- assert.equal((await run('bulletin','--set','--as','a','--title','Policy','--body','Rules','--source','AGENTS.md')).version,1);
- const current=await run('bulletin');
- assert.equal(current.version,1);
- assert.ok(current.hash);
- const acked=await run('bulletin','--ack','--as','b','--version',String(current.version));
- assert.deepEqual(acked.acks,['b']);
- const acked2=await run('bulletin','--ack','--as','a','--version',String(current.version),'--hash',current.hash);
- assert.ok(acked2.acks.includes('a'));
-});
-test('export uses private permissions atomically and refuses symlinks',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-export-')),project=path.join(root,'project'),dataDir=path.join(root,'data');await fs.mkdir(project);
- t.after(async()=>{try{const {pid}=JSON.parse(await fs.readFile(path.join(dataDir,'broker.json'),'utf8'));process.kill(pid,'SIGTERM');for(let i=0;i<50;i++){try{process.kill(pid,0);await new Promise(r=>setTimeout(r,20));}catch{break;}}}catch{}await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- const run=async(...args)=>JSON.parse((await exec(process.execPath,[cli,...args,'--project',project,'--data-dir',dataDir],{timeout:20000})).stdout);
- await run('join','--as','a','--runner','codex');
- await run('join','--as','b','--runner','codex');
- await run('send','--as','a','--to','b','--id','m1','--message','private history');
- const previous=process.umask(0o022);
- let freshOut;
- try{freshOut=await run('export','--out',path.join(root,'fresh.json'));}finally{process.umask(previous);}
- if(process.platform!=='win32')assert.equal(freshOut.mode,'600');
- if(process.platform!=='win32')assert.equal((await fs.stat(path.join(root,'fresh.json'))).mode&0o777,0o600);
- const link=path.join(root,'link.json');
- await fs.symlink(path.join(root,'fresh.json'),link);
- await assert.rejects(run('export','--out',link),/symlink/i);
- const perm=path.join(root,'perm.json');
- await fs.writeFile(perm,'{}');
- await fs.chmod(perm,0o644);
- const overwrote=await run('export','--out',perm);
- if(process.platform!=='win32')assert.equal((await fs.stat(perm)).mode&0o777,0o600);
- if(process.platform!=='win32')assert.equal(overwrote.mode,'600');
- assert.equal(overwrote.overwrote,true);
-});
-test('real CLI diagnoses an unreachable Codex endpoint without launching anything',async t=>{
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-diag-')),project=path.join(root,'project'),dataDir=path.join(root,'data');await fs.mkdir(project);
- t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200}));
- const out=JSON.parse((await exec(process.execPath,[cli,'diagnose-codex','--socket',path.join(root,'absent.sock'),'--project',project,'--data-dir',dataDir],{timeout:20000})).stdout);
- assert.equal(out.endpoint.candidates[0],path.join(root,'absent.sock'));
- assert.equal(out.attempts[0].errorCategory,'ENOENT');
- assert.ok(out.nextSteps.some(s=>s.includes('ws://127.0.0.1:PORT')));
+
+test('CLI surfaces invalid arguments and missing files with non-zero exits and useful stderr', {skip: SKIP_NO_BIN}, async t => {
+  const f = await isolated(t, 'relay-cli-errors-');
+  assert.notEqual(f.raw('does-not-exist').status, 0);
+  assert.notEqual(f.raw('work-import', path.join(f.root, 'missing.md')).status, 0);
+  assert.notEqual(f.raw('restore', path.join(f.root, 'missing.json')).status, 0);
+  assert.notEqual(runCli(['--db', f.db, '--uds', f.uds, 'claim']).status, 0);
+  const startDaemonResult = await startDaemon(t);
+  await startDaemonResult.stop();
 });

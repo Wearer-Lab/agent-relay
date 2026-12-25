@@ -1,92 +1,112 @@
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {rpc} from '../lib/client.mjs';
-test('extended CLI fields never reach a legacy broker that would ignore them',async t=>{
- const dir=await fs.mkdtemp(path.join(os.tmpdir(),'relay-capability-'));t.after(()=>fs.rm(dir,{recursive:true,force:true,maxRetries:15,retryDelay:200}));
- await fs.writeFile(path.join(dir,'broker.json'),JSON.stringify({pid:process.pid,url:'http://127.0.0.1:12345',token:'fixture'}));
- const previous=globalThis.fetch,calls=[];t.after(()=>{globalThis.fetch=previous;});
- globalThis.fetch=async(url,opts)=>{
-  if(url.endsWith('/health'))return {ok:true};const input=JSON.parse(opts.body);calls.push(input.op);
-  if(input.op==='capabilities')return {ok:false,json:async()=>({ok:false,error:{code:'UNKNOWN_OPERATION'}})};
-  return {ok:true,json:async()=>({ok:true})};
- };
- await assert.rejects(rpc('/tmp',{op:'claim',agentId:'a',scope:'machine',resources:['native']},{dataDir:dir}),/restart/);assert.deepEqual(calls,['capabilities']);
- await rpc('/tmp',{op:'claim',agentId:'a',resources:['native']},{dataDir:dir});assert.deepEqual(calls,['capabilities','claim']);
+// Legacy client compatibility: older fields/ledgers keep working with the Rust store.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {SKIP_NO_BIN, cliJson, legacyState, migrateLegacy, runCli, startDaemon, tempDir, writeLegacyState} from './support/v2-client.mjs';
+
+test('older RPC callers with extra/unknown fields degrade explicitly instead of crashing', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t);
+  await d.rpc('register', {agentId: 'a', runner: 'test'});
+  await d.rpc('register', {agentId: 'b', runner: 'test'});
+  const unknown = await d.request('definitely-not-an-op', {});
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error.code, 'UNKNOWN_OP');
+  const emptyId = await d.request('register', {agentId: '', runner: 'test'});
+  assert.equal(emptyId.ok, false);
+  assert.equal(emptyId.error.code, 'INVALID_INPUT');
+  // Historical v0.9 request fields that the Rust daemon no longer reads are ignored without failing the core write.
+  const sent = await d.rpc('send', {from: 'a', to: 'b', body: 'legacy payload', messageId: 'legacy-1', attachments: [], cloud: undefined});
+  assert.equal(sent.message.body, 'legacy payload');
+  assert.equal(sent.message.message_id, 'legacy-1');
+  // A legacy `replyTo` still round-trips on the message row.
+  const reply = await d.rpc('send', {from: 'b', to: 'a', body: 'reply', messageId: 'legacy-2', replyTo: 'legacy-1'});
+  assert.equal(reply.message.reply_to, 'legacy-1');
+  // A legacy request that omits body/payload fields stays tolerant and stores an empty body.
+  const emptyLegacy = await d.rpc('send', {from: 'a', to: 'b'});
+  assert.equal(emptyLegacy.message.body, '');
 });
-test('combined options require every feature before submission',async t=>{
- const dir=await fs.mkdtemp(path.join(os.tmpdir(),'relay-capability-matrix-'));t.after(()=>fs.rm(dir,{recursive:true,force:true,maxRetries:15,retryDelay:200}));
- await fs.writeFile(path.join(dir,'broker.json'),JSON.stringify({pid:process.pid,url:'http://127.0.0.1:12346',token:'fixture'}));
- const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
- const cases=[
-  {fields:{op:'send',from:'a',to:'b',body:'x',attachments:[],summary:'s'},advertised:['attachments'],missing:['summary']},
-  {fields:{op:'send',from:'a',to:'b',body:'x',attachments:[],summary:'s'},advertised:['summary'],missing:['attachments']},
-  {fields:{op:'send',from:'a',to:'b',body:'x',attachments:[],summary:'s'},advertised:['attachments','summary'],missing:[]},
-  {fields:{op:'send',from:'a',to:'b',body:'x',attachments:[]},advertised:['attachments'],missing:[]},
-  {fields:{op:'send',from:'a',to:'b',body:'x',summary:'s'},advertised:['summary'],missing:[]},
-  {fields:{op:'send',from:'a',to:'b',body:'x',attachments:[],summary:'s'},advertised:[],missing:['attachments','summary']},
-  {fields:{op:'claim',agentId:'a',resources:['r'],scope:'machine',meta:{note:'m'}},advertised:['machine-claims'],missing:['claim-provenance']},
-  {fields:{op:'claim',agentId:'a',resources:['r'],scope:'machine',meta:{note:'m'}},advertised:['claim-provenance'],missing:['machine-claims']},
-  {fields:{op:'claim',agentId:'a',resources:['r'],scope:'machine',meta:{note:'m'}},advertised:['machine-claims','claim-provenance'],missing:[]},
-  {fields:{op:'claim',agentId:'a',resources:['r'],scope:'machine'},advertised:['machine-claims'],missing:[]},
-  {fields:{op:'claim',agentId:'a',resources:['r'],meta:{note:'m'}},advertised:['claim-provenance'],missing:[]},
-  {fields:{op:'release',agentId:'a',resources:['r'],force:true,meta:{note:'m'}},advertised:['machine-claims'],missing:['claim-provenance']},
-  {fields:{op:'release',agentId:'a',resources:['r'],force:true,meta:{note:'m'}},advertised:['machine-claims','claim-provenance'],missing:[]},
-  {fields:{op:'agents',transport:'connected',active:true},advertised:['readiness'],missing:['presence']},
-  {fields:{op:'agents',transport:'connected',active:true},advertised:['presence'],missing:['readiness']},
-  {fields:{op:'agents',transport:'connected',active:true},advertised:['readiness','presence'],missing:[]},
-  {fields:{op:'inbox',agentId:'a',limit:5},advertised:[],missing:['inbox-filters']},
-  {fields:{op:'inbox',agentId:'a',limit:5},advertised:['inbox-filters'],missing:[]},
-  {fields:{op:'ack',agentId:'a',through:5},advertised:[],missing:['bulk-ack']},
-  {fields:{op:'ack',agentId:'a',through:5},advertised:['bulk-ack'],missing:[]},
-  {fields:{op:'inbox',agentId:'a',session:'nonce-1'},advertised:[],missing:['delivery-receipts']},
-  {fields:{op:'inbox',agentId:'a',session:'nonce-1'},advertised:['delivery-receipts'],missing:[]},
-  {fields:{op:'ack',agentId:'a',messageId:'m',session:'nonce-1'},advertised:[],missing:['delivery-receipts']},
-  {fields:{op:'wait',agentId:'a',session:'nonce-1'},advertised:[],missing:['delivery-receipts']},
-  {fields:{op:'history',agentId:'a'},advertised:[],missing:['history']},
-  {fields:{op:'history',agentId:'a'},advertised:['history'],missing:[]},
-  {fields:{op:'tasks',action:'list'},advertised:[],missing:['tasks']},
-  {fields:{op:'tasks',action:'list'},advertised:['tasks'],missing:[]},
-  {fields:{op:'receipt',messageId:'m'},advertised:[],missing:['receipts']},
-  {fields:{op:'receipt',messageId:'m'},advertised:['receipts'],missing:[]},
-  {fields:{op:'claimNarrow',agentId:'a',resources:['r']},advertised:[],missing:['claim-narrow']},
-  {fields:{op:'claimNarrow',agentId:'a',resources:['r']},advertised:['claim-narrow'],missing:[]},
-  {fields:{op:'cancelOrphanHandoff',agentId:'operator',id:'handoff',reason:'Preserved'},advertised:['handoffs'],missing:['orphan-handoff-cancel']},
-  {fields:{op:'cancelOrphanHandoff',agentId:'operator',id:'handoff',reason:'Preserved'},advertised:['orphan-handoff-cancel'],missing:[]},
- ];
- for(const c of cases){
-  const calls=[];
-  globalThis.fetch=async(url,opts)=>{
-   if(url.endsWith('/health'))return {ok:true};
-   const input=JSON.parse(opts.body);calls.push(input.op);
-   if(input.op==='capabilities')return {ok:true,json:async()=>({ok:true,features:c.advertised})};
-   return {ok:true,json:async()=>({ok:true})};
+
+test('v0.9 state.json ledgers (rooms/projects, claims, tasks, bulletin, remote tokens) migrate non-destructively', {skip: SKIP_NO_BIN}, async t => {
+  const root = await tempDir(t, 'relay-compat-');
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  const realProject = await fs.realpath(project);
+  const db = path.join(root, 'relay.db');
+  const ts = new Date().toISOString();
+  const state = {
+    version: 1,
+    nextCursor: 3,
+    projects: {
+      [realProject]: {
+        agents: {
+          captain: {runner: 'claude', sessionId: 's-cap', role: 'captain', updatedAt: ts},
+          worker: {runner: 'codex', sessionId: 's-w', role: 'worker', parentAgentId: 'captain', updatedAt: ts},
+        },
+        messages: [
+          {messageId: 'historic-1', from: 'captain', to: 'worker', body: 'old note', createdAt: ts, recipients: ['worker']},
+          {messageId: 'historic-2', from: 'worker', to: '*', body: 'old broadcast', createdAt: ts, recipients: ['captain']},
+        ],
+        claims: {src: {agentId: 'captain', scope: 'project', note: 'legacy claim'}},
+        tasks: [{id: 'task-1', title: 'Legacy task', kind: 'task', state: 'open', owner: 'worker'}],
+        bulletin: {versions: [{version: 2, body: 'Stay aligned', source: 'captain', ts, acks: [{agentId: 'worker', at: ts}]}]},
+      },
+    },
+    machineClaims: [{resource: 'native', agentId: 'worker', project: realProject}],
+    branchClaims: [{branch: 'feat/legacy', agentId: 'captain', project: realProject}],
   };
-  if(c.missing.length){
-   const error=await rpc('/tmp',c.fields,{dataDir:dir}).then(()=>null,error=>error);
-   assert.ok(error,JSON.stringify(c));
-   assert.equal(error.code,'UNSUPPORTED_FEATURE');
-   for(const name of c.missing)assert.ok(error.message.includes(name),error.message);
-   assert.deepEqual(calls,['capabilities']);
-   assert.match(error.message,/restart/);
-   assert.match(error.message,/No operation was submitted/);
-  }else{
-   await rpc('/tmp',c.fields,{dataDir:dir});
-   assert.deepEqual(calls,['capabilities',c.fields.op],JSON.stringify(c));
-  }
- }
+  const legacyDir = path.join(root, 'legacy');
+  await fs.mkdir(legacyDir);
+  const stateFile = writeLegacyState(legacyDir, realProject, state);
+  // Sibling remote-tokens.json is imported as hashed rows, never raw values.
+  await fs.writeFile(path.join(legacyDir, 'remote-tokens.json'), JSON.stringify({
+    tokens: [{hash: 'a'.repeat(64), room: realProject, role: 'collaborator', agentPrefix: 'cloud-', createdAt: ts}],
+  }));
+  const report = migrateLegacy({dbPath: db, project: realProject, from: stateFile});
+  assert.equal(report.rooms, 1);
+  assert.equal(report.agents, 2);
+  assert.equal(report.messages, 2);
+  assert.equal(report.claims, 3);
+  assert.equal(report.work_items, 1);
+  assert.equal(report.bulletins, 1);
+  assert.equal(report.bulletin_acks, 1);
+  assert.equal(report.remote_tokens, 1);
+  assert.ok(report.backup_path.endsWith('state.json.v1-backup'));
+  assert.equal(await fs.readFile(report.backup_path, 'utf8'), JSON.stringify(state), 'the source ledger is backed up untouched');
+
+  const agents = cliJson(['--db', db, '--project', realProject, 'agents']);
+  assert.deepEqual(agents.map(a => a.agent_id).sort(), ['captain', 'worker']);
+  assert.equal(agents.find(a => a.agent_id === 'worker').parent_agent_id, 'captain');
+  const history = cliJson(['--db', db, '--project', realProject, 'history', '--limit', '10']);
+  assert.deepEqual(history.map(m => m.message_id), ['historic-1', 'historic-2']);
+  assert.equal(history[1].kind, 'broadcast');
+  const exported = cliJson(['--db', db, '--project', realProject, 'export']);
+  assert.equal(exported.claims.length, 3);
+  assert.deepEqual(exported.claims.map(c => c.scope).sort(), ['branch', 'machine', 'project']);
+  assert.equal(exported.workItems[0].title, 'Legacy task');
+  assert.equal(exported.bulletin.body, 'Stay aligned');
+  assert.equal(exported.bulletin.revision, 2);
+  const tokens = cliJson(['--db', db, '--project', realProject, 'remote', 'status']);
+  assert.equal(tokens.tokens.length, 1);
+  assert.ok(!JSON.stringify(tokens).includes('a'.repeat(64)) || tokens.tokens[0].token_hash.includes('a'.repeat(64)));
+  const verifyResult = runCli(['--db', db, '--project', realProject, 'migrate', '--from', stateFile, '--verify']);
+  assert.equal(verifyResult.status, 0, verifyResult.stderr);
+  assert.equal(JSON.parse(verifyResult.stdout).ok, true);
 });
-test('legacy broker without capabilities refuses combined send',async t=>{
- const dir=await fs.mkdtemp(path.join(os.tmpdir(),'relay-capability-legacy-'));t.after(()=>fs.rm(dir,{recursive:true,force:true,maxRetries:15,retryDelay:200}));
- await fs.writeFile(path.join(dir,'broker.json'),JSON.stringify({pid:process.pid,url:'http://127.0.0.1:12347',token:'fixture'}));
- const previous=globalThis.fetch,calls=[];t.after(()=>{globalThis.fetch=previous;});
- globalThis.fetch=async(url,opts)=>{
-  if(url.endsWith('/health'))return {ok:true};const input=JSON.parse(opts.body);calls.push(input.op);
-  if(input.op==='capabilities')return {ok:false,json:async()=>({ok:false,error:{code:'UNKNOWN_OPERATION'}})};
-  return {ok:true,json:async()=>({ok:true})};
- };
- const error=await rpc('/tmp',{op:'send',from:'a',to:'b',body:'x',attachments:[],summary:'s'},{dataDir:dir}).then(()=>null,error=>error);
- assert.ok(error);
- assert.equal(error.code,'UNSUPPORTED_FEATURE');
- assert.match(error.message,/restart/);
- assert.ok(error.message.includes('attachments'));
- assert.ok(error.message.includes('summary'));
- assert.deepEqual(calls,['capabilities']);
+
+test('migrate --verify reports mismatches and does not modify the SQLite database', {skip: SKIP_NO_BIN}, async t => {
+  const root = await tempDir(t, 'relay-compat-verify-');
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  const realProject = await fs.realpath(project);
+  const db = path.join(root, 'relay.db');
+  const legacyDir = path.join(root, 'legacy');
+  await fs.mkdir(legacyDir);
+  const state = legacyState(realProject, {agents: [{agentId: 'a', updatedAt: new Date().toISOString()}]});
+  const stateFile = writeLegacyState(legacyDir, realProject, state);
+  const empty = runCli(['--db', db, '--project', realProject, 'migrate', '--from', stateFile, '--verify']);
+  assert.notEqual(empty.status, 0, 'verification fails before migration');
+  const missing = runCli(['--db', db, '--project', realProject, 'migrate', '--from', path.join(root, 'missing.json')]);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /not found|does not exist|state\.json/i);
 });

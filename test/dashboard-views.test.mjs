@@ -1,8 +1,72 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createDashboardHandler,createObserver,flatWork} from '../lib/dashboard.mjs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {SKIP_NO_BIN, cliJson, startDaemon} from './support/v2-client.mjs';
 import {boot,modelContext,textOf,findAll,byClass,findButton,plain} from './dashboard-dom.mjs';
 
+const run = promisify(execFile);
+let gitAvailable = true;
+try { await run('git', ['--version']); } catch { gitAvailable = false; }
+
+test('work, ownership and usage endpoints are read-only, authenticated and project-scoped', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t, {env: {AGENT_RELAY_DASHBOARD_SECRET: 's3cret'}});
+  await d.rpc('register', {agentId: 'a', runner: 'test'});
+  await d.rpc('work_upsert', {id: 't1', title: 'First task', kind: 'task', owner: 'a'});
+  await d.rpc('claim', {agentId: 'a', resource: 'src'});
+  const auth = {authorization: 'Bearer s3cret'};
+  const query = '?project=' + encodeURIComponent(d.project);
+  for (const feed of ['work', 'ownership', 'usage']) {
+    const path = `/api/v1/${feed}${query}`;
+    assert.equal((await d.http(path)).status, 401, feed);
+    assert.equal((await d.http(path, {headers: {authorization: 'Bearer wrong'}})).status, 401, feed);
+    assert.equal((await d.http(path, {method: 'POST', headers: auth})).status, 405, feed);
+  }
+  const work = await (await d.http('/api/v1/work' + query, {headers: auth})).json();
+  assert.equal(work.available, true);
+  assert.ok(work.items.some(item => item.title === 'First task'));
+  assert.equal(work.progress.total, 1);
+  assert.equal(work.progress.done, 0);
+  assert.ok(Array.isArray(work.roots));
+  assert.equal(work.roots[0].title, 'First task');
+  const ownership = await (await d.http('/api/v1/ownership' + query, {headers: auth})).json();
+  assert.equal(typeof ownership.available, 'boolean');
+  assert.ok(Array.isArray(ownership.branches));
+  assert.equal(ownership.available, true);
+  const usage = await (await d.http('/api/v1/usage' + query, {headers: auth})).json();
+  assert.equal(usage.agents, 1);
+  assert.equal(usage.messages, 0);
+  assert.ok(usage.dbBytes > 0);
+  // Static routes ignore query strings and the unknown API feed is 404.
+  assert.equal((await d.http('/roadmap/?project=%2Fw')).status, 200);
+  assert.equal((await d.http('/api/v1/other' + query, {headers: auth})).status, 404);
+});
+
+test('ownership endpoint reports branch claims over real git worktrees', {skip: SKIP_NO_BIN || !gitAvailable ? (gitAvailable ? 'Rust binary missing' : 'git unavailable') : false}, async t => {
+  const d = await startDaemon(t, {env: {AGENT_RELAY_DASHBOARD_SECRET: 's3cret'}});
+  const repo = `${d.root}/git-repo`;
+  await (await import('node:fs/promises')).mkdir(repo);
+  const git = (cwd, ...args) => run('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], {cwd});
+  await git(repo, 'init', '-b', 'main');
+  await (await import('node:fs/promises')).writeFile(`${repo}/file.txt`, 'x');
+  await git(repo, 'add', 'file.txt');
+  await git(repo, 'commit', '-m', 'init');
+  await git(repo, 'worktree', 'add', `${d.root}/git-feature`, '-b', 'feat/dashboard');
+  const realRepo = await (await import('node:fs/promises')).realpath(repo);
+  cliJson(['--db', d.dbPath, '--uds', d.udsPath, '--project', realRepo, 'register', 'atlas', '--runner', 'claude']);
+  cliJson(['--db', d.dbPath, '--uds', d.udsPath, '--project', realRepo, 'branches', '--claim', 'feat/dashboard', '--agent', 'atlas', '--note', 'owns it']);
+  const headers = {authorization: 'Bearer s3cret'};
+  const ownership = await (await d.http('/api/v1/ownership?project=' + encodeURIComponent(realRepo), {headers})).json();
+  assert.equal(ownership.available, true);
+  assert.equal(ownership.git, true);
+  const row = ownership.branches.find(branch => branch.branch === 'feat/dashboard');
+  assert.ok(row);
+  assert.equal(row.claimed_by, 'atlas');
+  assert.equal(row.status, 'owned');
+  assert.equal(row.worktree_path.endsWith('git-feature'), true);
+  const main = ownership.branches.find(branch => branch.branch === 'main');
+  assert.equal(main.status, 'unclaimed');
+});
 const ago=minutes=>new Date(Date.now()-minutes*60000).toISOString();
 const node=(id,title,kind,status,extra={})=>({id,title,kind,status,state:status==='done'?'complete':'open',owner:null,priority:null,labels:[],branch:null,artifacts:[],blocked:status==='blocked',blocking:[],children:[],createdAt:'2026-10-01T00:00:00Z',updatedAt:'2026-10-14T00:00:00Z',...extra});
 const roadmap=()=>node('RM','Launch','roadmap','in-progress',{children:[
@@ -21,88 +85,6 @@ const branches=()=>[
 const ownershipPayload=()=>({available:true,repo:'/w',rooms:['/w'],branches:branches(),unassigned:{agents:[{agentId:'idle-1',project:'/w',live:false,source:'status'}],tasks:[]},generatedAt:new Date().toISOString()});
 
 // ---- HTTP surface ---------------------------------------------------------------------
-function api(feeds={}){
- const handler=createDashboardHandler({project:'/w',secret:'s3cret',origin:()=>'http://127.0.0.1:9',assets:new Map([['/index.html',{type:'text/html',body:'<h1>Tower</h1>'}]]),
-  getRooms:async()=>({rooms:[{project:'/w',agentCount:0,messageCount:0,pendingDeliveries:0,lastActivityAt:null}]}),getSnapshot:async()=>({}),...feeds});
- return async(url,{method='GET',headers={}}={})=>{
-  const response={headers:{},status:0,body:'',setHeader(k,v){this.headers[k.toLowerCase()]=v;},writeHead(status,h={}){this.status=status;for(const [k,v] of Object.entries(h))this.setHeader(k,v);},end(body=''){this.body=body;}};
-  await handler({url,method,headers:{host:'127.0.0.1:9',authorization:'Bearer s3cret',...headers}},response);return response;
- };
-}
-test('work, ownership and usage endpoints are read-only, authenticated, project-scoped and conditional',async()=>{
- const calls=[],stable=ownershipPayload();
- const request=api({getWork:async p=>{calls.push(['work',p]);return workPayload();},getOwnership:async p=>{calls.push(['ownership',p]);return {...stable,generatedAt:new Date().toISOString()};},getUsage:async()=>({available:true,agents:{stored:3,active:2,left:1}})});
- for(const feed of ['work','ownership','usage']){
-  const url=`/api/v1/${feed}?project=%2Fw`;
-  assert.equal((await request(url,{headers:{authorization:''}})).status,401);
-  assert.equal((await request(url,{headers:{host:'attacker.example'}})).status,403);
-  assert.equal((await request(url,{method:'POST'})).status,405);
-  assert.equal((await request(`/api/v1/${feed}?project=%2Fprivate%2Fnope`)).status,404);
- }
- assert.deepEqual(calls,[]);
- const first=await request('/api/v1/work?project=%2Fw');assert.equal(first.status,200);assert.equal(JSON.parse(first.body).roots[0].id,'RM');
- assert.deepEqual(calls,[['work','/w']]);
- assert.equal((await request('/api/v1/work?project=%2Fw',{headers:{'if-none-match':first.headers.etag}})).status,304);
- const owned=await request('/api/v1/ownership');assert.equal(owned.status,200);assert.equal(JSON.parse(owned.body).available,true);assert.deepEqual(calls.at(-1),['ownership','/w']);
- await new Promise(resolve=>setTimeout(resolve,5));
- assert.equal((await request('/api/v1/ownership',{headers:{'if-none-match':owned.headers.etag}})).status,304,'generatedAt alone must not defeat conditional requests');
- assert.equal(JSON.parse((await request('/api/v1/usage')).body).agents.stored,3);
-});
-test('feeds the broker cannot supply answer available:false and static routes ignore the query string',async()=>{
- const request=api();
- for(const feed of ['work','ownership','usage'])assert.deepEqual(JSON.parse((await request(`/api/v1/${feed}`)).body),{available:false});
- assert.equal((await request('/roadmap/')).status,200);assert.equal((await request('/roadmap/')).body,'<h1>Tower</h1>');
- assert.equal((await request('/api/v1/other')).status,404);
-});
-
-// ---- Observer fallbacks -----------------------------------------------------------------
-const broker=(handlers,seen=[])=>createObserver({project:'/w',dataDir:'/unused',ensure:async()=>{},call:async(project,fields)=>{
- seen.push(fields);const handler=handlers[fields.op+(fields.action?':'+fields.action:'')];
- if(!handler)throw Object.assign(new Error('Unknown operation'),{code:'UNKNOWN_OPERATION'});
- const result=await handler(fields);return {ok:true,...result};}});
-test('work tree is read through tasks:tree and passes the broker roots and counts through',async()=>{
- const seen=[],tree=workPayload();
- const observer=broker({'tasks:tree':()=>({roots:tree.roots,counts:tree.counts})},seen);
- const work=await observer.getWork('/w');
- assert.equal(work.available,true);assert.equal(work.legacy,undefined);assert.equal(work.roots[0].id,'RM');assert.deepEqual(work.counts,tree.counts);assert.equal('ok' in work,false);
- assert.deepEqual(seen,[{op:'tasks',action:'tree'}]);
-});
-test('work falls back to the flat task list on an older broker and stops asking for the tree',async()=>{
- const seen=[];let treeAttempts=0;
- const tasks=[{id:'a',title:'Open one',state:'open',owner:'x',blocked:false,createdAt:ago(5),updatedAt:ago(1)},{id:'b',title:'Done one',state:'complete',blocked:false},{id:'c',title:'Stuck',state:'open',blocked:true}];
- const observer=createObserver({project:'/w',dataDir:'/unused',ensure:async()=>{},call:async(_p,fields)=>{
-  seen.push(`${fields.op}:${fields.action}`);
-  if(fields.action==='tree'){treeAttempts++;throw Object.assign(new Error('action must be upsert, list, or complete.'),{code:'INVALID_INPUT'});}
-  return {ok:true,tasks};}});
- const first=await observer.getWork('/w'),second=await observer.getWork('/w');
- assert.equal(first.available,true);assert.equal(first.legacy,true);
- assert.deepEqual(first.roots.map(r=>[r.id,r.kind,r.status,r.owner,r.progress.percent]),[['a','task','todo','x',0],['b','task','done',null,100],['c','task','blocked',null,0]]);
- assert.deepEqual(first.counts,{byKind:{task:3},byStatus:{todo:1,'in-progress':0,blocked:1,review:0,done:1,cancelled:0}});
- assert.deepEqual(plain(second),plain(first));assert.equal(treeAttempts,1);
- assert.deepEqual(seen,['tasks:tree','tasks:list','tasks:list']);
- assert.deepEqual(flatWork([]),{available:true,legacy:true,roots:[],counts:{byKind:{task:0},byStatus:{todo:0,'in-progress':0,blocked:0,review:0,done:0,cancelled:0}}});
-});
-test('work reports available:false when neither the tree nor the list can be read, and keeps retrying transient faults',async()=>{
- let calls=0;
- const down=createObserver({project:'/w',dataDir:'/unused',ensure:async()=>{},call:async()=>{calls++;throw Object.assign(new Error('Unknown operation'),{code:'UNKNOWN_OPERATION'});}});
- assert.deepEqual(await down.getWork('/w'),{available:false});
- const flaky=createObserver({project:'/w',dataDir:'/unused',ensure:async()=>{},call:async(_p,fields)=>{calls++;if(fields.action==='tree'&&calls<2)throw Object.assign(new Error('timeout'),{code:'TIMEOUT'});return fields.action==='tree'?{ok:true,roots:[],counts:{}}:{ok:true,tasks:[]};}});
- calls=0;assert.equal((await flaky.getWork('/w')).legacy,true,'a transient fault falls back for this call only');
- const again=await flaky.getWork('/w');assert.equal(again.available,true);assert.equal(again.legacy,undefined,'the tree op was not disabled by a transient fault');
-});
-test('ownership and usage are feature-detected: unknown ops are quiet, real faults still surface',async()=>{
- const seen=[];
- const present=broker({ownership:()=>({repo:'/w',branches:[],unassigned:{},generatedAt:'2026-10-15T00:00:00Z'}),usage:()=>({agents:{stored:9}})},seen);
- assert.deepEqual(await present.getOwnership('/w'),{available:true,repo:'/w',branches:[],unassigned:{},generatedAt:'2026-10-15T00:00:00Z'});
- assert.equal((await present.getUsage('/w')).agents.stored,9);
- const absent=broker({},seen);
- assert.deepEqual(await absent.getOwnership('/w'),{available:false});assert.deepEqual(await absent.getUsage('/w'),{available:false});
- const before=seen.length;await absent.getOwnership('/w');await absent.getUsage('/w');assert.equal(seen.length,before,'an op known to be absent is not retried');
- const faulty=createObserver({project:'/w',dataDir:'/unused',ensure:async()=>{},call:async()=>{throw Object.assign(new Error('disk fault'),{code:'STORE_IO'});}});
- await assert.rejects(faulty.getOwnership('/w'),/disk fault/);
-});
-
-// ---- Pure view-model helpers --------------------------------------------------------------
 const M=modelContext();
 test('progress is read from the broker, else rolled up from leaves, and formats without surprises',()=>{
  const tree=roadmap();
@@ -246,6 +228,7 @@ test('flight plan renders the tree with roll-ups, collapses, filters, and switch
  const lanes=byClass(page.$('roadmap-lanes'),'lane');assert.equal(lanes.length,6);assert.equal(findAll(lanes[2],el=>el.tag==='article').length,1);assert.match(textOf(lanes[2]),/Launch › Foundations › Work tree/);
 });
 test('flight plan degrades to the flat list note on legacy brokers and to a clear unavailable state otherwise',async()=>{
+ const flatWork=tasks=>({available:true,legacy:true,roots:tasks.map(task=>({id:task.id,title:task.title,kind:task.kind??'task',status:task.status??'todo',state:task.state??'open',owner:task.owner??null,branch:task.branch??null,labels:[],artifacts:[],children:[],blocked:false,blocking:[],progress:{done:task.state==='done'?1:0,total:task.state==='cancelled'?0:1,percent:task.state==='done'?100:0},createdAt:'',updatedAt:''})),counts:{byKind:{task:tasks.length},byStatus:{todo:tasks.length,'in-progress':0,blocked:0,review:0,done:0,cancelled:0}}});
  const legacy=boot({projects:rooms,snapshot:fleetSnapshot(),work:flatWork([{id:'a',title:'Only task',state:'open'}]),path:'/roadmap/'});await legacy.flush();
  assert.match(textOf(legacy.$('roadmap-meta')),/flat task list \(older broker\)/);assert.match(textOf(legacy.$('roadmap-tree')),/Only task/);
  const off=boot({projects:rooms,snapshot:fleetSnapshot(),work:{available:false},path:'/roadmap/'});await off.flush();
@@ -301,28 +284,4 @@ test('dashboard script only reads: no writes, inline handlers or hash routing',a
  assert.doesNotMatch(html,/https?:\/\//);
  const css=await readFile(new URL('../lib/dashboard/assets/dashboard.css',import.meta.url),'utf8');
  assert.doesNotMatch(css,/@import|url\(\s*['"]?(https?:|data:)/i);assert.match(css,/prefers-reduced-motion: reduce/);
-});
-
-// ---- Real broker, real HTTP --------------------------------------------------------------
-test('a real dashboard serves work, ownership and usage from a live broker, degrading by what the broker supports',async t=>{
- const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
- const {createBroker}=await import('../lib/broker.mjs'),{startDashboard}=await import('../lib/dashboard.mjs');
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-dashboard-feeds-')),dataDir=path.join(root,'data'),project=path.join(root,'one');
- await Promise.all([dataDir,project].map(dir=>fs.mkdir(dir)));const live=await createBroker({dataDir});let dashboard,decorated;
- t.after(async()=>{await dashboard?.close();await decorated?.close();await live.close();await fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200});});
- await fs.writeFile(path.join(dataDir,'broker.json'),JSON.stringify({pid:process.pid,url:live.url,token:live.token}));
- const write=async fields=>{const response=await fetch(live.url+'/rpc',{method:'POST',headers:{authorization:'Bearer '+live.token,'content-type':'application/json'},body:JSON.stringify({project,...fields})});const result=await response.json();assert.equal(result.ok,true,JSON.stringify(result));return result;};
- await write({op:'register',agentId:'a',runner:'test'});await write({op:'tasks',action:'upsert',agentId:'a',id:'t1',title:'First task',owner:'a'});
- const before=await fs.readFile(path.join(dataDir,'state.json'),'utf8');
- dashboard=await startDashboard({project,dataDir});
- const link=new URL(dashboard.url),headers={authorization:'Bearer '+link.hash.slice(1)},get=async p=>(await fetch(link.origin+p,{headers})).json();
- const q='?project='+encodeURIComponent(await fs.realpath(project));
- const work=await get('/api/v1/work'+q);assert.equal(work.available,true);assert.ok(Array.isArray(work.roots));assert.ok(JSON.stringify(work).includes('First task'));
- const ownership=await get('/api/v1/ownership'+q);assert.equal(typeof ownership.available,'boolean');if(ownership.available)assert.ok(Array.isArray(ownership.branches));
- const usage=await get('/api/v1/usage'+q);assert.equal(usage.available,true);assert.equal(usage.agents.stored,1);
- assert.equal((await fetch(link.origin+'/api/v1/work'+q,{method:'POST',headers})).status,405);assert.equal((await fetch(link.origin+'/api/v1/work'+q)).status,401);
- assert.equal(await fs.readFile(path.join(dataDir,'state.json'),'utf8'),before,'reading the dashboard feeds never changes the ledger');
- decorated=await startDashboard({project,dataDir,decorate:observer=>({...observer,getWork:async()=>({available:true,roots:[node('X','Synthetic','roadmap','todo')],counts:{byKind:{},byStatus:{}}})})});
- const other=new URL(decorated.url),again=await (await fetch(other.origin+'/api/v1/work'+q,{headers:{authorization:'Bearer '+other.hash.slice(1)}})).json();
- assert.equal(again.roots[0].id,'X');
 });

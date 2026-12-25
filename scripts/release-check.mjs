@@ -3,10 +3,12 @@ import {promises as fs} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {execFile} from 'node:child_process';
+import {execFile, spawnSync} from 'node:child_process';
 import {promisify} from 'node:util';
 const exec=promisify(execFile),root=fileURLToPath(new URL('../',import.meta.url));
 const PUBLIC_DOCS=['docs/branches.md','docs/broker-notes.md','docs/ci-workflow.md','docs/claude-channel.md','docs/dashboard.md','docs/large-rooms.md','docs/migration-v2.md','docs/opencode.md','docs/process-ownership.md','docs/publishing.md','docs/registry.md','docs/remote-agents.md','docs/runbook-backlog.md','docs/threat-model.md','docs/trust-model.md','docs/validation.md','docs/work-items.md'];
+const RETIRED_LIBS=['broker','ledger','schema2','gateway','dashboard','mcp','codex','runtime','setup','client','remote','remote-host','remote-rooms','registry','registration','ownership','workitems','observability','gate','gitworktree','watch','attachments','bulk','compaction','pending','prune-plan','logwriter','datadir','tool-pages','opencode-plugin'];
+const RETIRED_DEPS=['@modelcontextprotocol/sdk','cross-spawn','immer','jsonc-parser','smol-toml','ws','zod'];
 const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'relay-release-'));
 const npm=process.platform==='win32'?'npm.cmd':'npm',npmCli=process.env.npm_execpath;
 const run=async(args,cwd=root)=>exec(npmCli?process.execPath:npm,npmCli?[npmCli,...args]:args,{cwd,env:{...process.env,npm_config_cache:path.join(tmp,'cache')},timeout:120000,maxBuffer:4*1024*1024});
@@ -17,6 +19,9 @@ try{
  assert.deepEqual(lock,shrinkwrap,'Development and published dependency locks must agree');
  assert.equal(shrinkwrap.version,pkg.version);
  assert.equal(shrinkwrap.packages[''].version,pkg.version,'Lockfile root package version must match package.json');
+ assert.equal(pkg.bin?.['agent-relay'],'bin/agent-relay.mjs','package.json must expose the agent-relay bin launcher');
+ for(const dep of RETIRED_DEPS)assert.ok(!pkg.dependencies?.[dep],`Retired dependency still declared: ${dep}`);
+ assert.equal(Object.keys(pkg.dependencies??{}).length,0,'The npm bin launcher must have zero runtime npm dependencies');
  const cargoToml=await fs.readFile(path.join(root,'Cargo.toml'),'utf8');
  const cargoMatch=cargoToml.match(/^version\s*=\s*"([^"]+)"/m);
  assert.ok(cargoMatch,'Cargo.toml must declare workspace version');
@@ -47,33 +52,74 @@ try{
  assert.ok((await lf('docs/ci-workflow.md')).includes(ci.trimEnd()),'docs/ci-workflow.md must embed .github/workflows/ci.yml');
  // The release workflow runs on tags; a tag build must match the package version.
  if(process.env.GITHUB_REF_TYPE==='tag')assert.equal(process.env.GITHUB_REF_NAME,`v${pkg.version}`,'Tag must match package.json version');
- assert.deepEqual(shrinkwrap.packages[''].dependencies,pkg.dependencies);
+ assert.deepEqual(shrinkwrap.packages[''].dependencies??{},pkg.dependencies??{});
  const [packed]=JSON.parse((await run(['pack','--json','--ignore-scripts','--pack-destination',tmp])).stdout);
   for(const file of packed.files){
-   assert.ok(/^(bin\/|lib\/|scripts\/prepublish\.mjs$|docs\/[^/]+\.md$|README\.md$|CHANGELOG\.md$|LICENSE$|package\.json$|npm-shrinkwrap\.json$)/.test(file.path),`Unexpected published file: ${file.path}`);
+   assert.match(file.path,/^(bin\/[^/]+\.mjs|lib\/opencode-shim\.mjs|lib\/dashboard\/.+|scripts\/prepublish\.mjs$|docs\/[^/]+\.md$|README\.md$|CHANGELOG\.md$|LICENSE$|package\.json$|npm-shrinkwrap\.json$)/,`Unexpected published file: ${file.path}`);
   }
+  for(const file of packed.files.filter(f=>/^lib\//.test(f.path)))
+   assert.ok(file.path==='lib/opencode-shim.mjs'||file.path.startsWith('lib/dashboard/'),`Retired runtime module was published: ${file.path}`);
+  for(const name of RETIRED_LIBS)
+   assert.ok(!packed.files.some(f=>f.path===`lib/${name}.mjs`),`Retired runtime module was published: lib/${name}.mjs`);
   for(const file of packed.files.filter(f=>/^docs\/[^/]+\.md$/.test(f.path)))assert.ok(PUBLIC_DOCS.includes(file.path),`Unexpected published doc: ${file.path}`);
   for(const doc of PUBLIC_DOCS)assert.ok(packed.files.some(f=>f.path===doc),`Missing public doc ${doc}`);
- // Every module the CLI reaches has to be in the archive. The list is
- // derived from the imports, so a new module cannot be forgotten.
+ // Every module the packed launcher/shim reaches has to be in the archive.
  const imported=new Set();
- const sources=['bin/agent-relay.mjs',...(await fs.readdir(path.join(root,'lib'))).filter(name=>name.endsWith('.mjs')).map(name=>`lib/${name}`)];
+ const sources=['bin/agent-relay.mjs','bin/agent-relay-v2.mjs','lib/opencode-shim.mjs'];
  for(const source of sources){
-  const text=await fs.readFile(path.join(root,source),'utf8');
-  for(const [,specifier] of text.matchAll(/from\s+'(\.\.?\/[^']+)'/gu)){
+  const full=path.join(root,source);
+  try{await fs.access(full);}catch{continue;}
+  const text=await fs.readFile(full,'utf8');
+  for(const [,specifier] of text.matchAll(/(?:from\s+|import\s*\(\s*)'(\.\.?\/[^']+)'/gu)){
    imported.add(path.posix.normalize(path.posix.join(path.posix.dirname(source),specifier)));
   }
  }
  for(const required of imported)assert.ok(packed.files.some(f=>f.path===required),`Missing ${required}, which the code imports`);
- for(const required of ['bin/agent-relay.mjs','lib/setup.mjs','lib/tool-pages.mjs','lib/dashboard.mjs','lib/observability.mjs','lib/dashboard/index.html','lib/dashboard/pwa.html','lib/dashboard/assets/dashboard.css','lib/dashboard/assets/dashboard.js','lib/dashboard/assets/pwa.css','lib/dashboard/assets/pwa.js','lib/dashboard/assets/theme.js','lib/dashboard/assets/model.js','lib/dashboard/assets/logo.svg','lib/dashboard/assets/favicon.svg','lib/dashboard/assets/fonts/BubbledotICG-FinePos.woff2','lib/dashboard/assets/fonts/GeistPixel-Circle.woff2','lib/dashboard/assets/fonts/Inter-latin.woff2','lib/registry.mjs','lib/ownership.mjs','lib/workitems.mjs','CHANGELOG.md','npm-shrinkwrap.json'])assert.ok(packed.files.some(f=>f.path===required),`Missing ${required}`);
+ const requiredFiles=['bin/agent-relay.mjs','lib/opencode-shim.mjs','lib/dashboard/index.html','lib/dashboard/pwa.html','lib/dashboard/assets/dashboard.css','lib/dashboard/assets/dashboard.js','lib/dashboard/assets/pwa.css','lib/dashboard/assets/pwa.js','lib/dashboard/assets/theme.js','lib/dashboard/assets/model.js','lib/dashboard/assets/logo.svg','lib/dashboard/assets/favicon.svg','lib/dashboard/assets/fonts/BubbledotICG-FinePos.woff2','lib/dashboard/assets/fonts/GeistPixel-Circle.woff2','lib/dashboard/assets/fonts/Inter-latin.woff2','CHANGELOG.md','npm-shrinkwrap.json'];
+ for(const required of requiredFiles)assert.ok(packed.files.some(f=>f.path===required),`Missing ${required}`);
  // Validate the extracted artifact, rather than loading the source checkout.
  await exec('tar',['-xzf',path.join(tmp,packed.filename),'-C',tmp]);
  const cli=path.join(tmp,'package','bin','agent-relay.mjs');
- // Offline source dependencies suffice for CLI validation; installation via npx
- // is a separate registry/dependency-resolution check in the publishing guide.
- await fs.symlink(path.join(root,'node_modules'),path.join(tmp,'package','node_modules'),process.platform==='win32'?'junction':'dir');
- const version=await exec(process.execPath,[cli,'--version']);assert.equal(version.stdout.trim(),pkg.version);
- for(const script of ['dashboard.js','pwa.js','theme.js','model.js'])await exec(process.execPath,['--check',path.join(tmp,'package','lib','dashboard','assets',script)]);
- const help=await exec(process.execPath,[cli,'--help']);assert.ok(help.stdout.includes('npx --yes @wearer-haitch/agent-relay launch'));
- console.log(`Verified ${packed.filename}: ${packed.files.length} files, ${(packed.size/1024).toFixed(1)} KiB, CLI help/version pass.`);
+ for(const script of ['bin/agent-relay.mjs','bin/agent-relay-v2.mjs','lib/opencode-shim.mjs','lib/dashboard/assets/dashboard.js','lib/dashboard/assets/pwa.js','lib/dashboard/assets/theme.js','lib/dashboard/assets/model.js'])
+  await exec(process.execPath,['--check',path.join(tmp,'package',script)]);
+ // Validate launcher argument/stdio/exit-code forwarding. Prefer the real Rust
+ // binary; in a source checkout without one, a tiny executable stub stands in
+ // for it on POSIX so the packed launcher itself is still exercised.
+ const exe=process.platform==='win32'?'agent-relay.exe':'agent-relay';
+ const candidates=[process.env.AGENT_RELAY_BIN,path.join(root,'target','release',exe)].filter(Boolean);
+ let realBin=null;
+ for(const candidate of candidates){try{await fs.access(candidate);realBin=candidate;break;}catch{}}
+ let env={...process.env};
+ delete env.AGENT_RELAY_BIN;
+ let stub=null;
+ if(realBin){env.AGENT_RELAY_BIN=realBin;}
+ else if(process.platform!=='win32'){
+  stub=path.join(tmp,'stub-agent-relay');
+  await fs.writeFile(stub,`#!/bin/sh\ncase "$1" in\n  --version) echo "agent-relay ${pkg.version}" ;;\n  version) echo "${pkg.version}" ;;\n  --help) echo "Usage: agent-relay <COMMAND> daemon mcp" ;;\n  fail) echo "stub failure" >&2; exit 7 ;;\n  *) exit 2 ;;\nesac\n`,{mode:0o755});
+  await fs.chmod(stub,0o755);
+  env.AGENT_RELAY_BIN=stub;
+ }
+ if(realBin||stub){
+  const version=spawnSync(process.execPath,[cli,'--version'],{encoding:'utf8',env});
+  assert.equal(version.status,0,`launcher --version failed: ${version.stderr}`);
+  assert.ok(version.stdout.trim()===`agent-relay ${pkg.version}`||version.stdout.trim()===pkg.version,`unexpected --version output: ${version.stdout}`);
+  const versionCmd=spawnSync(process.execPath,[cli,'version'],{encoding:'utf8',env});
+  assert.equal(versionCmd.status,0,`launcher version failed: ${versionCmd.stderr}`);
+  assert.equal(versionCmd.stdout.trim(),pkg.version);
+  const help=spawnSync(process.execPath,[cli,'--help'],{encoding:'utf8',env});
+  assert.equal(help.status,0,`launcher --help failed: ${help.stderr}`);
+  assert.ok(help.stdout.includes('daemon')&&help.stdout.includes('mcp'),'launcher help must reach the real CLI');
+  if(stub){
+   const failed=spawnSync(process.execPath,[cli,'fail'],{encoding:'utf8',env});
+   assert.equal(failed.status,7,'launcher must propagate the child exit code');
+   assert.match(failed.stderr,/stub failure/,'launcher must preserve stderr');
+  }else{
+   const unknown=spawnSync(process.execPath,[cli,'definitely-not-a-command'],{encoding:'utf8',env});
+   assert.notEqual(unknown.status,0,'real CLI must still reject unknown commands through the launcher');
+  }
+ }
+ const missing=spawnSync(process.execPath,[cli,'--version'],{encoding:'utf8',env:{...process.env,AGENT_RELAY_BIN:path.join(tmp,'missing-binary')}});
+ assert.equal(missing.status,1);
+ assert.match(missing.stderr,/AGENT_RELAY_BIN points at/,'missing binary must produce a helpful error');
+ console.log(`Verified ${packed.filename}: ${packed.files.length} files, ${(packed.size/1024).toFixed(1)} KiB, zero-dependency launcher/CLI help and version pass.`);
 }finally{await fs.rm(tmp,{recursive:true,force:true});}

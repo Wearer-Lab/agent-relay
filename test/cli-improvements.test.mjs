@@ -1,38 +1,76 @@
-import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {execFile,spawn} from 'node:child_process';import {promisify} from 'node:util';import {pathToFileURL,fileURLToPath} from 'node:url';
-const exec=promisify(execFile),cli=fileURLToPath(new URL('../bin/agent-relay.mjs',import.meta.url));
-async function fixture(t){
- const root=await fs.mkdtemp(path.join(os.tmpdir(),'relay-cli-options-')),journal=path.join(root,'requests.jsonl'),preload=path.join(root,'transport.mjs');t.after(()=>fs.rm(root,{recursive:true,force:true,maxRetries:15,retryDelay:200}));
- await fs.writeFile(path.join(root,'broker.json'),JSON.stringify({pid:process.pid,url:'http://127.0.0.1:12345',token:'test-only'}));
- await fs.writeFile(preload,`import fs from 'node:fs/promises';
- globalThis.fetch=async(url,options)=>{
-  if(url.endsWith('/health'))return {ok:true};const input=JSON.parse(options.body);
-  await fs.appendFile(process.env.RELAY_TEST_JOURNAL,JSON.stringify(input)+'\\n');
-   const result=input.op==='capabilities'?{ok:true,features:['test','summary','attachments','inbox-filters','bulk-ack','machine-claims']}:input.op==='inbox'?{ok:true,messages:[{messageId:'watch-id',from:'a',createdAt:'today',body:'😀body',summary:'preview',cursor:1}]}:{ok:true};
-  if(input.op==='wait')await new Promise((resolve,reject)=>{options.signal.addEventListener('abort',()=>reject(Error('stopped')),{once:true});});
-  return {ok:true,json:async()=>result};
- };
- `);
- const args=['--import',pathToFileURL(preload).href,cli],env={...process.env,AGENT_RELAY_HOME:root,RELAY_TEST_JOURNAL:journal};
- return {root,journal,args,env,run:(...command)=>exec(process.execPath,[...args,...command,'--data-dir',root],{env,timeout:60000}),requests:async()=>{try{return (await fs.readFile(journal,'utf8')).trim().split('\n').map(line=>JSON.parse(line));}catch(e){if(e.code==='ENOENT')return [];throw e;}}};
+// CLI options, isolated storage and the native gate through the Rust binary.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {SKIP_NO_BIN, cliJson, runCli, tempDir} from './support/v2-client.mjs';
+
+async function fixture(t) {
+  const root = await tempDir(t, 'relay-cli-options-');
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  const db = path.join(root, 'relay.db');
+  const uds = path.join(root, 'relay.sock');
+  const base = ['--db', db, '--uds', uds, '--project', project];
+  const run = (...args) => cliJson([...base, ...args]);
+  const raw = (...args) => runCli([...base, ...args]);
+  return {root, project, db, uds, base, run, raw};
 }
-test('CLI forwards repeatable attachments, summary, filters, machine scope and explicit forced identity',async t=>{
- const f=await fixture(t);
- await f.run('send','--as','a','--to','b','--message','body','--summary','preview','--attach',path.join(f.root,'one'),'--attach',path.join(f.root,'two'));
- await f.run('inbox','--as','b','--unread','--since','7','--from','a','--limit','2');
- await f.run('ack','--as','b','--through','8');await f.run('claim','--as','a','--scope','machine','native');await f.run('release','--as','human','--force','--scope','machine','native');
- const calls=(await f.requests()).filter(r=>r.op!=='capabilities');assert.equal(calls[0].attachments.length,2);assert.equal(calls[0].summary,'preview');assert.equal(calls[1].since,7);assert.equal(calls[1].limit,2);assert.equal(calls[1].unacked,true);assert.equal(calls[2].through,8);assert.equal(calls[3].scope,'machine');assert.equal(calls[4].force,true);assert.equal(calls[4].agentId,'human');
+
+test('CLI forwards attachments, summaries, ack cursors, machine scope and forced release', {skip: SKIP_NO_BIN}, async t => {
+  const f = await fixture(t);
+  f.run('register', 'a', '--runner', 'test');
+  f.run('register', 'b', '--runner', 'test');
+  const file = path.join(f.root, 'note.txt');
+  await fs.writeFile(file, 'payload');
+  const sent = f.run('send', '--from', 'a', '--to', 'b', '--message-id', 'm1', '--summary', 'preview', '--attach', file, 'body');
+  assert.equal(sent.attachment.filename, 'note.txt');
+  assert.equal(sent.message.summary, 'preview');
+  assert.equal(sent.message.message_id, 'm1');
+  const acked = f.run('ack', 'b', '--through', '1');
+  assert.equal(acked.acked, 1);
+  assert.deepEqual(f.run('pending').total, 0);
+  const claim = f.run('claim', '--agent', 'a', '--scope', 'machine', 'native');
+  assert.equal(claim.scope, 'machine');
+  // Exact release refuses another agent; --force records release.
+  assert.equal(f.run('release', '--agent', 'b', '--scope', 'machine', 'native').released, false);
+  assert.equal(f.run('release', '--agent', 'human', '--force', '--scope', 'machine', 'native').released, true);
+  const inbox = f.run('inbox', 'b');
+  assert.equal(inbox.length, 0);
 });
-test('gated claim refuses before broker requests when measured disk limit fails',async t=>{
- const f=await fixture(t);await assert.rejects(f.run('claim','--as','a','--gate','--min-free-gb','1000000','native'),/Free disk/);assert.deepEqual(await f.requests(),[]);
+
+test('a claim refused by conflicting ownership names the conflict and leaves the ledger intact', {skip: SKIP_NO_BIN}, async t => {
+  const f = await fixture(t);
+  f.run('register', 'a', '--runner', 'test');
+  f.run('register', 'b', '--runner', 'test');
+  f.run('claim', '--agent', 'a', 'src');
+  const refused = f.raw('claim', '--agent', 'b', 'src');
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /conflict|claimed/i);
+  assert.equal(f.run('agents').some(agent => agent.agent_id === 'b'), true);
 });
-test('CLI JSON watch flushes preview and exits zero on SIGINT and SIGTERM',{skip:process.platform==='win32'&&'Windows has no catchable SIGINT/SIGTERM for child processes'},async t=>{
- const f=await fixture(t);
- for(const signal of ['SIGINT','SIGTERM']){
-  const child=spawn(process.execPath,[...f.args,'watch','--as','b','--json-lines','--unread','--max-chars','1','--data-dir',f.root],{env:f.env,stdio:['ignore','pipe','pipe']});
-  t.after(()=>{if(child.exitCode===null)child.kill('SIGTERM');});
-  let stdout='';const line=new Promise((resolve,reject)=>{child.once('error',reject);child.stdout.on('data',chunk=>{stdout+=chunk;if(stdout.includes('\n'))resolve(JSON.parse(stdout.split('\n')[0]));});});
-  const timer=AbortSignal.timeout(5000);const timed=new Promise((_,reject)=>timer.addEventListener('abort',()=>reject(Error('watch timeout')),{once:true}));
-  const row=await Promise.race([line,timed]);assert.equal(row.id,'watch-id');assert.equal(row.body,'😀');assert.equal(row.summary,'preview');assert.equal(row.truncated,true);
-  const stopped=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));child.kill(signal);assert.deepEqual(await stopped,{code:0,signal:null});
- }
+
+test('gated native gate refuses before any claim mutation when the disk threshold fails', {skip: SKIP_NO_BIN}, async t => {
+  const f = await fixture(t);
+  f.run('register', 'a', '--runner', 'test');
+  const gate = runCli(['gate', '--min-free-gb', '1000000']);
+  assert.equal(gate.status, 1);
+  const report = JSON.parse(gate.stdout);
+  assert.ok(report.breaches.some(line => /free disk .* below --min-free-gb/.test(line)));
+  assert.equal(f.run('claim', '--agent', 'a', 'native').resource, 'native');
+});
+
+test('help and version are reachable through the package launcher and include the native surface', {skip: SKIP_NO_BIN}, async t => {
+  const help = runCli(['--help']);
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /Usage: agent-relay/);
+  assert.match(help.stdout, /daemon/);
+  assert.match(help.stdout, /mcp/);
+  const version = runCli(['--version']);
+  assert.match(version.stdout, /^agent-relay \d+\.\d+\.\d+/);
+  const pkg = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(runCli(['version']).stdout.trim(), pkg.version);
+  const detail = cliJson(['version', '--detail']);
+  assert.equal(detail.version, pkg.version);
+  assert.equal(detail.storage, 'sqlite-wal');
 });

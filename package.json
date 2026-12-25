@@ -12,7 +12,7 @@
   "scripts": {
     "test": "node --test --test-timeout=300000",
     "test:v2": "AGENT_RELAY_BIN=target/release/agent-relay node --test test/v2-cli.test.mjs test/v2-remote.test.mjs test/v2-mcp.test.mjs test/v2-conformance.test.mjs test/team-worker.test.mjs test/dashboard.test.mjs test/dashboard-views.test.mjs test/dashboard-polish.test.mjs test/theme.test.mjs test/site.test.mjs",
-    "start": "node bin/agent-relay.mjs start",
+    "start": "node bin/agent-relay.mjs daemon",
     "clean:macos": "node scripts/clean-macos-files.mjs",
     "deploy:site": "node scripts/deploy-cloudflare.mjs",
     "hooks:install": "git config core.hooksPath .githooks",
@@ -20,19 +20,13 @@
     "release:verify": "npm test && npm run release:check",
     "prepublishOnly": "node scripts/prepublish.mjs"
   },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.3",
-    "cross-spawn": "7.1.2",
-    "immer": "11.2.9",
-    "jsonc-parser": "3.3.1",
-    "smol-toml": "1.9.1",
-    "ws": "8.23.4",
-    "zod": "4.6.7"
-  },
+  "dependencies": {},
+  "optionalDependencies": {},
   "files": [
     "bin",
     "scripts/prepublish.mjs",
-    "lib",
+    "lib/opencode-shim.mjs",
+    "lib/dashboard",
     "docs/*.md",
     "README.md",
     "CHANGELOG.md",

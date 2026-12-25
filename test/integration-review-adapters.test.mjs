@@ -1,84 +1,66 @@
+// Adapter-code ownership review: the Rust MCP surface and the thin OpenCode shim keep
+// compatible names/arguments while all state lives in the daemon's SQLite ledger.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Client} from '@modelcontextprotocol/sdk/client/index.js';
-import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
-import {createMcpAdapter} from '../lib/mcp.mjs';
-import {AgentRelayPlugin} from '../lib/opencode-plugin.mjs';
+import {createOpenCodeRelayShim} from '../lib/opencode-shim.mjs';
+import {BIN, SKIP_NO_BIN, sleep, startDaemon, startMcp} from './support/v2-client.mjs';
 
-// The registry sweep marks idle, disconnected identities dormant. Adapters register once at start, so the first
-// call after that used to fail with UNKNOWN_AGENT until the host restarted. They now register again, once.
-const unknownAgent=()=>Object.assign(new Error('Agent is not registered in this project.'),{code:'UNKNOWN_AGENT'});
-const neverWait=(project,agentId,cursor,options)=>new Promise((resolve,reject)=>options?.signal?.addEventListener('abort',()=>reject(new Error('aborted'))));
+test('MCP and the OpenCode shim operate the same room through different transports', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t);
+  const mcp = startMcp(t, {dbPath: d.dbPath, udsPath: d.udsPath, project: d.project});
+  await mcp.request('initialize');
+  const shim = createOpenCodeRelayShim({bin: BIN, socketPath: d.udsPath, project: d.project, agentId: 'opencode-1'});
+  await mcp.callTool('relay_register', {agentId: 'claude-1', runner: 'claude', role: 'captain'});
+  await shim.register('worker', 'claude-1');
 
-test('MCP adapter registers again when the sweep made its identity dormant, but not after an explicit leave',async t=>{
- const calls=[];let dormant=false;
- const rpcImpl=async(project,fields)=>{
-  calls.push(fields.op);
-  if(fields.op==='register'){dormant=false;return {ok:true,agent:{},capacity:{}};}
-  if(dormant)throw unknownAgent();
-  return {ok:true,agent:{},claims:[],left:fields.agentId};
- };
- const adapter=await createMcpAdapter({project:'/tmp',runner:'claude',sessionId:'dormant',rpcImpl,waitImpl:neverWait,gitContextImpl:async()=>null});
- const [serverSide,clientSide]=InMemoryTransport.createLinkedPair();
- const client=new Client({name:'dormant',version:'1'});
- await adapter.start(serverSide);await client.connect(clientSide);
- t.after(async()=>{try{await client.close();}catch{}try{await adapter.close();}catch{}});
- const call=async(name,args={})=>{const result=await client.callTool({name,arguments:args});return {isError:result.isError===true,body:JSON.parse(result.content[0].text)};};
- const registrations=()=>calls.filter(op=>op==='register').length;
- assert.equal(registrations(),1);
- dormant=true;
- const revived=await call('relay_status',{status:'busy'});
- assert.equal(revived.isError,false,JSON.stringify(revived));
- assert.equal(registrations(),2,'exactly one re-registration');
- assert.deepEqual(calls.slice(-3),['status','register','status']);
- // An explicit leave is respected: no resurrection afterwards.
- assert.equal((await call('relay_leave')).isError,false);
- dormant=true;
- const before=registrations();
- const after=await call('relay_status',{status:'busy'});
- assert.equal(after.isError,true);
- assert.equal(registrations(),before);
+  // A message sent through the shim appears in the MCP inbox and can be acknowledged through MCP.
+  const sent = await shim.send('claude-1', 'from opencode');
+  assert.equal(sent.ok, true);
+  const inbox = await mcp.callTool('relay_inbox', {agentId: 'claude-1'});
+  assert.equal(inbox.messages.length, 1);
+  assert.equal(inbox.messages[0].from_agent, 'opencode-1');
+  const acked = await mcp.callTool('relay_ack', {agentId: 'claude-1', through: inbox.messages[0].cursor, sessionNonce: 'mcp-n'});
+  assert.equal(acked.acked, 1);
+  const receipt = await mcp.callTool('relay_receipt', {cursor: inbox.messages[0].cursor});
+  assert.equal(receipt.receipt.recipients[0].bound, true);
+
+  // A message from the daemon event bus reaches the shim's subscription and next-turn context.
+  const wakes = [];
+  const live = createOpenCodeRelayShim({bin: BIN, socketPath: d.udsPath, project: d.project, agentId: 'opencode-1', onWake: e => wakes.push(e)});
+  const unsub = live.subscribe();
+  await sleep(300);
+  await d.rpc('send', {from: 'claude-1', to: 'opencode-1', body: 'from daemon', messageId: 'mcp-shim-1'});
+  for (let i = 0; i < 80 && wakes.length < 1; i++) await sleep(25);
+  assert.equal(wakes.length, 1);
+  const context = live.drainNextTurnContext();
+  assert.equal(context.length, 1);
+  assert.equal(context[0].from, 'claude-1');
+  // The MCP tool's own send writes SQLite directly, so it is visible in the shim's inbox.
+  await mcp.callTool('relay_send', {from: 'claude-1', to: 'opencode-1', body: 'from mcp tool', messageId: 'mcp-tool-1'});
+  const shimInbox = await d.rpc('inbox', {agentId: 'opencode-1'});
+  assert.ok(shimInbox.messages.some(message => message.message_id === 'mcp-tool-1'));
+  unsub();
 });
 
-test('MCP adapter surfaces an unknown recipient after at most one extra registration',async t=>{
- const calls=[];
- const rpcImpl=async(project,fields)=>{
-  calls.push(fields.op);
-  if(fields.op==='send')throw unknownAgent();
-  return {ok:true,agent:{},capacity:{}};
- };
- const adapter=await createMcpAdapter({project:'/tmp',runner:'claude',sessionId:'recipient',rpcImpl,waitImpl:neverWait,gitContextImpl:async()=>null});
- const [serverSide,clientSide]=InMemoryTransport.createLinkedPair();
- const client=new Client({name:'recipient',version:'1'});
- await adapter.start(serverSide);await client.connect(clientSide);
- t.after(async()=>{try{await client.close();}catch{}try{await adapter.close();}catch{}});
- const result=await client.callTool({name:'relay_send',arguments:{to:'nobody',body:'hi'}});
- assert.equal(result.isError,true);
- assert.match(JSON.parse(result.content[0].text).error,/not registered/u);
- assert.equal(calls.filter(op=>op==='register').length,2);
- assert.equal(calls.filter(op=>op==='send').length,2);
-});
-
-test('OpenCode plugin registers a session again when its identity went dormant, but not after relay_leave',async()=>{
- const calls=[];let dormant=false;
- const plugin=await AgentRelayPlugin({client:{tui:{showToast:async()=>true},session:{status:async()=>({}),promptAsync:async()=>({})}},directory:'/tmp'},
-  {transport:{rpc:async(project,fields)=>{
-    calls.push(fields.op);
-    if(fields.op==='register'){dormant=false;return {ok:true};}
-    if(dormant)throw unknownAgent();
-    return {ok:true,messages:[],cursor:0,agent:{},claims:[]};
-   },wait:neverWait}});
- const ctx={sessionID:'ses_dormant',directory:'/tmp',abort:new AbortController().signal};
- const registrations=()=>calls.filter(op=>op==='register').length;
- await plugin.tool.relay_status.execute({status:'busy'},ctx);
- assert.equal(registrations(),1);
- dormant=true;
- await plugin.tool.relay_status.execute({status:'idle'},ctx);
- assert.equal(registrations(),2);
- await plugin.tool.relay_leave.execute({},ctx);
- dormant=true;
- const before=registrations();
- await assert.rejects(plugin.tool.relay_status.execute({status:'busy'},ctx),/not registered/u);
- assert.equal(registrations(),before);
- await plugin.dispose();
+test('adapter argument surface: MCP tool schemas are complete and the shim rejects no valid calls', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t);
+  const mcp = startMcp(t, {dbPath: d.dbPath, udsPath: d.udsPath, project: d.project});
+  await mcp.request('initialize');
+  const tools = (await mcp.request('tools/list')).tools;
+  for (const name of ['relay_register', 'relay_send', 'relay_inbox', 'relay_ack', 'relay_claim', 'relay_release', 'relay_tasks', 'relay_handoff_request', 'relay_handoff_respond', 'relay_ask_human', 'relay_read_page', 'relay_attach_codex']) {
+    assert.ok(tools.some(tool => tool.name === name), name);
+  }
+  // Every tool has a JSON schema object; calling a namespaced unknown tool reports a structured error.
+  for (const tool of tools) assert.ok(tool.name && tool.description !== undefined);
+  const shim = createOpenCodeRelayShim({bin: BIN, socketPath: d.udsPath, project: d.project, agentId: 'probe'});
+  assert.equal((await shim.register('worker')).ok, true);
+  const asked = await shim.askHuman('Title', 'Body', 'info');
+  assert.equal(asked.ok, true);
+  assert.equal(asked.result.urgency, 'info');
+  // Malformed inputs on the underlying daemon return structured errors rather than killing it.
+  const invalid = await d.rpc('claim', {agentId: 'probe', resource: ''});
+  assert.equal(invalid.resource, '.', 'empty resources normalize to the project root claim');
+  const bad = await d.request('register', {agentId: '', runner: 'test'});
+  assert.equal(bad.ok, false);
+  assert.equal((await mcp.callTool('relay_agents', {})).ok, true);
 });

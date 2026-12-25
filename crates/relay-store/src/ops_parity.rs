@@ -572,6 +572,8 @@ impl RelayStore {
     }
 
     /// Detect git common dir (`repo_common_dir`) for grouping worktrees into one group_id.
+    /// Resolve relative output against the repository path so linked worktrees and the
+    /// main checkout hash the same canonical directory.
     pub fn detect_group(repo_dir: &Path) -> Option<String> {
         let out = Command::new("git")
             .args(["rev-parse", "--git-common-dir"])
@@ -585,7 +587,14 @@ impl RelayStore {
         if raw.is_empty() {
             None
         } else {
-            Some(sha256_hex(raw.as_bytes())[..16].to_string())
+            let raw_path = Path::new(&raw);
+            let absolute = if raw_path.is_absolute() {
+                raw_path.to_path_buf()
+            } else {
+                repo_dir.join(raw_path)
+            };
+            let canonical = std::fs::canonicalize(&absolute).unwrap_or(absolute);
+            Some(sha256_hex(canonical.to_string_lossy().as_bytes())[..16].to_string())
         }
     }
 
