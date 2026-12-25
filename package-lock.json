@@ -11,7 +11,7 @@
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.3",
         "cross-spawn": "7.1.2",
-        "immer": "11.2.9",
+        "immer": "11.2.16",
         "jsonc-parser": "3.3.1",
         "smol-toml": "1.9.1",
         "ws": "8.23.4",
@@ -640,9 +640,9 @@
       }
     },
     "node_modules/immer": {
-      "version": "11.2.9",
-      "resolved": "https://registry.npmjs.org/immer/-/immer-11.2.9.tgz",
-      "integrity": "sha512-IQ4UEtXjZjyefyWjtLEDXUSrF6T2hwjKPi6BIJl3bY/2XXW24d6cNGdXJSBOA/+KNnuiXkZY6DR0C3efolhitA==",
+      "version": "11.2.16",
+      "resolved": "https://registry.npmjs.org/immer/-/immer-11.2.16.tgz",
+      "integrity": "sha512-6bHcAbK1Wi2iAzaFWu7BYJc0h8GZPRjl30oMsdsWMJEdgi/2T3FdNz+q2I+yXRvz6JXG9a1eTCMkdLUYXimp+w==",
       "license": "MIT",
       "funding": {
         "type": "opencollective",
