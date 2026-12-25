@@ -78,12 +78,23 @@ button:active { transform: translateY(1px); }
 .btn-sm { padding: 5px 11px; font-size: 10.5px; }
 code, pre { font-family: var(--font-mono); }
 code { font-size: 12px; padding: 2px 7px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; }
+.cmd-wrap { position: relative; margin-top: 8px; }
+.cmd-wrap pre.cmd { margin-top: 0; }
 pre.cmd {
-  margin: 8px 0 0; padding: 12px 14px; border-radius: 12px;
+  margin: 8px 0 0; padding: 12px 76px 12px 14px; border-radius: 12px;
   background: var(--strip); border: 1px solid var(--line-strong);
   font: 12px/1.55 var(--font-mono); color: var(--ink-soft);
   overflow-x: auto; white-space: pre-wrap; word-break: break-all;
 }
+.copy-btn {
+  position: absolute; top: 8px; right: 8px; z-index: 2;
+  padding: 4px 10px; border-radius: 999px;
+  font: 600 10px/1 var(--font-mono); letter-spacing: .06em; text-transform: uppercase;
+  background: var(--panel); color: var(--ink-soft); border: 1px solid var(--line-strong);
+}
+.copy-btn:hover { border-color: var(--ink); color: var(--ink); }
+.copy-btn[data-state="done"] { border-color: var(--live); color: var(--live-ink); background: var(--live-bg); }
+.copy-btn.inline { position: static; margin-left: 8px; }
 .chip {
   display: inline-flex; align-items: center; gap: 5px;
   font: 500 11px/1.5 var(--font-mono); padding: 2px 9px;
@@ -167,6 +178,22 @@ ul.pts { margin: 0; padding: 0 0 0 18px; color: var(--muted); font-size: 13px; d
     <p class="foot-back"><a href="/">← Back to relay.next-notes.com</a></p>
   </div>
 </div>
+<script>
+(function(){
+  function copyText(t,b){
+    var ok=function(){b.textContent='Copied';b.dataset.state='done';setTimeout(function(){b.textContent='Copy';delete b.dataset.state;},1600);};
+    if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(ok).catch(function(){});return;}
+    try{var a=document.createElement('textarea');a.value=t;a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();document.execCommand('copy');a.remove();ok();}catch(e){}
+  }
+  document.querySelectorAll('pre.cmd').forEach(function(pre){
+    var wrap=document.createElement('div');wrap.className='cmd-wrap';
+    pre.parentNode.insertBefore(wrap,pre);wrap.appendChild(pre);
+    var b=document.createElement('button');b.type='button';b.className='copy-btn';b.textContent='Copy';b.setAttribute('aria-label','Copy command');
+    b.addEventListener('click',function(){copyText(pre.textContent.trim(),b);});
+    wrap.appendChild(b);
+  });
+})();
+</script>
 </body>
 </html>`;
 }
@@ -298,9 +325,64 @@ ${SHARED_FONTS_AND_TOKENS}
 .brand-text { display: grid; line-height: 1.15; }
 .brand-text b { font: 600 14.5px var(--font-sans); letter-spacing: -.02em; }
 .brand-text i { font: normal 10px var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--cyan-ink); margin-top: 2px; }
-.room-pick { display: flex; align-items: center; gap: 8px; }
-.room-pick label { font: 600 10px var(--font-sans); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
-.room-pick select { padding: 7px 14px; font: 500 12.5px var(--font-mono); max-width: 260px; }
+.rooms { position: relative; min-width: 0; max-width: 100%; }
+.rooms summary {
+  list-style: none; display: inline-flex; align-items: center; gap: 10px; cursor: pointer;
+  padding: 7px 14px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--panel);
+  max-width: min(360px, 60vw); transition: border-color .15s, background .15s;
+}
+.rooms summary::-webkit-details-marker { display: none; }
+.rooms summary:hover { border-color: var(--ink); background: var(--panel-2); }
+.rooms .k { font: 600 10px var(--font-sans); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); }
+.rooms .room-name { font: 500 12.5px var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 210px; }
+.rooms .caret { width: 7px; height: 7px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg) translateY(-2px); flex: none; }
+.rooms[open] .caret { transform: rotate(-135deg) translateY(-1px); }
+.rooms-panel {
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 45;
+  width: min(400px, calc(100vw - 24px)); background: var(--panel);
+  border: 1px solid var(--line-strong); border-radius: 18px; box-shadow: var(--shadow-lift); overflow: hidden;
+}
+.rooms-head {
+  margin: 0; padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  border-bottom: 1px solid var(--line); font: 600 10.5px var(--font-mono); text-transform: uppercase; letter-spacing: .1em; color: var(--muted);
+}
+.rooms-search { padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.rooms-search input { width: 100%; padding: 8px 13px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--panel-2); color: var(--ink); font: 12.5px/1.3 var(--font-mono); }
+.rooms-search input:focus { border-color: var(--cyan); outline: none; }
+.projects { max-height: 320px; overflow-y: auto; display: grid; gap: 4px; padding: 8px; }
+.project-choice {
+  width: 100%; display: grid; gap: 3px; text-align: left; padding: 10px 12px; border-radius: 12px;
+  border: 1px solid transparent; background: transparent; text-transform: none; letter-spacing: 0; font-weight: 400;
+}
+.project-choice:hover { background: var(--panel-2); border-color: var(--line-strong); }
+.project-choice[aria-pressed="true"] { background: var(--strip); border-color: var(--cyan); }
+.project-choice strong { font: 600 13px var(--font-mono); color: var(--ink); }
+.project-choice .path { font: 11.5px var(--font-mono); color: var(--muted); }
+.voice-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 38px; height: 38px; padding: 0; border-radius: 999px; flex: 0 0 auto;
+  background: var(--panel); color: var(--ink-soft); border: 1px solid var(--line-strong);
+  user-select: none; -webkit-user-select: none; touch-action: none;
+  transition: border-color .15s, color .15s, background .15s, box-shadow .15s, transform .12s;
+}
+.voice-btn:hover { border-color: var(--cyan); color: var(--cyan-ink); }
+.voice-btn.recording {
+  background: var(--alert-bg); color: var(--alert-ink); border-color: var(--alert);
+  box-shadow: 0 0 0 4px rgba(255,106,88,.25); transform: scale(1.06);
+  animation: mic-pulse 1.1s ease-in-out infinite;
+}
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 3px rgba(255,106,88,.28); }
+  50% { box-shadow: 0 0 0 7px rgba(255,106,88,.12); }
+}
+.voice-live {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 14px; border-radius: 12px; background: var(--strip); border: 1px solid var(--alert);
+  font: 12.5px/1.45 var(--font-mono); color: var(--ink);
+}
+.voice-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--alert); flex: none; animation: mic-dot 1s ease-in-out infinite; }
+@keyframes mic-dot { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+.voice-live .voice-interim { color: var(--muted); font-style: italic; }
 .bar-end { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .zulu { font: 500 13px var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .conn { display: inline-flex; align-items: center; gap: 7px; font: 600 10.5px var(--font-sans); letter-spacing: .12em; text-transform: uppercase; color: var(--live-ink); }
@@ -395,10 +477,14 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
       <span class="brand-mark"><img src="/assets/logo.svg" alt=""></span>
       <span class="brand-text"><b>Agent Relay</b><i>Cloud Tower</i></span>
     </a>
-    <div class="room-pick">
-      <label for="roomSelect">Room</label>
-      <select id="roomSelect"><option value="">No rooms yet</option></select>
-    </div>
+    <details id="rooms-menu" class="rooms">
+      <summary><span class="k">Room</span><span id="room-name" class="room-name">No rooms yet</span><span class="caret" aria-hidden="true"></span></summary>
+      <div class="rooms-panel">
+        <p class="rooms-head"><span>Workspace rooms</span><span id="projects-count">0 rooms</span></p>
+        <div class="rooms-search"><input id="rooms-search" type="search" placeholder="Search rooms..." autocomplete="off" aria-label="Search workspace rooms"></div>
+        <div id="projects" class="projects"><p class="empty">No rooms yet.</p></div>
+      </div>
+    </details>
     <div class="bar-end">
       <span class="zulu" id="zulu">--:--:-- UTC</span>
       <span class="conn" id="connPill">Isolated</span>
@@ -495,9 +581,11 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
         <form id="msgForm" style="display:grid;gap:10px">
           <div class="row">
             <input id="msgTo" type="text" placeholder="Recipient (* for broadcast or agent-id)" value="*" style="max-width:260px">
+            <button id="msgVoiceBtn" class="voice-btn" type="button" aria-label="Hold to dictate message" title="Hold to record voice, release to finish"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></button>
             <button type="submit" class="btn-primary">Send Message</button>
           </div>
-          <textarea id="msgBody" rows="3" placeholder="Coordinate with your local, cloud, or team agents..."></textarea>
+          <textarea id="msgBody" rows="3" placeholder="Coordinate with your local, cloud, or team agents (or hold mic to dictate)..."></textarea>
+          <div id="msgVoiceLive" class="voice-live" role="status" aria-live="polite" hidden></div>
         </form>
       </section>
       <section class="panel">
@@ -611,7 +699,53 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
   const ORIGIN = ${JSON.stringify(origin)};
   const TENANT_ID = ${JSON.stringify(tenantId)};
   const LOGIN = ${JSON.stringify(login)};
-  const state = { overview: null, activeRoom: '', snapshot: null };
+  const state = { overview: null, activeRoom: '', roomQ: '', snapshot: null };
+
+  function copyText(text, btn) {
+    const done = () => {
+      if (btn) {
+        const prev = btn.dataset.origLabel || btn.textContent;
+        btn.dataset.origLabel = prev;
+        btn.textContent = 'Copied';
+        btn.dataset.state = 'done';
+        setTimeout(() => { btn.textContent = prev; delete btn.dataset.state; }, 1600);
+      }
+      toast('Copied to clipboard');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(() => toast('Copy failed', true));
+      return;
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      done();
+    } catch { toast('Copy failed', true); }
+  }
+
+  function attachCmdCopyButtons() {
+    document.querySelectorAll('pre.cmd').forEach((pre) => {
+      if (pre.dataset.hasCopy) return;
+      pre.dataset.hasCopy = '1';
+      const wrap = document.createElement('div');
+      wrap.className = 'cmd-wrap';
+      pre.parentNode.insertBefore(wrap, pre);
+      wrap.appendChild(pre);
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'copy-btn';
+      b.textContent = 'Copy';
+      b.setAttribute('aria-label', 'Copy snippet');
+      b.addEventListener('click', () => copyText(pre.textContent.trim(), b));
+      wrap.appendChild(b);
+    });
+  }
 
   const $ = (id) => document.getElementById(id);
   const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -678,17 +812,37 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
     return data;
   }
 
+  function renderRoomMenu() {
+    const rooms = (state.overview && state.overview.rooms) || [];
+    const q = (state.roomQ || '').trim().toLowerCase();
+    const shown = q
+      ? rooms.filter((r) => [r.room_alias, r.display_name, r.team_id, r.machine_id, r.mode].some((v) => String(v || '').toLowerCase().includes(q)))
+      : rooms;
+    const active = rooms.find((r) => r.room_alias === state.activeRoom);
+    $('room-name').textContent = active ? ((active.mode === 'shared' ? '[TEAM] ' : '') + (active.display_name || active.room_alias)) : (rooms.length ? 'Choose a room' : 'No rooms yet');
+    $('projects-count').textContent = q ? (shown.length + ' of ' + rooms.length + ' room' + (rooms.length === 1 ? '' : 's')) : (rooms.length + ' room' + (rooms.length === 1 ? '' : 's'));
+    const list = $('projects');
+    if (!rooms.length) { list.innerHTML = '<p class="empty">No rooms yet. Create a Team Room or connect your local daemon.</p>'; return; }
+    if (!shown.length) { list.innerHTML = '<p class="empty">No rooms match "' + escHtml(state.roomQ.trim()) + '".</p>'; return; }
+    list.innerHTML = shown.map((r) => {
+      const label = r.display_name || r.room_alias;
+      const sub = r.mode === 'shared' ? ('TEAM · ' + (r.team_id || 'shared')) : ('LOCAL · ' + (r.machine_id || 'daemon'));
+      const pressed = r.room_alias === state.activeRoom ? 'true' : 'false';
+      return '<button type="button" class="project-choice" data-pick-room="' + escHtml(r.room_alias) + '" aria-pressed="' + pressed + '"><strong>' + escHtml(label) + '</strong><span class="path">' + escHtml(sub) + ' · ' + (r.online ? 'online' : 'offline') + '</span></button>';
+    }).join('');
+  }
+
   async function loadOverview() {
     try {
       const data = await api('/api/cloud/overview');
       state.overview = data;
-      renderOverview();
       if (!state.activeRoom && data.rooms.length) {
         state.activeRoom = data.rooms[0].room_alias;
-        $('roomSelect').value = state.activeRoom;
       }
+      renderOverview();
       if (state.activeRoom) await loadRoomSnapshot(state.activeRoom);
     } catch (err) {
+      $('ov-rooms').innerHTML = '<p class="empty">Could not load workspace (' + escHtml(err.message) + '). <button type="button" class="btn-sm" data-retry-overview style="margin-left:8px">Retry</button></p>';
       toast(err.message, true);
     }
   }
@@ -712,13 +866,7 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
     $('cnt-grants').textContent = activeGrants.length;
     $('cnt-teams').textContent = teamRooms.length;
 
-    // Room dropdown
-    const sel = $('roomSelect');
-    const prev = state.activeRoom;
-    sel.innerHTML = d.rooms.length
-      ? d.rooms.map((r) => '<option value="' + escHtml(r.room_alias) + '">' + (r.mode === 'shared' ? '[TEAM] ' : '[LOCAL] ') + escHtml(r.display_name || r.room_alias) + '</option>').join('')
-      : '<option value="">No rooms yet</option>';
-    if (prev && d.rooms.some((r) => r.room_alias === prev)) sel.value = prev;
+    renderRoomMenu();
 
     // Overview rooms
     $('ov-rooms').innerHTML = d.rooms.length
@@ -832,15 +980,51 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
     }
   }
 
-  $('roomSelect').addEventListener('change', (e) => loadRoomSnapshot(e.target.value));
+  const roomsMenu = $('rooms-menu');
+  const roomsSearch = $('rooms-search');
+  if (roomsSearch) {
+    roomsSearch.addEventListener('input', () => {
+      state.roomQ = roomsSearch.value;
+      renderRoomMenu();
+    });
+    roomsSearch.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && roomsMenu) roomsMenu.open = false;
+      else if (ev.key === 'Enter') {
+        const first = $('projects').querySelector('.project-choice');
+        if (first) { ev.preventDefault(); first.click(); }
+      }
+    });
+  }
+  if (roomsMenu) {
+    roomsMenu.addEventListener('toggle', () => {
+      if (roomsMenu.open) { if (roomsSearch) { roomsSearch.focus(); roomsSearch.select(); } }
+      else if (state.roomQ) { state.roomQ = ''; if (roomsSearch) roomsSearch.value = ''; renderRoomMenu(); }
+    });
+  }
   $('refreshBtn').addEventListener('click', loadOverview);
   $('reloadMsgsBtn').addEventListener('click', () => loadRoomSnapshot(state.activeRoom));
 
   document.addEventListener('click', async (e) => {
+    if (roomsMenu && roomsMenu.open && !roomsMenu.contains(e.target)) roomsMenu.open = false;
+    if (e.target.closest('[data-retry-overview]')) { loadOverview(); return; }
+    const copyValBtn = e.target.closest('[data-copy-value]');
+    if (copyValBtn) { copyText(copyValBtn.dataset.copyValue, copyValBtn); return; }
+    const pickBtn = e.target.closest('[data-pick-room]');
+    if (pickBtn) {
+      const alias = pickBtn.dataset.pickRoom;
+      state.activeRoom = alias;
+      state.roomQ = '';
+      if (roomsSearch) roomsSearch.value = '';
+      if (roomsMenu) roomsMenu.open = false;
+      renderRoomMenu();
+      await loadRoomSnapshot(alias);
+      return;
+    }
     const openBtn = e.target.closest('[data-open-room]');
     if (openBtn) {
       const alias = openBtn.dataset.openRoom;
-      $('roomSelect').value = alias;
+      state.activeRoom = alias;
+      renderRoomMenu();
       await loadRoomSnapshot(alias);
       showView('messages');
       return;
@@ -865,8 +1049,10 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
         const box = $('inviteResult');
         box.hidden = false;
         box.innerHTML = '<div class="code-box">One-Time Invite (' + escHtml(res.role) + ' · ' + escHtml(inviteTeam) + '/' + escHtml(inviteRoom) + ')<br>' +
-          '<span style="font-size:12.5px;font-weight:500">URL: ' + escHtml(res.invite_url) + '</span><br>' +
-          '<span style="font-size:12.5px;font-weight:500">Token: ' + escHtml(res.invite_token) + '</span></div>';
+          '<span style="font-size:12.5px;font-weight:500">URL: ' + escHtml(res.invite_url) + '</span>' +
+          '<button type="button" class="copy-btn inline" data-copy-value="' + escHtml(res.invite_url) + '">Copy URL</button><br>' +
+          '<span style="font-size:12.5px;font-weight:500">Token: ' + escHtml(res.invite_token) + '</span>' +
+          '<button type="button" class="copy-btn inline" data-copy-value="' + escHtml(res.invite_token) + '">Copy Token</button></div>';
         toast('One-time invite created for ' + inviteTeam + '/' + inviteRoom);
       } catch (err) { toast(err.message, true); }
       return;
@@ -886,6 +1072,73 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
       } catch (err) { toast(err.message, true); }
     }
   });
+
+  function bindHoldToRecordVoice(btn, inputEl, liveEl) {
+    if (!btn || !inputEl) return;
+    let rec = null, holding = false, baseText = '', finalText = '';
+    function renderLive(fin, interim) {
+      if (!liveEl) return;
+      liveEl.hidden = false;
+      if (!fin && !interim) { liveEl.innerHTML = '<span class="voice-dot"></span><span>Listening... release to finish</span>'; return; }
+      liveEl.innerHTML = '<span class="voice-dot"></span><span>' + escHtml(fin) + (interim ? ' <span class="voice-interim">' + escHtml(interim) + '</span>' : '') + '</span>';
+    }
+    function startRec(ev) {
+      if (holding) return;
+      if (ev && ev.type === 'pointerdown' && ev.button > 0) return;
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR) { toast('Browser SpeechRecognition unavailable; use OS dictation.', true); return; }
+      if (ev && ev.preventDefault) ev.preventDefault();
+      holding = true;
+      baseText = inputEl.value.trim();
+      finalText = '';
+      btn.classList.add('recording');
+      btn.setAttribute('aria-pressed', 'true');
+      renderLive('', '');
+      try { if (ev && ev.pointerId !== undefined && btn.setPointerCapture) btn.setPointerCapture(ev.pointerId); } catch {}
+      rec = new SR();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = navigator.language || 'en-US';
+      rec.onresult = (e) => {
+        let fin = '', interim = '';
+        for (let i = 0; i < e.results.length; i++) {
+          const txt = e.results[i][0].transcript;
+          if (e.results[i].isFinal) fin += txt;
+          else interim += txt;
+        }
+        finalText = fin.trim();
+        inputEl.value = [baseText, finalText, interim.trim()].filter(Boolean).join(' ');
+        renderLive(finalText, interim.trim());
+      };
+      rec.onerror = (e) => {
+        if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Voice error: ' + e.error, true);
+        stopRec();
+      };
+      rec.onend = () => {
+        if (!holding) {
+          btn.classList.remove('recording');
+          btn.setAttribute('aria-pressed', 'false');
+          if (liveEl) setTimeout(() => { if (!holding) liveEl.hidden = true; }, 900);
+        }
+      };
+      try { rec.start(); } catch { stopRec(); }
+    }
+    function stopRec() {
+      if (!holding) return;
+      holding = false;
+      btn.classList.remove('recording');
+      btn.setAttribute('aria-pressed', 'false');
+      if (rec) { try { rec.stop(); } catch {} rec = null; }
+      if (liveEl) setTimeout(() => { if (!holding) liveEl.hidden = true; }, 900);
+      inputEl.focus();
+    }
+    btn.addEventListener('pointerdown', startRec);
+    btn.addEventListener('pointerup', stopRec);
+    btn.addEventListener('pointercancel', stopRec);
+    btn.addEventListener('keydown', (ev) => { if ((ev.key === ' ' || ev.key === 'Enter') && !ev.repeat) startRec(ev); });
+    btn.addEventListener('keyup', (ev) => { if (ev.key === ' ' || ev.key === 'Enter') stopRec(); });
+  }
+  bindHoldToRecordVoice($('msgVoiceBtn'), $('msgBody'), $('msgVoiceLive'));
 
   $('msgForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -912,7 +1165,7 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
       const res = await api('/api/cloud/pair', { method: 'POST', body: JSON.stringify({ rooms, tier }) });
       const box = $('pairResult');
       box.hidden = false;
-      box.innerHTML = '<div class="code-box">Pairing Code: ' + escHtml(res.code) + '<br><span style="font-size:12px;font-weight:500">Rooms: ' + escHtml(res.allowedRooms.join(', ')) + ' · Tier: ' + escHtml(res.tier) + ' · Expires: ' + escHtml(res.expiresAt.slice(11, 19)) + ' UTC</span></div>';
+      box.innerHTML = '<div class="code-box">Pairing Code: ' + escHtml(res.code) + '<button type="button" class="copy-btn inline" data-copy-value="' + escHtml(res.code) + '">Copy Code</button><br><span style="font-size:12px;font-weight:500">Rooms: ' + escHtml(res.allowedRooms.join(', ')) + ' · Tier: ' + escHtml(res.tier) + ' · Expires: ' + escHtml(res.expiresAt.slice(11, 19)) + ' UTC</span></div>';
       toast('Pairing code minted');
       await loadOverview();
     } catch (err) { toast(err.message, true); }
@@ -956,6 +1209,7 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
     } catch (err) { toast(err.message, true); }
   });
 
+  attachCmdCopyButtons();
   showView(location.hash.slice(1) || 'overview');
   loadOverview();
 })();

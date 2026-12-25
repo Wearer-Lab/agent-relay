@@ -2486,7 +2486,7 @@ pub async fn run_daemon(
         let origin = format!("{scheme}://{http_addr}");
         if e.kind() == std::io::ErrorKind::AddrInUse {
             anyhow::anyhow!(
-                "address {origin}/ is already in use (dashboard: {origin}/, PWA: {origin}/pwa — or pass --http 127.0.0.1:<port>)"
+                "address {origin}/ is already in use (dashboard: {origin}/, PWA: {origin}/pwa; stop the existing process with 'pkill -f agent-relay' or pass --http 127.0.0.1:<port>)"
             )
         } else {
             anyhow::anyhow!("failed to bind {origin}/: {e}")

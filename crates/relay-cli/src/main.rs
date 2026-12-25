@@ -169,6 +169,9 @@ fn build_daemon_args(
     uds: &Path,
     http: Option<SocketAddr>,
     control: bool,
+    hub: Option<&str>,
+    machine_id: Option<&str>,
+    hub_token: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec![
         "--db".to_string(),
@@ -183,6 +186,18 @@ fn build_daemon_args(
     }
     if control {
         args.push("--control".to_string());
+    }
+    if let Some(h) = hub {
+        args.push("--hub".to_string());
+        args.push(h.to_string());
+    }
+    if let Some(m) = machine_id {
+        args.push("--machine-id".to_string());
+        args.push(m.to_string());
+    }
+    if let Some(t) = hub_token {
+        args.push("--hub-token".to_string());
+        args.push(t.to_string());
     }
     args
 }
@@ -213,7 +228,7 @@ fn spawn_detached(program: &str, args: &[String], log_path: &Path) -> anyhow::Re
 #[command(
     name = "agent-relay",
     version,
-    about = "Agent Relay v2 — Rust + SQLite WAL + UDS/WS + Cloudflare Team Cloud"
+    about = "Agent Relay v2: Rust + SQLite WAL + UDS/WS + Cloudflare Team Cloud"
 )]
 struct Cli {
     /// Path to relay.db
@@ -518,6 +533,15 @@ enum Commands {
         /// Local subdomain name for portless (<name>.localhost)
         #[arg(long, default_value = "relay")]
         name: String,
+        /// Optional public Hub URL (e.g. relay.next-notes.com) to bridge local rooms to Cloud
+        #[arg(long, env = "AGENT_RELAY_HUB")]
+        hub: Option<String>,
+        /// Machine identifier advertised to the public Hub
+        #[arg(long, env = "AGENT_RELAY_MACHINE_ID")]
+        machine_id: Option<String>,
+        /// Optional daemon token for authenticating with the public Hub
+        #[arg(long, env = "AGENT_RELAY_HUB_TOKEN")]
+        hub_token: Option<String>,
     },
     /// View, update, or acknowledge the room bulletin
     Bulletin {
@@ -1403,6 +1427,9 @@ async fn main() -> anyhow::Result<()> {
             foreground,
             no_portless,
             name,
+            hub,
+            machine_id,
+            hub_token,
         } => {
             let loopback_origin = format!("http://{http}");
             let portless_https = format!("https://{name}.localhost");
@@ -1433,13 +1460,42 @@ async fn main() -> anyhow::Result<()> {
                     if let Some((prog, mut args)) = find_portless_cmd() {
                         args.push(name);
                         args.push(self_exe);
-                        args.extend(build_daemon_args(&cli.db, &cli.uds, None, control));
+                        args.extend(build_daemon_args(
+                            &cli.db,
+                            &cli.uds,
+                            None,
+                            control,
+                            hub.as_deref(),
+                            machine_id.as_deref(),
+                            hub_token.as_deref(),
+                        ));
                         let status = Command::new(&prog).args(&args).status()?;
                         if !status.success() {
                             std::process::exit(status.code().unwrap_or(1));
                         }
                         return Ok(());
                     }
+                }
+                if let Some(hub_url) = hub {
+                    let mid = machine_id.unwrap_or_else(default_machine_id);
+                    let tok = load_or_create_hub_token(&cli.db, hub_token)?;
+                    let host = System::host_name().unwrap_or_else(|| mid.clone());
+                    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+                    let bridge_store = RelayStore::open(&cli.db)?;
+                    tokio::spawn(async move {
+                        if let Err(e) = relay_daemon::hub_bridge::run_hub_bridge(
+                            &hub_url,
+                            &mid,
+                            &tok,
+                            &host,
+                            &platform,
+                            bridge_store,
+                        )
+                        .await
+                        {
+                            eprintln!("hub bridge stopped: {e}");
+                        }
+                    });
                 }
                 relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
                 return Ok(());
@@ -1456,7 +1512,15 @@ async fn main() -> anyhow::Result<()> {
                     let mut args = prefix_args;
                     args.push(name.clone());
                     args.push(self_exe.clone());
-                    args.extend(build_daemon_args(&cli.db, &cli.uds, None, control));
+                    args.extend(build_daemon_args(
+                        &cli.db,
+                        &cli.uds,
+                        None,
+                        control,
+                        hub.as_deref(),
+                        machine_id.as_deref(),
+                        hub_token.as_deref(),
+                    ));
                     let mut child = spawn_detached(&prog, &args, &log_path)?;
                     let pid = child.id();
                     for _ in 0..40 {
@@ -1466,6 +1530,9 @@ async fn main() -> anyhow::Result<()> {
                                 println!("Agent Relay dashboard started in background (portless):");
                                 println!("  Dashboard: {}", format_dashboard_url(candidate));
                                 println!("  PWA:       {candidate}/pwa");
+                                if let Some(ref h) = hub {
+                                    println!("  Cloud Hub: {h}");
+                                }
                                 println!("  PID:       {pid}");
                                 println!("  Log:       {}", log_path.display());
                                 return Ok(());
@@ -1487,7 +1554,15 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
 
-            let direct_args = build_daemon_args(&cli.db, &cli.uds, Some(http), control);
+            let direct_args = build_daemon_args(
+                &cli.db,
+                &cli.uds,
+                Some(http),
+                control,
+                hub.as_deref(),
+                machine_id.as_deref(),
+                hub_token.as_deref(),
+            );
             let mut child = spawn_detached(&self_exe, &direct_args, &log_path)?;
             let pid = child.id();
             for _ in 0..34 {
@@ -1503,6 +1578,9 @@ async fn main() -> anyhow::Result<()> {
             println!("Agent Relay dashboard started in background:");
             println!("  Dashboard: {}", format_dashboard_url(&friendly));
             println!("  PWA:       {friendly}/pwa");
+            if let Some(ref h) = hub {
+                println!("  Cloud Hub: {h}");
+            }
             println!("  Loopback:  {loopback_origin}/");
             println!("  PID:       {pid}");
             println!("  Log:       {}", log_path.display());

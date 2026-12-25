@@ -25,6 +25,7 @@
     <summary><span class="k">Project</span><span id="room-name" class="room-name">Scanning…</span><span class="caret" aria-hidden="true"></span></summary>
     <div class="rooms-panel">
       <p class="rooms-head"><span>Project rooms on this broker</span><span id="projects-count">Discovering rooms…</span></p>
+      <div class="rooms-search"><input id="rooms-search" type="search" placeholder="Search rooms..." autocomplete="off" aria-label="Search project rooms"></div>
       <div id="projects" class="projects"><p class="empty">Loading rooms…</p></div>
     </div>
   </details>
@@ -139,9 +140,11 @@
       <div class="control-row">
         <label class="field"><span class="sr-only">Target agent ID</span><input id="nudgeTarget" type="text" placeholder="Agent ID (or *)"></label>
         <label class="field grow"><span class="sr-only">Instruction</span><input id="nudgeMsg" type="text" placeholder="Nudge, pause, or handoff instruction"></label>
+        <button id="nudgeVoiceBtn" class="voice-btn" type="button" aria-label="Hold to dictate instruction" title="Hold to record voice, release to finish"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></button>
         <button id="nudgeBtn" class="btn-primary" type="button">Nudge</button>
         <button id="pauseBtn" class="btn-warn" type="button">Pause</button>
       </div>
+      <div id="voiceLiveNudge" class="voice-live" role="status" aria-live="polite" hidden></div>
       <div id="agent-quick-chips" class="chips" style="margin-top:10px"></div>
     </section>
 
@@ -165,10 +168,11 @@
       </div>
       <div class="control-row">
         <label class="field"><span class="sr-only">Escalation ID</span><input id="escId" type="text" placeholder="Escalation ID"></label>
-        <label class="field grow"><span class="sr-only">Reply message</span><input id="escResp" type="text" placeholder="Reply (or use voice dictation)"></label>
-        <button id="voiceBtn" type="button" title="OS/Browser Dictation">Mic</button>
+        <label class="field grow"><span class="sr-only">Reply message</span><input id="escResp" type="text" placeholder="Reply (or hold mic to dictate)"></label>
+        <button id="voiceBtn" class="voice-btn" type="button" aria-label="Hold to dictate reply" title="Hold to record voice, release to finish"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></button>
         <button id="sendResp" class="btn-primary" type="button">Reply</button>
       </div>
+      <div id="voiceLiveEsc" class="voice-live" role="status" aria-live="polite" hidden></div>
     </section>
 
     <div id="inbox" class="inbox-list"><p class="empty">All quiet. No open human escalations.</p></div>
@@ -265,7 +269,7 @@
           <label class="field grow"><span class="sr-only">Branch</span><input id="diffBranch" type="text" placeholder="Branch (e.g. HEAD)" value="HEAD"></label>
           <button id="diffBtn" class="btn-primary" type="button">Inspect Diff</button>
         </div>
-        <pre id="branchDiff" class="diff-box" hidden></pre>
+        <div class="diff-wrap"><button id="copyBranchDiff" type="button" class="copy-btn" hidden>Copy</button><pre id="branchDiff" class="diff-box" hidden></pre></div>
       </section>
     </div>
 

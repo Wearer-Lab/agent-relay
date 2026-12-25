@@ -61,6 +61,60 @@
     });
   }
 
+  // ---- copy buttons on every terminal / code block across the site -----------
+  (function () {
+    var COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    function copyPlain(text, onDone) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { onDone(true); }, function () { fallbackCopy(text, onDone); });
+      } else {
+        fallbackCopy(text, onDone);
+      }
+    }
+    function fallbackCopy(text, onDone) {
+      var ta = doc.createElement('textarea');
+      ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:-100px;opacity:0';
+      doc.body.appendChild(ta); ta.select();
+      var ok = false;
+      try { ok = doc.execCommand('copy'); } catch (e) {}
+      doc.body.removeChild(ta);
+      onDone(ok);
+    }
+    function extractCode(pre) {
+      var raw = (pre.textContent || '').replace(/\r\n/g, '\n').trim();
+      var lines = raw.split('\n');
+      var hasPrompt = lines.some(function (l) { return /^\s*\$\s+/.test(l); });
+      if (!hasPrompt) return raw;
+      var cmds = lines
+        .filter(function (l) { return /^\s*\$\s+/.test(l); })
+        .map(function (l) { return l.replace(/^\s*\$\s+/, ''); });
+      return cmds.length ? cmds.join('\n') : raw;
+    }
+    $$('.term').forEach(function (term) {
+      var bar = $('.term-bar', term), pre = $('pre', term);
+      if (!bar || !pre || $('.term-copy', bar)) return;
+      var btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = 'term-copy';
+      btn.setAttribute('aria-label', 'Copy snippet');
+      btn.innerHTML = COPY_ICON + '<span class="lbl">Copy</span>';
+      var t;
+      btn.addEventListener('click', function () {
+        var text = extractCode(pre);
+        copyPlain(text, function (ok) {
+          btn.dataset.state = ok ? 'done' : 'idle';
+          btn.querySelector('.lbl').textContent = ok ? 'Copied' : 'Failed';
+          clearTimeout(t);
+          t = setTimeout(function () {
+            btn.dataset.state = 'idle';
+            btn.querySelector('.lbl').textContent = 'Copy';
+          }, 2000);
+        });
+      });
+      bar.appendChild(btn);
+    });
+  })();
+
   // ---- dashboard view tabs ---------------------------------------------------
   var tablist = $('.views');
   if (tablist) {

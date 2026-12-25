@@ -1,4 +1,4 @@
-/* Agent Relay — "Intelligence Designed To Evolve" design system.
+/* Agent Relay: "Intelligence Designed To Evolve" design system.
    A black canvas, floating white pills, a pixel display face and a quiet sans.
    One stylesheet, six pages: every reference is relative so the site works
    under the /agent-relay/ subpath and from any local server. */
@@ -324,6 +324,10 @@ code { font-size: .88em; padding: 2px 7px; border-radius: 7px; background: rgba(
 .term-bar { display: flex; gap: 6px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--term-dim); font-size: 11px; letter-spacing: .08em; }
 .term-bar i { width: 9px; height: 9px; border-radius: 50%; background: #2f2f33; }
 .term-bar span { margin-left: 6px; }
+.term-copy { margin-left: auto; appearance: none; display: inline-flex; align-items: center; gap: 5px; background: transparent; border: 1px solid rgba(255, 255, 255, .18); color: var(--term-ink); border-radius: 999px; font: 500 11px/1 var(--font-sans); letter-spacing: .02em; padding: 5px 10px; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
+.term-copy:hover { background: rgba(255, 255, 255, .1); border-color: rgba(255, 255, 255, .42); }
+.term-copy[data-state="done"] { color: var(--term-ok); border-color: var(--term-ok); }
+.term-copy svg { width: 13px; height: 13px; flex: none; }
 .term pre { margin: 0; padding: 16px 18px 18px; overflow-x: auto; font-size: 13px; line-height: 1.75; color: var(--term-ink); }
 .term .c { color: var(--term-dim); } .term .a { color: var(--term-acc); } .term .g { color: var(--term-ok); } .term .r { color: var(--alert-ink); }
 .term .p { color: var(--term-acc); user-select: none; }
