@@ -255,6 +255,24 @@ test('moving the origin moves every file, and no page is left behind',async()=>{
  for(const page of await walk(path.join(copy,'site')))assert.ok(listed.has(page),`${page} is not in the move list`);
 });
 
+test('the site does not advertise unconfigured Google OAuth while GitHub sign-in remains available',async()=>{
+ const home=await readFile(path.join(site,'index.html'),'utf8');
+ assert.match(home,/Continue with GitHub/);
+ assert.match(home,/https:\/\/relay\.next-notes\.com\/auth\/github/);
+ assert.match(home,/https:\/\/relay\.next-notes\.com\/login/);
+ for(const page of PAGES){
+  const source=await readFile(path.join(site,page),'utf8');
+  assert.doesNotMatch(source,/auth\/google/i,`${page} links to Google OAuth unconditionally`);
+  assert.doesNotMatch(source,/Continue with Google/i,`${page} promises Google sign-in unconditionally`);
+  assert.doesNotMatch(source,/GitHub (?:or|and) Google/i,`${page} copy promises Google sign-in unconditionally`);
+ }
+ const app=await readFile(path.join(site,'app.js'),'utf8');
+ assert.match(app,/team-pop-gh/);
+ assert.doesNotMatch(app,/auth\/google/i);
+ assert.doesNotMatch(app,/Continue with Google/i);
+ assert.doesNotMatch(app,/team-pop-gg/);
+});
+
 test('site assets stay small (under 3 MB) and screenshots exist for both themes',async()=>{
  const dir=path.join(site,'assets');let total=0;
  for(const name of await readdir(dir)){const info=await stat(path.join(dir,name));if(info.isFile())total+=info.size;}

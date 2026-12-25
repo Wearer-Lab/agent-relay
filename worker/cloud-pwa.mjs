@@ -106,7 +106,7 @@ pre.cmd {
 .chip.alert { color: var(--alert-ink); border-color: var(--alert); background: var(--alert-bg); }
 `;
 
-export function renderLoginPage({ origin, nextPath = '', githubEnabled = true, googleEnabled = false }) {
+export function renderLoginPage({ origin, nextPath = '', githubEnabled = false, googleEnabled = false }) {
   const nextQuery = nextPath ? `?next=${encodeURIComponent(nextPath)}` : '';
   return `<!doctype html>
 <html lang="en" data-theme="dark">
@@ -157,7 +157,7 @@ ul.pts { margin: 0; padding: 0 0 0 18px; color: var(--muted); font-size: 13px; d
         <h1 id="cloud-h">Sign in to Cloud</h1>
         <p>Get your own isolated workspace at <code>${esc(origin)}/u/&lt;id&gt;</code> with the full Command Center PWA, external agent bridge, and room-by-room Team collaboration.</p>
         ${githubEnabled ? `<a class="cta" href="/auth/github${nextQuery}">Continue with GitHub</a>` : ''}
-        ${googleEnabled ? `<a class="cta alt" href="/auth/google${nextQuery}">Continue with Google</a>` : `<a class="cta alt" href="/auth/google${nextQuery}">Continue with Google</a>`}
+        ${googleEnabled ? `<a class="cta alt" href="/auth/google${nextQuery}">Continue with Google</a>` : ''}
         <ul class="pts">
           <li>Physically isolated SQLite Durable Object per account (<code>u:&lt;id&gt;</code>)</li>
           <li>HKDF-SHA256 + AES-256-GCM encryption at rest</li>
@@ -362,7 +362,7 @@ ${SHARED_FONTS_AND_TOKENS}
   display: inline-flex; align-items: center; justify-content: center;
   width: 38px; height: 38px; padding: 0; border-radius: 999px; flex: 0 0 auto;
   background: var(--panel); color: var(--ink-soft); border: 1px solid var(--line-strong);
-  user-select: none; -webkit-user-select: none; touch-action: none;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; -webkit-tap-highlight-color: transparent;
   transition: border-color .15s, color .15s, background .15s, box-shadow .15s, transform .12s;
 }
 .voice-btn:hover { border-color: var(--cyan); color: var(--cyan-ink); }
@@ -694,6 +694,7 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
 </div>
 <div id="toast" class="toast" hidden></div>
 
+<script src="/assets/voice.js"></script>
 <script>
 (function() {
   const ORIGIN = ${JSON.stringify(origin)};
@@ -1077,72 +1078,11 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
     }
   });
 
-  function bindHoldToRecordVoice(btn, inputEl, liveEl) {
-    if (!btn || !inputEl) return;
-    let rec = null, holding = false, baseText = '', finalText = '';
-    function renderLive(fin, interim) {
-      if (!liveEl) return;
-      liveEl.hidden = false;
-      if (!fin && !interim) { liveEl.innerHTML = '<span class="voice-dot"></span><span>Listening... release to finish</span>'; return; }
-      liveEl.innerHTML = '<span class="voice-dot"></span><span>' + escHtml(fin) + (interim ? ' <span class="voice-interim">' + escHtml(interim) + '</span>' : '') + '</span>';
-    }
-    function startRec(ev) {
-      if (holding) return;
-      if (ev && ev.type === 'pointerdown' && ev.button > 0) return;
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) { toast('Browser SpeechRecognition unavailable; use OS dictation.', true); return; }
-      if (ev && ev.preventDefault) ev.preventDefault();
-      holding = true;
-      baseText = inputEl.value.trim();
-      finalText = '';
-      btn.classList.add('recording');
-      btn.setAttribute('aria-pressed', 'true');
-      renderLive('', '');
-      try { if (ev && ev.pointerId !== undefined && btn.setPointerCapture) btn.setPointerCapture(ev.pointerId); } catch {}
-      rec = new SR();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = navigator.language || 'en-US';
-      rec.onresult = (e) => {
-        let fin = '', interim = '';
-        for (let i = 0; i < e.results.length; i++) {
-          const txt = e.results[i][0].transcript;
-          if (e.results[i].isFinal) fin += txt;
-          else interim += txt;
-        }
-        finalText = fin.trim();
-        inputEl.value = [baseText, finalText, interim.trim()].filter(Boolean).join(' ');
-        renderLive(finalText, interim.trim());
-      };
-      rec.onerror = (e) => {
-        if (e.error !== 'no-speech' && e.error !== 'aborted') toast('Voice error: ' + e.error, true);
-        stopRec();
-      };
-      rec.onend = () => {
-        if (!holding) {
-          btn.classList.remove('recording');
-          btn.setAttribute('aria-pressed', 'false');
-          if (liveEl) setTimeout(() => { if (!holding) liveEl.hidden = true; }, 900);
-        }
-      };
-      try { rec.start(); } catch { stopRec(); }
-    }
-    function stopRec() {
-      if (!holding) return;
-      holding = false;
-      btn.classList.remove('recording');
-      btn.setAttribute('aria-pressed', 'false');
-      if (rec) { try { rec.stop(); } catch {} rec = null; }
-      if (liveEl) setTimeout(() => { if (!holding) liveEl.hidden = true; }, 900);
-      inputEl.focus();
-    }
-    btn.addEventListener('pointerdown', startRec);
-    btn.addEventListener('pointerup', stopRec);
-    btn.addEventListener('pointercancel', stopRec);
-    btn.addEventListener('keydown', (ev) => { if ((ev.key === ' ' || ev.key === 'Enter') && !ev.repeat) startRec(ev); });
-    btn.addEventListener('keyup', (ev) => { if (ev.key === ' ' || ev.key === 'Enter') stopRec(); });
+  if (window.AgentRelayVoice) {
+    window.AgentRelayVoice.bindHoldToRecordVoice($('msgVoiceBtn'), $('msgBody'), $('msgVoiceLive'), {
+      notify: (msg) => toast(msg, true),
+    });
   }
-  bindHoldToRecordVoice($('msgVoiceBtn'), $('msgBody'), $('msgVoiceLive'));
 
   $('msgForm').addEventListener('submit', async (e) => {
     e.preventDefault();

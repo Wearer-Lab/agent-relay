@@ -695,7 +695,7 @@ enum Commands {
         #[arg(long, env = "AGENT_RELAY_HUB_TOKEN")]
         hub_token: Option<String>,
     },
-    /// Sign in to a public Agent Relay Hub (GitHub/Google OAuth) or save a tenant-bound daemon token
+    /// Sign in to a public Agent Relay Hub (GitHub OAuth, plus Google when configured) or save a tenant-bound daemon token
     Login {
         /// Public Hub URL or hostname (default: relay.next-notes.com)
         #[arg(long, env = "AGENT_RELAY_HUB", default_value = "relay.next-notes.com")]
@@ -1471,7 +1471,7 @@ async fn main() -> anyhow::Result<()> {
                 )
                 .await?;
             } else {
-                println!("Open {base}/login in your browser to sign in with GitHub or Google, then run:");
+                println!("Open {base}/login in your browser to sign in with GitHub, then run:");
                 println!("  agent-relay login --hub {hub} --token <daemon_token>");
             }
         }

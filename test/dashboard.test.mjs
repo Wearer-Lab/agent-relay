@@ -297,7 +297,7 @@ test('real dashboard serves packaged assets and discovers two broker rooms throu
  const view=await (await fetch(link.origin+'/api/v1/snapshot?project='+encodeURIComponent(beta.project),{headers})).json();assert.equal(view.agents[0].agentId,'b');
  const history=await (await fetch(link.origin+'/api/v1/history?project='+encodeURIComponent(beta.project)+'&before=5&limit=5',{headers})).json();
  assert.equal(typeof history.available,'boolean');
-  for(const file of ['/','/roadmap/','/branches/','/agents/','/messages/','/claims/','/assets/dashboard.js','/assets/dashboard.css','/assets/theme.js','/assets/model.js','/assets/logo.svg']){const response=await fetch(link.origin+file);assert.equal(response.status,200,file);assert.ok((await response.text()).length>100,file);}
+  for(const file of ['/','/roadmap/','/branches/','/agents/','/messages/','/claims/','/assets/dashboard.js','/assets/dashboard.css','/assets/theme.js','/assets/model.js','/assets/voice.js','/assets/logo.svg']){const response=await fetch(link.origin+file);assert.equal(response.status,200,file);assert.ok((await response.text()).length>100,file);}
   const missing=await fetch(link.origin+'/assets/nope.js');assert.equal(missing.status,404);
   const redirect=await fetch(link.origin+'/branches',{redirect:'manual'});assert.equal(redirect.status,301);assert.equal(redirect.headers.get('location'),'/branches/');
  assert.equal(await fs.readFile(path.join(dataDir,'state.json'),'utf8'),before);

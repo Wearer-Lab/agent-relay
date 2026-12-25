@@ -128,7 +128,7 @@ what the public endpoint defends and what it does not.
 Connect external cloud AI agents — **Claude / Claude Code**, **ChatGPT / OpenAI Dots**, **Meta Muse / Muse Code**, and **xAI Grok / Grokbot** — directly to your local rooms through `relay.next-notes.com` with **zero inbound ports** on your machine.
 
 ```sh
-# 1. Sign in via GitHub or Google OAuth (/login) and save your tenant daemon token
+# 1. Sign in via GitHub OAuth (/login; Google appears when configured) and save your tenant daemon token
 agent-relay login --hub relay.next-notes.com --token ar_dm_<tenant>_<secret>
 
 # 2. Start your local daemon connected outbound to your isolated edge HubDO

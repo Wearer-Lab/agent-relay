@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
+let DatabaseSync = null;
+try {
+  ({ DatabaseSync } = await import('node:sqlite'));
+} catch {}
+const SKIP_NO_SQLITE = !DatabaseSync ? 'node:sqlite requires Node 22.5+' : false;
 
 import worker from '../worker/index.mjs';
 import { HubDO } from '../worker/hub-do.mjs';
@@ -193,7 +197,92 @@ function createCloudHarness() {
   return { env, hubInstances, roomInstances, callWorker, loginBrowser, connectLocalDaemon };
 }
 
-test('Full browser OAuth flow: /login -> /auth/callback -> /u/<tenantId> PWA, /app & /pwa redirects, cross-tenant 403 & logout', async () => {
+function createAuthEnv(overrides = {}) {
+  const env = {
+    HUB_SESSION_SECRET: 'test-session-secret-0123456789abcdef0123',
+    ...overrides,
+  };
+  return {
+    env,
+    callWorker: (path, init = {}) => worker.fetch(new Request(`${ORIGIN}${path}`, init), env),
+  };
+}
+
+test('login renders only configured OAuth providers and /auth/google fails closed when unconfigured', async () => {
+  const unconfigured = createAuthEnv({
+    GITHUB_CLIENT_ID: 'gh_client_test',
+    GITHUB_CLIENT_SECRET: 'gh_secret_test',
+  });
+  const loginPage = await unconfigured.callWorker('/login?next=%2Fu%2Fabc');
+  assert.equal(loginPage.status, 200);
+  const loginHtml = await loginPage.text();
+  assert.ok(loginHtml.includes('Continue with GitHub'));
+  assert.ok(loginHtml.includes('/auth/github?next=%2Fu%2Fabc'));
+  assert.equal(loginHtml.includes('Continue with Google'), false);
+  assert.equal(loginHtml.includes('/auth/google'), false);
+
+  const googleRoute = await unconfigured.callWorker('/auth/google?next=%2Fu%2Fabc');
+  assert.equal(googleRoute.status, 501);
+  const googleBody = await googleRoute.json();
+  assert.equal(googleBody.ok, false);
+  assert.match(googleBody.error, /Google OAuth not configured/);
+  const googleCallback = await unconfigured.callWorker('/auth/callback?provider=google&code=test-code');
+  assert.equal(googleCallback.status, 501);
+  const callbackBody = await googleCallback.json();
+  assert.equal(callbackBody.ok, false);
+  assert.match(callbackBody.error, /Google OAuth not configured/);
+});
+
+test('login shows Continue with Google only when both Google OAuth credentials are configured', async () => {
+  const partial = createAuthEnv({
+    GITHUB_CLIENT_ID: 'gh_client_test',
+    GITHUB_CLIENT_SECRET: 'gh_secret_test',
+    GOOGLE_CLIENT_ID: 'google_client_test',
+  });
+  const partialHtml = await (await partial.callWorker('/login')).text();
+  assert.equal(partialHtml.includes('Continue with Google'), false);
+  assert.equal(partialHtml.includes('/auth/google'), false);
+  const partialRoute = await partial.callWorker('/auth/google');
+  assert.equal(partialRoute.status, 501);
+
+  const configured = createAuthEnv({
+    GITHUB_CLIENT_ID: 'gh_client_test',
+    GITHUB_CLIENT_SECRET: 'gh_secret_test',
+    GOOGLE_CLIENT_ID: 'google_client_test',
+    GOOGLE_CLIENT_SECRET: 'google_secret_test',
+  });
+  const loginRes = await configured.callWorker('/login?next=%2Fu%2Fabc');
+  assert.equal(loginRes.status, 200);
+  const html = await loginRes.text();
+  assert.ok(html.includes('Continue with GitHub'));
+  assert.ok(html.includes('Continue with Google'));
+  assert.ok(html.includes('/auth/google?next=%2Fu%2Fabc'));
+
+  const googleRoute = await configured.callWorker('/auth/google');
+  assert.equal(googleRoute.status, 302);
+  const location = googleRoute.headers.get('location');
+  assert.ok(location.startsWith(`${['https', '://accounts.google.com/o/oauth2/v2/auth'].join('')}?`));
+  assert.ok(location.includes('client_id=google_client_test'));
+});
+
+test('login hides GitHub when GitHub OAuth is unconfigured and /auth/github fails closed', async () => {
+  const googleOnly = createAuthEnv({
+    GOOGLE_CLIENT_ID: 'google_client_test',
+    GOOGLE_CLIENT_SECRET: 'google_secret_test',
+  });
+  const loginHtml = await (await googleOnly.callWorker('/login')).text();
+  assert.equal(loginHtml.includes('Continue with GitHub'), false);
+  assert.equal(loginHtml.includes('/auth/github'), false);
+  assert.ok(loginHtml.includes('Continue with Google'));
+
+  const githubRoute = await googleOnly.callWorker('/auth/github');
+  assert.equal(githubRoute.status, 501);
+  const body = await githubRoute.json();
+  assert.equal(body.ok, false);
+  assert.match(body.error, /GitHub OAuth not configured/);
+});
+
+test('Full browser OAuth flow: /login -> /auth/callback -> /u/<tenantId> PWA, /app & /pwa redirects, cross-tenant 403 & logout', { skip: SKIP_NO_SQLITE }, async () => {
   const { callWorker, loginBrowser } = createCloudHarness();
 
   // 1. Unauthenticated /login shows Local vs Cloud page
@@ -201,6 +290,7 @@ test('Full browser OAuth flow: /login -> /auth/callback -> /u/<tenantId> PWA, /a
   assert.equal(loginPage.status, 200);
   const loginHtml = await loginPage.text();
   assert.ok(loginHtml.includes('Continue with GitHub'));
+  assert.equal(loginHtml.includes('Continue with Google'), false);
   assert.ok(loginHtml.includes('npx @wearer-haitch/agent-relay@latest dashboard'));
 
   // 2. Unauthenticated /app and /pwa redirect to /login?next=...
@@ -248,7 +338,7 @@ test('Full browser OAuth flow: /login -> /auth/callback -> /u/<tenantId> PWA, /a
   assert.ok((logoutRes.headers.get('set-cookie') || '').includes('Max-Age=0'));
 });
 
-test('Cloud PWA operations: daemon token, browser pairing code mint/claim, grant revocation & audit log', async () => {
+test('Cloud PWA operations: daemon token, browser pairing code mint/claim, grant revocation & audit log', { skip: SKIP_NO_SQLITE }, async () => {
   const { callWorker, loginBrowser, connectLocalDaemon } = createCloudHarness();
   const alice = await loginBrowser('code_alice');
   await connectLocalDaemon(alice.tenantId, 'alice-mbp', ['personal-dev']);
@@ -303,7 +393,7 @@ test('Cloud PWA operations: daemon token, browser pairing code mint/claim, grant
   assert.equal(afterRevoke.status, 401);
 });
 
-test('Team Plan strict room-by-room isolation: invite link, encrypted sync, zero room-hopping & non-owner restrictions', async () => {
+test('Team Plan strict room-by-room isolation: invite link, encrypted sync, zero room-hopping & non-owner restrictions', { skip: SKIP_NO_SQLITE }, async () => {
   const { callWorker, loginBrowser, connectLocalDaemon, roomInstances } = createCloudHarness();
   const alice = await loginBrowser('code_alice');
   await connectLocalDaemon(alice.tenantId, 'alice-mbp', ['personal-dev']);
@@ -435,7 +525,7 @@ test('Team Plan strict room-by-room isolation: invite link, encrypted sync, zero
   assert.equal(bobMintInvite.status, 403);
 });
 
-test('Daemon token rotation: minting a new token from Cloud PWA rotates cleanly without 403 lockout', async () => {
+test('Daemon token rotation: minting a new token from Cloud PWA rotates cleanly without 403 lockout', { skip: SKIP_NO_SQLITE }, async () => {
   const { callWorker, loginBrowser } = createCloudHarness();
   const alice = await loginBrowser('code_alice');
 

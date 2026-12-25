@@ -235,15 +235,15 @@ async function handleUserAuth(request, url, env) {
     const html = renderLoginPage({
       origin,
       nextPath,
-      githubEnabled: true,
-      googleEnabled: Boolean(env?.GOOGLE_CLIENT_ID),
+      githubEnabled: Boolean(env?.GITHUB_CLIENT_ID && env?.GITHUB_CLIENT_SECRET),
+      googleEnabled: Boolean(env?.GOOGLE_CLIENT_ID && env?.GOOGLE_CLIENT_SECRET),
     });
     return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
 
   if (url.pathname === '/auth/github' && request.method === 'GET') {
-    if (!env?.GITHUB_CLIENT_ID) {
-      return Response.json({ ok: false, error: 'GITHUB_CLIENT_ID not configured' }, { status: 501 });
+    if (!env?.GITHUB_CLIENT_ID || !env?.GITHUB_CLIENT_SECRET) {
+      return Response.json({ ok: false, error: 'GitHub OAuth not configured' }, { status: 501 });
     }
     const state = crypto.randomUUID();
     const nextPath = sanitizeNextPath(url.searchParams.get('next'));
@@ -258,8 +258,8 @@ async function handleUserAuth(request, url, env) {
   }
 
   if (url.pathname === '/auth/google' && request.method === 'GET') {
-    if (!env?.GOOGLE_CLIENT_ID) {
-      return Response.json({ ok: false, error: 'GOOGLE_CLIENT_ID not configured' }, { status: 501 });
+    if (!env?.GOOGLE_CLIENT_ID || !env?.GOOGLE_CLIENT_SECRET) {
+      return Response.json({ ok: false, error: 'Google OAuth not configured' }, { status: 501 });
     }
     const state = crypto.randomUUID();
     const nextPath = sanitizeNextPath(url.searchParams.get('next'));

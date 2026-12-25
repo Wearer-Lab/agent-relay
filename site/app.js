@@ -368,7 +368,7 @@
       '</ul>' +
       '<div class="cta-row" style="justify-content:flex-start;margin-top:20px;gap:10px">' +
         '<a class="cta team-pop-gh">Continue with GitHub</a>' +
-        '<a class="cta ghost team-pop-gg">Continue with Google</a>' +
+        '<a class="cta ghost team-pop-login">Other sign-in options</a>' +
       '</div>' +
       '<div class="team-pop-foot">' +
         '<a class="team-pop-more">See how Team Rooms work</a>' +
@@ -376,7 +376,7 @@
       '</div>' +
     '</div>';
   dialog.querySelector('.team-pop-gh').href = new URL('/auth/github', canonical.href).href;
-  dialog.querySelector('.team-pop-gg').href = new URL('/auth/google', canonical.href).href;
+  dialog.querySelector('.team-pop-login').href = new URL('/login', canonical.href).href;
   var more = dialog.querySelector('.team-pop-more');
   more.href = team.getAttribute('href');
   var close = function () { dialog.close(); };
