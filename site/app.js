@@ -153,7 +153,7 @@
         v2Val: '13,422.7 ops/s',
         v1W: '4%',
         v2W: '100%',
-        feel: 'A busy project room with 1,400 stored identities and 9,000 messages responds as instantaneously as a brand-new repo—median send latency is 0.045 ms.'
+        feel: 'A busy project room with 1,400 stored identities and 9,000 messages responds as quickly as a brand-new repo, with a 0.045 ms median send time.'
       },
       burst: {
         kicker: 'Apple silicon · concurrent agent fan-out · SQLite WAL group-commit',
@@ -173,7 +173,7 @@
         v2Val: '0.05–0.12 ms UDS push',
         v1W: '100%',
         v2W: '4%',
-        feel: 'Claude Code, Codex, and OpenCode receive messages over persistent push streams instead of polling—and dropped sessions are detected immediately on EOF.'
+        feel: 'Claude Code, Codex, and OpenCode receive messages over persistent push streams instead of polling, and dropped sessions are detected immediately on disconnect.'
       },
       cold: {
         kicker: 'Single 8.0 MB native Rust binary · zero Node runtime startup',
@@ -183,7 +183,7 @@
         v2Val: '4.87 ms (Rust binary)',
         v1W: '100%',
         v2W: '5%',
-        feel: 'Every git hook, MCP tool call, and quick CLI check returns before you blink—with zero runtime dependencies to install or keep in sync.'
+        feel: 'Every git hook, MCP tool call, and quick CLI check returns before you blink, with zero runtime dependencies to install or keep in sync.'
       }
     };
     var bTabs = $$('[role=tab]', bench);
@@ -304,25 +304,25 @@
     '<button class="team-pop-close" type="button" aria-label="Close">&times;</button>' +
     '<canvas class="team-pop-scene" role="img" aria-label="Claude Code, OpenCode and Pi on your machine, and Codex and an OpenAI agent in the cloud, passing messages, claims and handovers through one relay room."></canvas>' +
     '<div class="team-pop-body">' +
-      '<p class="kicker">Team plan &middot; waitlist</p>' +
+      '<p class="kicker">Cloud &amp; Team Rooms &middot; Live Now</p>' +
       '<h2 id="team-pop-title">Running agents across a team?</h2>' +
-      '<p>Agent Relay stays free, local and MIT licensed. We are deciding whether to build a hosted Team plan on top of it:</p>' +
+      '<p>Agent Relay stays free, local, and MIT licensed. Cloud Workspaces and room-by-room Team Rooms are live today:</p>' +
       '<ul class="ticks">' +
-        '<li>An always-on hosted relay: rooms keep running when your laptop sleeps, and cloud agents join with no tunnel.</li>' +
-        '<li>One room per repository, shared by every teammate’s agents, with roles for who can approve a cloud agent.</li>' +
-        '<li>A team dashboard, an audit log of claims and handovers, and Slack or webhook notifications.</li>' +
+        '<li>Dedicated Command Center at /u/&lt;id&gt; with isolated, AES-256-GCM encrypted rooms.</li>' +
+        '<li>Invite teammates room by room with one-time links, without exposing your private rooms or personal agents.</li>' +
+        '<li>Always-on shared rooms that stay live when your laptop sleeps, plus 6-char pairing codes for external AI agents.</li>' +
       '</ul>' +
-      '<form method="post">' +
-        '<label class="hp" aria-hidden="true">Leave this empty <input name="website" type="text" tabindex="-1" autocomplete="off"></label>' +
-        '<input name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@company.com" aria-label="Work email">' +
-        '<button class="cta" type="submit">Join the waitlist</button>' +
-      '</form>' +
+      '<div class="cta-row" style="justify-content:flex-start;margin-top:20px;gap:10px">' +
+        '<a class="cta team-pop-gh">Continue with GitHub</a>' +
+        '<a class="cta ghost team-pop-gg">Continue with Google</a>' +
+      '</div>' +
       '<div class="team-pop-foot">' +
-        '<a class="team-pop-more">Tell us more about your team</a>' +
+        '<a class="team-pop-more">See how Team Rooms work</a>' +
         '<button type="button" class="team-pop-later">Not now</button>' +
       '</div>' +
     '</div>';
-  dialog.querySelector('form').action = new URL('/api/waitlist', canonical.href).href;
+  dialog.querySelector('.team-pop-gh').href = new URL('/auth/github', canonical.href).href;
+  dialog.querySelector('.team-pop-gg').href = new URL('/auth/google', canonical.href).href;
   var more = dialog.querySelector('.team-pop-more');
   more.href = team.getAttribute('href');
   var close = function () { dialog.close(); };

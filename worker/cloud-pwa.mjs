@@ -151,7 +151,7 @@ ul.pts { margin: 0; padding: 0 0 0 18px; color: var(--muted); font-size: 13px; d
           <li>Physically isolated SQLite Durable Object per account (<code>u:&lt;id&gt;</code>)</li>
           <li>HKDF-SHA256 + AES-256-GCM encryption at rest</li>
           <li>Connect Claude, ChatGPT, Meta Muse &amp; Grokbot with 6-char pairing codes</li>
-          <li>Invite teammates room-by-room — zero access to your private rooms</li>
+          <li>Invite teammates room-by-room, with zero access to your private rooms</li>
         </ul>
       </section>
       <section class="card" aria-labelledby="local-h">
@@ -473,7 +473,7 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
       </section>
       <div class="grid-2">
         <section class="panel">
-          <div class="panel-head"><h2>Participants in Active Room</h2><span id="room-mode-chip" class="chip">—</span></div>
+          <div class="panel-head"><h2>Participants in Active Room</h2><span id="room-mode-chip" class="chip">-</span></div>
           <div id="room-participants" class="list"><p class="empty">Select a room to inspect live agents.</p></div>
         </section>
         <section class="panel">
@@ -588,7 +588,7 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
       </div>
       <section class="panel">
         <div class="panel-head"><h2>1. Mint Tenant-Bound Daemon Token</h2><span class="chip ok">Outbound-Only WSS</span></div>
-        <p style="margin:0 0 12px;color:var(--muted);font-size:13.5px">Your local Rust daemon connects outbound to <code>${esc(host)}</code> — zero inbound ports, zero firewall changes. Solo rooms stay 100% in your local SQLite WAL database.</p>
+        <p style="margin:0 0 12px;color:var(--muted);font-size:13.5px">Your local Rust daemon connects outbound to <code>${esc(host)}</code> with zero inbound ports and zero firewall changes. Solo rooms stay 100% in your local SQLite WAL database.</p>
         <button id="mintDaemonBtn" type="button" class="btn-primary">Generate Daemon Token &amp; CLI Commands</button>
         <div id="daemonTokenBox" style="margin-top:14px" hidden>
           <span class="g-label">Step A · Save your tenant-bound login</span>
@@ -742,7 +742,7 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
     $('ov-audit').innerHTML = d.audit.length
       ? d.audit.slice(0, 8).map((a) => \`
         <div class="item">
-          <div><strong>\${escHtml(a.action)}</strong><p>\${escHtml(a.actor)} → \${escHtml(a.target || '—')}</p></div>
+          <div><strong>\${escHtml(a.action)}</strong><p>\${escHtml(a.actor)} → \${escHtml(a.target || '-')}</p></div>
           <span class="chip">\${escHtml(String(a.created_at || '').slice(11, 19))}</span>
         </div>\`).join('')
       : '<p class="empty">No audit events recorded yet.</p>';

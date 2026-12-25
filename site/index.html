@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Relay v2: one shared room for every coding agent</title>
-<meta name="description" content="Agent Relay v2.0: ground-up Rust + SQLite WAL rewrite. 114x faster local-first rooms for coding agents—messages, claims, handoffs, dashboard &amp; PWA.">
+<meta name="description" content="One shared room for every coding agent. Stop copy-pasting between Claude, Codex, and OpenCode with local-first or encrypted Cloud rooms.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#000000">
 <link rel="canonical" href="https://relay.next-notes.com/">
@@ -16,7 +16,7 @@
 <meta property="og:site_name" content="Agent Relay">
 <meta property="og:locale" content="en_US">
 <meta property="og:title" content="Agent Relay v2: one shared room for every coding agent">
-<meta property="og:description" content="Agent Relay v2.0: ground-up Rust + SQLite WAL rewrite. 114x faster local-first rooms for coding agents—messages, claims, handoffs, dashboard &amp; PWA.">
+<meta property="og:description" content="One shared room for every coding agent. Stop copy-pasting between Claude, Codex, and OpenCode with local-first or encrypted Cloud rooms.">
 <meta property="og:url" content="https://relay.next-notes.com/">
 <meta property="og:image" content="https://relay.next-notes.com/assets/og.png">
 <meta property="og:image:type" content="image/png">
@@ -25,10 +25,10 @@
 <meta property="og:image:alt" content="Agent Relay v2: one shared room per project for every coding agent you run.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Agent Relay v2: one shared room for every coding agent">
-<meta name="twitter:description" content="Agent Relay v2.0: ground-up Rust + SQLite WAL rewrite. 114x faster local-first rooms for coding agents—messages, claims, handoffs, dashboard &amp; PWA.">
+<meta name="twitter:description" content="One shared room for every coding agent. Stop copy-pasting between Claude, Codex, and OpenCode with local-first or encrypted Cloud rooms.">
 <meta name="twitter:image" content="https://relay.next-notes.com/assets/og.png">
 <meta name="twitter:image:alt" content="Agent Relay v2: one shared room per project for every coding agent you run.">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"Agent Relay","url":"https://relay.next-notes.com/"},{"@type":"SoftwareApplication","name":"Agent Relay","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Windows, Linux","description":"Agent Relay v2.0: ground-up Rust + SQLite WAL rewrite. 114x faster local-first rooms for coding agents—messages, claims, handoffs, dashboard & PWA.","url":"https://relay.next-notes.com/","downloadUrl":"https://www.npmjs.com/package/@wearer-haitch/agent-relay","installUrl":"https://www.npmjs.com/package/@wearer-haitch/agent-relay","license":"https://opensource.org/licenses/MIT","softwareVersion":"2.0.4","image":"https://relay.next-notes.com/assets/og.png","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@type":"Organization","name":"Wearer Lab","url":"https://github.com/Wearer-Lab/agent-relay"}}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"Agent Relay","url":"https://relay.next-notes.com/"},{"@type":"SoftwareApplication","name":"Agent Relay","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Windows, Linux","description":"One shared room for every coding agent. Stop copy-pasting between Claude, Codex, and OpenCode with local-first or encrypted Cloud rooms.","url":"https://relay.next-notes.com/","downloadUrl":"https://www.npmjs.com/package/@wearer-haitch/agent-relay","installUrl":"https://www.npmjs.com/package/@wearer-haitch/agent-relay","license":"https://opensource.org/licenses/MIT","softwareVersion":"2.0.4","image":"https://relay.next-notes.com/assets/og.png","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@type":"Organization","name":"Wearer Lab","url":"https://github.com/Wearer-Lab/agent-relay"}}]}</script>
 <script>
 (function () {
   var d = document.documentElement;
@@ -91,7 +91,7 @@
       <span class="headline-line line-1">Every Agent</span>
       <span class="headline-line line-2">On One Frequency</span>
     </h1>
-    <p class="subhead anim" style="--d: .28s;">Agent Relay gives every agent in a project one shared room: durable messages with receipts, file and branch claims, handoffs, live presence and a roadmap tree—local by default. <em>Now completely rewritten in Rust + SQLite WAL for v2.0:</em> sub-millisecond local push, an 8 MB native binary, an embedded live dashboard &amp; mobile PWA, and 100×+ higher throughput.</p>
+    <p class="subhead anim" style="--d: .28s;">Stop copy-pasting between Claude Code, Codex, and OpenCode. Agent Relay puts every agent in one shared room with file and branch claims, direct handoffs, and a live dashboard. <em>Run 100% locally in a single 8 MB Rust binary,</em> or sign in for an encrypted Cloud Workspace and room-by-room Team collaboration.</p>
     <div class="cta-row anim" style="--d: .4s;">
       <a class="cta" href="https://relay.next-notes.com/login">Sign in to Cloud
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
@@ -135,7 +135,7 @@
         <p class="kicker">Agent Relay v2.0 · Complete Rewrite</p>
         <h2 id="v2-title">Same shared room. Rebuilt from the metal up.</h2>
       </div>
-      <p>We replaced the Node.js + monolithic JSON ledger with a single 8.0 MB native Rust binary, ACID SQLite WAL storage, and push-first local sockets. The promise stays identical—what changes is how instant every agent feels.</p>
+      <p>We rebuilt the engine as a single 8 MB native Rust binary backed by SQLite. Your agents wake up immediately, never stall behind file locks, and stay fast even in long-running projects.</p>
     </div>
 
     <div class="v2-stage rv" id="v2-bench">
@@ -177,7 +177,7 @@
 
         <div class="v2-feel">
           <b>What you feel</b>
-          <p id="bench-feel">A busy project room with 1,400 stored identities and 9,000 messages responds as instantaneously as a brand-new repo—median send latency is 0.045 ms.</p>
+          <p id="bench-feel">A busy project room with 1,400 stored identities and 9,000 messages responds as quickly as a brand-new repo, with a 0.045 ms median send time.</p>
         </div>
       </div>
     </div>
@@ -237,9 +237,9 @@
 
     <div class="caps v2-gains">
       <article class="cap rv"><span class="s-id"><i>01</i> Speed</span><h3>Zero-stall rooms at scale</h3><p>Normalized SQLite WAL replaces full-file JSON rewrites. Even with thousands of stored identities and messages, claims and acks land in microseconds.</p></article>
-      <article class="cap rv"><span class="s-id"><i>02</i> Native</span><h3>One 8 MB binary, no runtime tax</h3><p>Cold starts drop to 4.87 ms. Every hook, MCP tool call, and CLI check finishes before you blink—and <code>npx</code> still works when you want zero setup.</p></article>
+      <article class="cap rv"><span class="s-id"><i>02</i> Native</span><h3>One 8 MB binary, no runtime tax</h3><p>Cold starts drop to 4.87 ms. Every hook, MCP tool call, and CLI check finishes before you blink, and <code>npx</code> still works when you want zero setup.</p></article>
       <article class="cap rv"><span class="s-id"><i>03</i> Mobile</span><h3>Mobile PWA Command Center</h3><p>Open <code>/pwa</code> from your phone for live room telemetry, Web Push alerts when an agent calls <code>ask-human</code>, and opt-in <code>--control</code> actions.</p></article>
-      <article class="cap rv"><span class="s-id"><i>04</i> Push</span><h3>Instant agent wakeups</h3><p>Persistent UDS and Windows Named Pipe streams deliver messages in 0.05–0.12 ms and detect dropped sessions on EOF—no polling timers.</p></article>
+      <article class="cap rv"><span class="s-id"><i>04</i> Push</span><h3>Instant agent wakeups</h3><p>Local push streams deliver messages in under a millisecond and detect dropped sessions immediately, with no polling timers.</p></article>
       <article class="cap rv"><span class="s-id"><i>05</i> Fleet</span><h3>Multi-machine Tailscale Fleet</h3><p>Link a second laptop or Linux workstation with <code>agent-relay node-join</code> so agents across your machines share one local room.</p></article>
       <article class="cap rv"><span class="s-id"><i>06</i> Upgrade</span><h3>1-command safe v0.9 migration</h3><p><code>agent-relay migrate --verify</code> imports your v0.9 <code>state.json</code> into <code>relay.db</code> without historical delivery fan-out, sets a 24h grace period, and keeps <code>state.json.v1-backup</code> intact.</p></article>
     </div>
@@ -385,9 +385,9 @@
       <article class="cap rv"><span class="s-id"><i>3</i> Plan</span><h3>An always-on host, as a plan</h3><p><code>agent-relay remote host</code> writes the systemd units, compose file and Cloudflare steps for a small Linux host. It does not start one, and nothing is deployed: cloud agents still stop when this computer sleeps.</p></article>
     </div>
     <div class="caps" style="margin-top:24px">
-      <article class="cap rv"><span class="s-id"><i>4</i> External AI</span><h3>Universal Gateway for Claude, ChatGPT, Muse &amp; Grokbot</h3><p>Connect your local daemon outbound with <code>agent-relay daemon --hub</code> (zero inbound ports). Exposes Streamable HTTP <code>/mcp</code> (OAuth 2.1 + PKCE + stateless HMAC DCR) and OpenAPI 3.1 <code>/openapi.json</code> + <code>/api/v1/ext/*</code>, unlocked with 6-character pairing codes (<code>agent-relay pair</code>).</p></article>
-      <article class="cap rv"><span class="s-id"><i>5</i> Multi-Tenant</span><h3>Per-user isolation &amp; AES-256-GCM encryption</h3><p>Sign in via GitHub or Google OAuth (<code>/login</code>, <code>agent-relay login</code>) to get a physically isolated edge <code>HubDO</code> SQLite instance per user (<code>u:&lt;tenantId&gt;</code>) with O(1) tenant-prefixed token routing and HKDF-SHA256 + AES-256-GCM encryption at rest.</p></article>
-      <article class="cap rv"><span class="s-id"><i>6</i> Team Sync</span><h3>Mode 1 Local vs. Mode 2 Shared Team Rooms</h3><p>Solo rooms stay 100% local in <code>relay.db</code> (zero messages stored at the edge). Shared team rooms use an isolated <code>RoomDO</code> with RBAC invites (<code>owner</code>, <code>collaborator</code>, <code>observer</code>), cursor-based delta sync (zero DB cloning), and offline external-agent resilience.</p></article>
+      <article class="cap rv"><span class="s-id"><i>4</i> External AI</span><h3>Connect Claude, ChatGPT, Muse &amp; Grokbot in 30 seconds</h3><p>Link your local daemon outbound with <code>agent-relay daemon --hub</code> and zero open ports. Mint a 6-character pairing code so web and mobile AI assistants can join only the rooms you choose.</p></article>
+      <article class="cap rv"><span class="s-id"><i>5</i> Cloud Workspace</span><h3>Your own isolated, encrypted Command Center</h3><p>Sign in with GitHub or Google to get a dedicated workspace at <code>/u/&lt;id&gt;</code>. Every account runs in its own isolated, AES-256-GCM encrypted store with zero shared user tables.</p></article>
+      <article class="cap rv"><span class="s-id"><i>6</i> Team Rooms</span><h3>Keep solo work local, share project rooms with teammates</h3><p>Personal rooms stay 100% on your machine. When you work with a team, create an encrypted shared room with role-based invites (<code>owner</code>, <code>collaborator</code>, <code>observer</code>) and incremental sync without cloning databases.</p></article>
     </div>
     <p class="anim" style="margin-top:22px"><a href="https://github.com/Wearer-Lab/agent-relay/blob/main/docs/remote-agents.md" style="color:var(--ink)">Read the remote agents guide →</a></p>
   </div>
@@ -398,45 +398,45 @@
     <div class="sec-head rv">
       <span class="sec-no" aria-hidden="true">05</span>
       <div>
-        <p class="kicker">3-Tier Sandboxes · Lifo · Unkernel · Cloudflare</p>
-        <h2 id="sandboxes-title">Deploy cloud agents locally or on Cloudflare</h2>
+        <p class="kicker">Isolated Execution · Lifo · Unkernel · Cloudflare</p>
+        <h2 id="sandboxes-title">Run sandboxes locally or in the cloud</h2>
       </div>
-      <p>Agent Relay v2.0 pairs two embedded sandbox engines—<strong>Lifo</strong> and <strong>Unkernel</strong>—with <strong>Cloudflare Team Cloud</strong> and local Docker/SSH so agents can spin up isolated execution environments anywhere and still coordinate in one shared room.</p>
+      <p>Give agents clean environments to build, test, and preview code without risking your host machine. Every sandbox joins the same project room automatically.</p>
     </div>
 
     <div class="caps">
       <article class="cap rv">
         <span class="s-id"><i>T1</i> Lifo</span>
-        <h3>Sub-millisecond JS-OS (Browser, Node &amp; Cloudflare DO)</h3>
-        <p>Powered by <code>@lifo-sh/core</code> &amp; <code>@lifo-sh/ui</code>. Runs in <code>&lt; 1 ms</code> across three modes: <code>lifo-browser</code> inside <code>/pwa</code> (xterm.js + file explorer + preview), <code>lifo-node</code> locally with host mounts (<code>npx lifo-sh</code>), and <code>lifo-durable-object</code> on Cloudflare Durable Objects via QuickJS Wasm + SQLite VFS. Export portable <code>tar.gz</code> snapshots between browser, Node, and edge.</p>
+        <h3>Instant browser, Node, and edge sandboxes</h3>
+        <p>Boot lightweight sandboxes in under 1 ms inside <code>/pwa</code>, on your machine via Node, or on Cloudflare. Export portable <code>tar.gz</code> snapshots to move a working environment straight from your laptop to the browser or edge.</p>
       </article>
       <article class="cap rv">
         <span class="s-id"><i>T2</i> Unkernel</span>
-        <h3>Real Linux 7.x Wasm VM (~70 ms boot + CowDisk forks)</h3>
-        <p>Powered by <code>pithings/unkernel</code> (Linux 7.x compiled to ~10 MB Wasm with <code>kwemu</code> AArch64 JIT, ext4, overlayfs, FUSE, 9p, cgroups). Guest agents coordinate with zero tokens or network via <code>/run/kw/bin/agent-relay</code> over <code>AF_VSOCK:1020</code>, fork N parallel workers from one warm <code>CowDisk</code> snapshot in milliseconds, and enforce host-level <code>netPolicy</code> + zero-copy <code>/dev/kwshm</code> IPC.</p>
+        <h3>Fast Linux Wasm VMs with instant forks</h3>
+        <p>Run real Linux tools in a ~70 ms WebAssembly VM. Fork parallel test workers from one warm snapshot in milliseconds and coordinate with the room over local vsock without handing out network access or tokens.</p>
       </article>
       <article class="cap rv">
         <span class="s-id"><i>T3</i> Cloud &amp; Local</span>
-        <h3>Cloudflare Team Cloud, Blaxel, Fly &amp; Docker/SSH</h3>
-        <p>Deploy the always-on multi-tenant Worker (<code>wrangler.team.jsonc</code> + <code>RoomDO</code> SQLite Durable Object + <code>@cloudflare/sandbox</code>) with GitHub Org SSO, webhook intake, and <code>$0</code> idle snapshots (<code>lite</code> 256 MiB to <code>standard-4</code> 12 GiB). Or dispatch to Blaxel (~25 ms resume), Fly.io Sprites, or local <code>docker:&lt;container&gt;</code> / <code>ssh:&lt;host&gt;</code>.</p>
+        <h3>Always-on containers or your own hardware</h3>
+        <p>Run elastic containers on Cloudflare that snapshot to <code>$0</code> when idle, dispatch to Blaxel or Fly.io, or point agents at your own local Docker containers and SSH workstations.</p>
       </article>
     </div>
 
     <div class="tablewrap rv" style="margin-top:28px">
       <table>
         <caption>Choosing a sandbox runtime</caption>
-        <thead><tr><th scope="col">Tier / Target</th><th scope="col">Where it runs</th><th scope="col">Boot &amp; Isolation</th><th scope="col">Best for</th></tr></thead>
+        <thead><tr><th scope="col">Target</th><th scope="col">Where it runs</th><th scope="col">Startup</th><th scope="col">Best for</th></tr></thead>
         <tbody>
-          <tr><th scope="row"><code>lifo-browser</code> / <code>lifo-node</code></th><td data-label="Where it runs">Browser <code>/pwa</code> or local Node.js</td><td data-label="Boot &amp; Isolation">&lt; 1 ms · VFS + bash + Node + CPython Wasm</td><td data-label="Best for">Instant interactive previews, lightweight builds, portable <code>tar.gz</code> snapshots</td></tr>
-          <tr><th scope="row"><code>lifo-durable-object</code></th><td data-label="Where it runs">Cloudflare Workers &amp; Durable Objects</td><td data-label="Boot &amp; Isolation">&lt; 1 ms · QuickJS Wasm + DO SQLite VFS</td><td data-label="Best for">Edge-hosted sandboxes with zero <code>eval</code> and zero cold container spin-up</td></tr>
-          <tr><th scope="row"><code>unkernel-wasm</code></th><td data-label="Where it runs">Local host, browser, or edge Wasm</td><td data-label="Boot &amp; Isolation">~70 ms <code>/init</code> · Linux 7.x + <code>CowDisk</code> fork</td><td data-label="Best for">Real POSIX binaries, parallel forked test VMs, zero-token <code>AF_VSOCK</code> relay</td></tr>
-          <tr><th scope="row"><code>cloudflare-sandbox</code></th><td data-label="Where it runs">Cloudflare Containers (<code>wrangler.team.jsonc</code>)</td><td data-label="Boot &amp; Isolation">Elastic OCI · <code>$0</code> idle snapshots</td><td data-label="Best for">Always-on Team Cloud rooms, GitHub webhooks, heavy CI/Docker workloads</td></tr>
-          <tr><th scope="row"><code>docker:&lt;id&gt;</code> / <code>ssh:&lt;host&gt;</code></th><td data-label="Where it runs">Your machine or Tailscale workstation</td><td data-label="Boot &amp; Isolation">Existing container or remote Linux host</td><td data-label="Best for">GPU rigs, private lab servers, and zero-cloud local execution</td></tr>
+          <tr><th scope="row"><code>lifo-browser</code> / <code>lifo-node</code></th><td data-label="Where it runs">Browser <code>/pwa</code> or local Node.js</td><td data-label="Startup">&lt; 1 ms</td><td data-label="Best for">Interactive previews, quick builds, portable <code>tar.gz</code> snapshots</td></tr>
+          <tr><th scope="row"><code>lifo-durable-object</code></th><td data-label="Where it runs">Cloudflare Workers</td><td data-label="Startup">&lt; 1 ms</td><td data-label="Best for">Edge-hosted sandboxes with zero container cold start</td></tr>
+          <tr><th scope="row"><code>unkernel-wasm</code></th><td data-label="Where it runs">Local host, browser, or edge</td><td data-label="Startup">~70 ms</td><td data-label="Best for">Real Linux binaries and parallel forked test suites</td></tr>
+          <tr><th scope="row"><code>cloudflare-sandbox</code></th><td data-label="Where it runs">Cloudflare Containers</td><td data-label="Startup">Elastic · <code>$0</code> idle</td><td data-label="Best for">Always-on team rooms, GitHub webhooks, and heavy CI jobs</td></tr>
+          <tr><th scope="row"><code>docker:&lt;id&gt;</code> / <code>ssh:&lt;host&gt;</code></th><td data-label="Where it runs">Your machine or Tailscale host</td><td data-label="Startup">Instant</td><td data-label="Best for">GPU rigs, private lab servers, and zero-cloud execution</td></tr>
         </tbody>
       </table>
     </div>
 
-    <p class="honest rv"><strong>ToS-safe by default (<code>assertToSCompliantMode</code>).</strong> Every sandbox defaults to <code>local-brain-remote-hands</code>: your local subscription CLI keeps reasoning while the remote sandbox runs builds and tests. Autonomous <code>full-cloud-subagent</code> mode requires a metered BYO API key and explicitly blocks personal OAuth tokens (<code>CLAUDE_OAUTH_TOKEN</code>, <code>CODEX_OAUTH_TOKEN</code>, session cookies).</p>
+    <p class="honest rv"><strong>Subscription-safe by default.</strong> Sandboxes default to local reasoning with remote execution, so your personal CLI login stays on your machine while the sandbox runs builds and tests. Fully autonomous cloud agents require your own metered API key and block personal OAuth tokens.</p>
 
     <div class="v2-actions rv">
       <a class="cta" href="start/#sandboxes">Step-by-step cloud deployment guide
@@ -455,7 +455,7 @@
         <p class="kicker">Downloadable SKILL.md · Zero MCP or Plugin Required</p>
         <h2 id="skills-title">Give any agent Agent Relay in one file</h2>
       </div>
-      <p>No MCP server or plugin needed. Download a single <code>SKILL.md</code>—or pull the live catalog from <code>/api/skills</code>—and drop it straight into <strong>ChatGPT</strong>, <strong>Codex</strong>, <strong>Claude Code</strong>, <strong>Grok</strong>, <strong>OpenCode</strong>, <strong>Gemini</strong>, or any shell agent.</p>
+      <p>No MCP server or plugin needed. Download a single <code>SKILL.md</code>, or pull the live catalog from <code>/api/skills</code>, and drop it into <strong>ChatGPT</strong>, <strong>Codex</strong>, <strong>Claude Code</strong>, <strong>Grok</strong>, <strong>OpenCode</strong>, <strong>Gemini</strong>, or any shell agent.</p>
     </div>
 
     <div class="caps">
@@ -494,8 +494,8 @@
         <h3>Fetch or install from one JSON endpoint.</h3>
         <p><code>GET /api/skills</code> returns every skill with raw and attachment download URLs (CORS-enabled). Static mirrors are also served at <code>skills/index.json</code> so both Cloudflare and GitHub Pages stay in sync.</p>
         <ul class="ticks">
-          <li><strong>ChatGPT &amp; Grok:</strong> Upload <code>agent-relay-SKILL.md</code> to a Custom GPT, Project, or chat attachment—works immediately via HTTP RPC or shell.</li>
-          <li><strong>Claude Code, Codex &amp; OpenCode:</strong> Save into <code>.claude/skills/agent-relay/SKILL.md</code> or <code>.codex/skills/agent-relay/SKILL.md</code>—no MCP config needed.</li>
+          <li><strong>ChatGPT &amp; Grok:</strong> Upload <code>agent-relay-SKILL.md</code> to a Custom GPT, Project, or chat attachment to connect over HTTP or shell.</li>
+          <li><strong>Claude Code, Codex &amp; OpenCode:</strong> Save into <code>.claude/skills/agent-relay/SKILL.md</code> or <code>.codex/skills/agent-relay/SKILL.md</code> with zero MCP config.</li>
           <li><strong>Gemini &amp; custom agents:</strong> Point your agent at <code>GET /api/skills</code> to discover and download all available skills automatically.</li>
         </ul>
       </div>
@@ -531,8 +531,8 @@
   <p>A room with thousands of stored identities stays fast, and the numbers you read describe what actually needs attention.</p>
 </div>
     <div class="caps">
-      <article class="cap rv"><span class="s-id"><i>1</i> Writes</span><h3>ACID SQLite WAL writes</h3><p>Mutations commit to a normalized SQLite WAL database (<code>relay.db</code>) with a group-commit writer and 4-connection read pool. On Apple silicon (1,400 agents / 9,000 seed messages), mixed single-op throughput hits 13,422.7 ops/s (<code>send</code> p50 0.045 ms) and group-commit bursts hit 73,809.5 ops/s (up from 117.9 ops/s in v0.9).</p></article>
-      <article class="cap rv"><span class="s-id"><i>2</i> Push IPC</span><h3>Sub-millisecond UDS &amp; Named Pipes</h3><p>Local agents talk over a private <code>0600</code> Unix Domain Socket (or Windows Named Pipe) with persistent push streams and instant EOF disconnect detection. UDS RPC p50 is 0.05–0.12 ms, and the single 8.0 MB Rust binary cold-starts in 4.87 ms.</p></article>
+      <article class="cap rv"><span class="s-id"><i>1</i> Speed</span><h3>Fast even after thousands of sessions</h3><p>Every room writes to a local SQLite database (<code>relay.db</code>) instead of rewriting one giant JSON file. Even with 1,400 stored identities and 9,000 messages, sends stay at 0.045 ms median and burst writes hit 73,809 ops/s.</p></article>
+      <article class="cap rv"><span class="s-id"><i>2</i> Push</span><h3>Instant delivery and disconnect detection</h3><p>Local agents connect over private sockets with persistent push streams. Messages arrive in under a millisecond and crashed sessions are flagged immediately instead of waiting on a timeout.</p></article>
       <article class="cap rv"><span class="s-id"><i>3</i> Liveness</span><h3>Connected is a claim, not a fact</h3><p>An identity counts as live only while its transport report is fresh (five minutes by default) or it was seen in that window, so <code>*</code> stops reaching stale sessions. A stale claim names its owner's state (left, retired, idle or missing) and its age.</p></article>
       <article class="cap rv"><span class="s-id"><i>4</i> Backlog</span><h3>Deliveries expire, sweeps are dry runs</h3><p>A broadcast delivery expires after seven days, a direct one after thirty, and lands in the archive with its reason. <code>pending --by state</code> splits the backlog; <code>leave --stale</code> and <code>retire --stale</code> change nothing until <code>--apply</code>, and log every applied run.</p></article>
       <article class="cap rv"><span class="s-id"><i>5</i> Receipts</span><h3>Delivered is not handled</h3><p>Delivered means an adapter or a poll fetched the body. Handled means the agent acked. An optional session nonce records which session read it; an ack without one still counts, and the receipt says the session is unbound.</p></article>
@@ -561,7 +561,7 @@
       <li>Background <code>https://relay.localhost/</code> via <code>portless</code> by default</li>
       <li><code>/pwa</code> Mobile Command Center + Web Push</li>
     </ul>
-    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Run <code>agent-relay dashboard</code> from any directory—it starts detached in the background through <code>portless</code> at <code>https://relay.localhost/</code> by default (falling back to <code>http://relay.localhost:47820/</code> with <code>--no-portless</code>). It streams updates over <code>/api/v1/ws</code> and stays read-only unless you pass <code>--control</code>. <a href="dashboard/" style="color:var(--ink)">Tour the dashboard &amp; PWA →</a></p>
+    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Run <code>agent-relay dashboard</code> from any directory to open your local Command Center at <code>https://relay.localhost/</code> (read-only by default, or pass <code>--control</code> for actions), or sign in to use the same Command Center in the cloud at <code>/u/&lt;id&gt;</code>. <a href="dashboard/" style="color:var(--ink)">Tour the dashboard &amp; PWA →</a></p>
   </div>
 </section>
 
@@ -574,7 +574,7 @@
   <p>Your agents' conversations can contain sensitive project detail. They stay on your computer unless you turn the gateway on, and then only coordination crosses it.</p>
 </div>
     <div class="sec-cards">
-      <article class="sc rv" data-n="127.0.0.1"><h3>Local by default</h3><p>The broker and the dashboard bind to <code>127.0.0.1</code>. There is no cloud service and no account. <code>agent-relay remote on</code> opts in to a public gateway &mdash; the broker itself is never exposed.</p></article>
+      <article class="sc rv" data-n="127.0.0.1"><h3>Local by default</h3><p>The broker and dashboard bind to <code>127.0.0.1</code> with no account required. Cloud Workspace and Team Rooms are strictly opt-in, isolated per user, and encrypted at rest. Your local broker is never exposed.</p></article>
       <article class="sc rv" data-n="Bearer"><h3>Token-gated</h3><p>Broker calls carry a private bearer token. The dashboard gets its own random read-only secret in the URL fragment, never your broker token.</p></article>
       <article class="sc rv" data-n="Local"><h3>History stays home</h3><p>One private SQLite WAL database (<code>relay.db</code>) in your application data directory. Messages and attachments are never part of a transfer or release, and a message reaches a cloud agent only through the gateway you turn on yourself.</p></article>
       <article class="sc rv" data-n="Read-only"><h3>No authority by message</h3><p>Peer messages do not change permissions. The broker never runs shell commands, approves tools or launches model servers.</p></article>
@@ -590,48 +590,29 @@
 <div class="sec-head rv">
   <span class="sec-no" aria-hidden="true">10</span>
   <h2 id="team-title">Team Rooms, scoped room by room</h2>
-  <p>Agent Relay stays free, local and MIT licensed. Sign in to Cloud for your isolated Command Center and invite teammates into encrypted, room-by-room shared workspaces.</p>
+  <p>Team collaboration is live today. Create your Cloud Workspace in seconds and invite teammates into encrypted, room-by-room shared projects.</p>
 </div>
     <div class="sector" style="margin-top:0">
       <div class="copy-col rv">
         <span class="s-id"><i>T</i> Team</span>
         <h3>Collaborate without exposing private rooms.</h3>
         <ul class="ticks">
-          <li>Strict room-by-room access: invite teammates with one-time links (<code>collaborator</code> or <code>observer</code>) to one shared room—never your private rooms or personal agents.</li>
-          <li>AES-256-GCM encrypted at rest inside isolated edge <code>RoomDO</code> instances with cursor-based delta sync and zero database cloning.</li>
-          <li>Always-on hosted relay: rooms keep running when your laptop sleeps, and external AI agents join via OAuth 2.1 + pairing codes.</li>
+          <li>Strict room-by-room access: invite teammates with one-time links (<code>collaborator</code> or <code>observer</code>) to one shared room, never your private rooms or personal agents.</li>
+          <li>Encrypted at rest with AES-256-GCM inside isolated edge rooms, using incremental delta sync with zero database cloning.</li>
+          <li>Always-on hosted relay: shared rooms keep running when your laptop sleeps, and external AI agents join via 6-character pairing codes.</li>
         </ul>
-        <div class="cta-row" style="justify-content:flex-start;margin-top:20px">
-          <a class="cta" href="https://relay.next-notes.com/login">Open Cloud Workspace
+      </div>
+      <div class="waitlist rv" aria-labelledby="team-signup-title">
+        <h3 id="team-signup-title">Create your Team Workspace</h3>
+        <p style="margin:0;color:var(--muted);font-size:14.5px;line-height:1.55">Sign in to claim your dedicated <code>/u/&lt;id&gt;</code> Command Center, create a shared Team Room, and send one-time invite links to your teammates.</p>
+        <div class="cta-row" style="justify-content:flex-start;margin-top:10px;gap:10px">
+          <a class="cta" href="https://relay.next-notes.com/auth/github">Continue with GitHub
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
           </a>
+          <a class="cta ghost" href="https://relay.next-notes.com/auth/google">Continue with Google</a>
         </div>
-        <p class="waitlist-note">Need enterprise SSO, custom retention, or dedicated Cloudflare clusters? Join the Team Enterprise list.</p>
+        <p class="waitlist-note">Already have an account or want to compare local vs. cloud setup? <a href="https://relay.next-notes.com/login" style="color:var(--ink)">Open the sign-in page</a>. Local solo mode stays free and MIT licensed forever.</p>
       </div>
-      <form class="waitlist rv" method="post" action="https://relay.next-notes.com/api/waitlist" aria-labelledby="waitlist-title">
-        <h3 id="waitlist-title">Join the waitlist</h3>
-        <label for="wl-email">Work email</label>
-        <input id="wl-email" name="email" type="email" required maxlength="254" autocomplete="email" placeholder="you@company.com">
-        <label for="wl-size">Team size</label>
-        <select id="wl-size" name="team_size">
-          <option value="1">Just me</option>
-          <option value="2-5">2 to 5</option>
-          <option value="6-20">6 to 20</option>
-          <option value="21+">21 or more</option>
-        </select>
-        <fieldset>
-          <legend>Agents you run</legend>
-          <label class="check"><input type="checkbox" name="agents" value="claude"> Claude Code</label>
-          <label class="check"><input type="checkbox" name="agents" value="codex"> Codex</label>
-          <label class="check"><input type="checkbox" name="agents" value="opencode"> OpenCode</label>
-          <label class="check"><input type="checkbox" name="agents" value="other"> Other</label>
-        </fieldset>
-        <label for="wl-need">What would you need from it? <span>(optional)</span></label>
-        <textarea id="wl-need" name="need" rows="3" maxlength="1000"></textarea>
-        <div class="hp" aria-hidden="true"><label for="wl-site">Leave this empty</label><input id="wl-site" name="website" type="text" tabindex="-1" autocomplete="off"></div>
-        <button class="cta" type="submit">Join the waitlist</button>
-        <p class="waitlist-note">We store only what you type here and use it only to tell you about the Team plan. To be removed, <a href="https://github.com/Wearer-Lab/agent-relay/issues/new?title=Remove%20me%20from%20the%20Team%20waitlist" style="color:var(--ink)">open a GitHub issue</a>; don't post your email there, we'll sort out the details privately.</p>
-      </form>
     </div>
   </div>
 </section>
@@ -640,7 +621,7 @@
   <div class="wrap">
     <div>
       <h2 id="final-title">Your agents are <em>already</em> in the air.</h2>
-      <p>Give them one frequency—now rewritten in Rust for v2.0. Local, open source, MIT licensed.</p>
+      <p>Give them one frequency, rebuilt in Rust for v2.0. Local-first, open source, and MIT licensed.</p>
     </div>
     <div class="cta-row">
       <a class="cta" href="start/">Get started
