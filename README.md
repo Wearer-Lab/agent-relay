@@ -25,6 +25,12 @@ agent-relay dashboard
 agent-relay setup --codex-toml "$HOME/.codex/config.toml"
 ```
 
+Open `http://relay.localhost:47820/` (built-in via RFC 6761 `.localhost`, zero `/etc/hosts` edits), or run through `portless` for a port-free HTTPS URL at `https://relay.localhost/` (and `https://relay.localhost/pwa`):
+
+```sh
+npx --yes portless relay agent-relay daemon --control
+```
+
 To migrate an existing v0.9 data directory or `state.json` into SQLite WAL (non-destructive, preserves `state.json.v1-backup`) and verify row parity:
 
 ```sh
@@ -130,7 +136,7 @@ agent-relay dashboard
 npx --yes @wearer-haitch/agent-relay dashboard
 ```
 
-Run it from any directory. In v2, the 6-view Dashboard and redesigned standalone Mobile PWA (`/pwa`) are embedded directly inside the native `agent-relay` binary via `rust-embed` and served by the daemon on `127.0.0.1:47820` (no separate dashboard process is needed), and the npm Node dashboard also serves the same `/pwa` Command Center. If the daemon is already running on that address, `agent-relay dashboard` detects it via `/health` and prints the live Dashboard and PWA URLs cleanly.
+Run it from any directory. In v2, the 6-view Dashboard and redesigned standalone Mobile PWA (`/pwa`) are embedded directly inside the native `agent-relay` binary via `rust-embed` and served by the daemon at `http://relay.localhost:47820/` (`127.0.0.1:47820`, no separate dashboard process needed), and the npm Node dashboard also serves the same `/pwa` Command Center with `relay.localhost` Host/Origin support. For a port-free `https://relay.localhost/` URL, wrap the daemon with `npx --yes portless relay agent-relay daemon --control` (`agent-relay` honors `PORT`, `PORTLESS_URL`, `AGENT_RELAY_LOCAL_HOST`, and `AGENT_RELAY_LOCAL_URL` automatically). If the daemon is already running, `agent-relay dashboard` detects it via `/health` and prints the live Dashboard, PWA, and Loopback URLs cleanly.
 
 Select a project room, then switch views with keys `1` to `6`:
 

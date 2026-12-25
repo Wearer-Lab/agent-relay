@@ -1553,7 +1553,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "relay-bench"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1568,7 +1568,7 @@ dependencies = [
 
 [[package]]
 name = "relay-cli"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -1590,7 +1590,7 @@ dependencies = [
 
 [[package]]
 name = "relay-core"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "chrono",
  "hex",
@@ -1603,7 +1603,7 @@ dependencies = [
 
 [[package]]
 name = "relay-daemon"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "relay-mcp"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "anyhow",
  "dashmap",
@@ -1650,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "relay-store"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",

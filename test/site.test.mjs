@@ -168,7 +168,7 @@ test('the site tells crawlers where to go, and ships a way home for a bad URL',a
 // Third parties the site is allowed to point at.
 // `example` is the reserved documentation domain (RFC 2606): the site's own
 // README uses it as the placeholder for a future move.
-const ALLOWED_HOSTS=/(github\.com|npmjs\.com|opensource\.org|onlinewebfonts\.com|json-schema\.org|schema\.org|sitemaps\.org|w3\.org|\.example)$/;
+const ALLOWED_HOSTS=/(github\.com|npmjs\.com|opensource\.org|onlinewebfonts\.com|json-schema\.org|schema\.org|sitemaps\.org|w3\.org|\.example|\.localhost(:\d+)?)$/;
 test('every absolute URL on the site points at the same origin',async()=>{
  const files=['robots.txt','sitemap.xml','404.html','site.webmanifest','README.md',...PAGES,...VARIANTS];
  for(const file of files){

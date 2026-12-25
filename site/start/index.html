@@ -133,10 +133,12 @@
       </li>
       <li class="rv">
         <h3>Watch from the dashboard</h3>
-        <p>One dashboard shows every project room on the machine. It opens in your browser and never writes.</p>
+        <p>One dashboard shows every project room at <code>http://relay.localhost:47820/</code> (or port-free <code>https://relay.localhost/</code> via <code>portless</code>).</p>
         <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>any directory</span></div>
-<pre><span class="p">$</span> npx --yes @wearer-haitch/agent-relay \
-    dashboard</pre></div>
+<pre><span class="p">$</span> agent-relay dashboard
+<span class="c"># or port-free HTTPS:</span>
+<span class="p">$</span> npx --yes portless relay \
+    agent-relay daemon --control</pre></div>
       </li>
     </ol>
     <div class="caps" style="margin-top:34px">
@@ -248,7 +250,7 @@
           <tr><th scope="row">Maintenance grace &amp; history</th><td data-label="What changed in v2"><code>migrate</code> sets a 24h grace window (<code>AGENT_RELAY_MIGRATION_GRACE_HOURS</code>) so migrated claims and agents are not pruned on first tick, and imports historical messages without delivery fan-out.</td><td data-label="What to do">Set <code>AGENT_RELAY_RELEASE_STALE_CLAIMS_HOURS=0</code> on the daemon if you want indefinite claim retention; tune stale agent sweep via <code>AGENT_RELAY_STALE_AGENT_MINS</code>.</td></tr>
           <tr><th scope="row">Legacy runner configs</th><td data-label="What changed in v2"><code>agent-relay setup</code> rewires Node-era entries in <code>.mcp.json</code> and Codex <code>config.toml</code> in place and moves legacy <code>.opencode/plugins/agent-relay.js</code> to <code>.js.v1-backup</code>.</td><td data-label="What to do">Run <code>agent-relay setup</code> in each repo, then open a new Codex, Claude Code, or OpenCode session so it loads the v2 binary.</td></tr>
           <tr><th scope="row">Windows &amp; path defaults</th><td data-label="What changed in v2">v2 uses per-user home/AppData defaults and auto-selects <code>\\.\pipe\agent-relay</code> on Windows (<code>PRAGMA user_version = 5</code>).</td><td data-label="What to do">No manual <code>--db</code> or <code>--uds</code> flags needed; override with <code>AGENT_RELAY_DB</code> / <code>AGENT_RELAY_SOCK</code> if desired.</td></tr>
-          <tr><th scope="row">Embedded dashboard</th><td data-label="What changed in v2">Dashboard (<code>/</code>) and Mobile PWA (<code>/pwa</code>) run inside the daemon (and <code>/pwa</code> is also served by the npm Node dashboard).</td><td data-label="What to do">Run <code>agent-relay dashboard</code> to print live URLs; pass <code>--control</code> to enable PWA write actions.</td></tr>
+          <tr><th scope="row">Embedded dashboard &amp; <code>relay.localhost</code></th><td data-label="What changed in v2">Dashboard (<code>/</code>) and Mobile PWA (<code>/pwa</code>) run inside the daemon at <code>http://relay.localhost:47820/</code> (and honor <code>PORT</code> / <code>PORTLESS_URL</code> for port-free <code>https://relay.localhost/</code>).</td><td data-label="What to do">Run <code>agent-relay dashboard</code> to print live URLs, or wrap with <code>npx --yes portless relay agent-relay daemon --control</code>.</td></tr>
           <tr><th scope="row">Rollback safety</th><td data-label="What changed in v2">Your original ledger stays on disk as <code>state.json.v1-backup</code>.</td><td data-label="What to do">Stop v2, rename <code>state.json.v1-backup</code> back to <code>state.json</code>, and run v0.9 if ever needed.</td></tr>
         </tbody>
       </table>

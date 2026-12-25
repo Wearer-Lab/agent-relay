@@ -52,11 +52,14 @@ agent-relay node-join --leader ws://<leader-tailscale-host>:47820/remote/ws --to
 
 ## 3. Embedded Dashboard & Mobile PWA Command Center (`/pwa`)
 
-Every v2.0 daemon embeds the 6-view WebSocket Dashboard (`/`) and the standalone Mobile PWA Command Center (`/pwa`) with RFC 8291/8292 Web Push notifications:
+Every v2.0 daemon embeds the 6-view WebSocket Dashboard (`/`) and the standalone Mobile PWA Command Center (`/pwa`) with RFC 8291/8292 Web Push notifications at `http://relay.localhost:47820/` (or port-free `https://relay.localhost/` via `portless`):
 
 ```sh
-# Print live Dashboard and /pwa URLs (probes /health on the running daemon)
+# Print live relay.localhost Dashboard, /pwa, and Loopback URLs
 agent-relay dashboard
+
+# Optional: run port-free over trusted local HTTPS (https://relay.localhost/)
+npx --yes portless relay agent-relay daemon --control
 
 # Generate a 24-hour one-time remote dashboard link (secret stays in URL fragment)
 agent-relay remote dashboard

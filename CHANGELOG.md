@@ -4,6 +4,13 @@ All notable changes to `@wearer-haitch/agent-relay` are recorded here. The forma
 
 ## [Unreleased]
 
+## [2.0.3] - 2026-12-24
+
+### Added
+
+- **Local `relay.localhost` Subdomain & `portless` Integration**: `agent-relay daemon` and `agent-relay dashboard` now print RFC 6761 `http://relay.localhost:<port>/` (and `/pwa`) alongside the loopback address, automatically honor `PORT`, `PORTLESS_URL`, `AGENT_RELAY_HTTP`, `AGENT_RELAY_LOCAL_HOST`, and `AGENT_RELAY_LOCAL_URL` for port-free `https://relay.localhost/` via `portless`, and `lib/dashboard.mjs` accepts `relay.localhost` (and custom `AGENT_RELAY_LOCAL_HOST`) loopback Host/Origin headers.
+- **Automated Local Cloudflare Site Deployment**: Added `scripts/deploy-cloudflare.mjs` (`npm run deploy:site`) and `.githooks/pre-push` (`npm run hooks:install`) to validate worker syntax and `test/site.test.mjs`, clean macOS `._*` AppleDouble files, and deploy `site/` + `worker/index.mjs` to Cloudflare Workers on every push to `main`.
+
 ## [2.0.2] - 2026-12-24
 
 ### Security
@@ -239,7 +246,8 @@ The room on the machine where this was built held 4,016 pending deliveries befor
 - Last-seen presence, `agents --active`, and explicit `leave`.
 - Message summaries and durable attachments verified by SHA-256 on `fetch`.
 
-[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.0.2...HEAD
+[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.0.3...HEAD
+[2.0.3]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.3
 [2.0.2]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.2
 [2.0.1]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.1
 [2.0.0]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.0
