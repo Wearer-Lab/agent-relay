@@ -19,7 +19,11 @@
       "/bridge/*",
       "/login",
       "/auth/*",
-      "/teams/*"
+      "/teams/*",
+      "/u/*",
+      "/app",
+      "/pwa",
+      "/join"
     ]
   },
   "durable_objects": {

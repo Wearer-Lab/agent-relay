@@ -353,6 +353,11 @@ export class HubDO {
       return this.handleBridgeTeamRoomBind(request);
     }
 
+    // Authenticated Cloud Workspace PWA endpoints (/cloud/*)
+    if (path.startsWith('/cloud/')) {
+      return this.handleCloudSessionRoute(request, url, origin);
+    }
+
     // OAuth 2.1 endpoints
     if (path === '/oauth/register' && request.method === 'POST') {
       return this.handleOAuthRegister(request);
@@ -1739,5 +1744,310 @@ export class HubDO {
       );
     }
     return Response.json({ ok: true, data: exec.result }, { status: 200, headers });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Authenticated Cloud Workspace PWA Management (/cloud/*)
+  // Called exclusively by worker/index.mjs after verifying signed ar_session.
+  // ---------------------------------------------------------------------------
+  async handleCloudSessionRoute(request, url, origin) {
+    if (request.headers.get('x-cloud-auth') !== 'session') {
+      return Response.json({ ok: false, error: 'Session authentication required' }, { status: 401 });
+    }
+    const cloudUser = String(request.headers.get('x-cloud-user') || this.tenantId || 'owner').slice(0, 64);
+    const sub = url.pathname.slice('/cloud'.length);
+    const method = request.method;
+    const cipher = this.getCipher();
+
+    // GET /cloud/overview — machines, rooms (local + shared), grants, active pairings, recent audit
+    if (sub === '/overview' && method === 'GET') {
+      const onlineMachines = this.listOnlineMachineIds();
+      const rawMachines = this.sql
+        .exec(`SELECT machine_id, hostname, platform, last_seen_at, created_at FROM machines ORDER BY last_seen_at DESC LIMIT 50`)
+        .toArray();
+      const machines = [];
+      for (const m of rawMachines) {
+        machines.push({
+          machine_id: m.machine_id,
+          hostname: (await cipher.decrypt(m.hostname)) || m.machine_id,
+          platform: m.platform,
+          online: onlineMachines.has(m.machine_id),
+          last_seen_at: m.last_seen_at,
+          created_at: m.created_at,
+        });
+      }
+
+      const rawRooms = this.sql
+        .exec(`SELECT room_alias, machine_id, display_name, mode, team_room_key, live_agents, messages_count, updated_at FROM rooms_cache ORDER BY updated_at DESC LIMIT 100`)
+        .toArray();
+      const rooms = [];
+      for (const r of rawRooms) {
+        let teamId = null;
+        if (r.team_room_key && r.team_room_key.startsWith('t:')) {
+          const parts = r.team_room_key.split(':');
+          if (parts.length >= 3) teamId = parts[1];
+        }
+        rooms.push({
+          room_alias: r.room_alias,
+          display_name: (await cipher.decrypt(r.display_name)) || r.room_alias,
+          mode: r.mode || 'local',
+          team_id: teamId,
+          team_room_key: r.team_room_key || null,
+          machine_id: r.machine_id,
+          online: r.mode === 'shared' ? true : onlineMachines.has(r.machine_id),
+          live_agents: Number(r.live_agents || 0),
+          messages_count: Number(r.messages_count || 0),
+          updated_at: r.updated_at,
+        });
+      }
+
+      const rawGrants = this.sql
+        .exec(
+          `SELECT grant_id, client_id, client_name, auth_kind, resource, tier, allowed_rooms_json,
+                  active_room_alias, expires_at, revoked_at, last_used_at, created_at
+           FROM grants ORDER BY created_at DESC LIMIT 100`,
+        )
+        .toArray();
+      const grants = [];
+      for (const g of rawGrants) {
+        const decName = (await cipher.decrypt(g.client_name)) || g.client_name;
+        const decRoomsJson = (await cipher.decrypt(g.allowed_rooms_json)) || '[]';
+        grants.push({
+          ...g,
+          client_name: decName,
+          allowed_rooms: JSON.parse(decRoomsJson),
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const rawPairings = this.sql
+        .exec(
+          `SELECT code_id, machine_id, allowed_rooms_json, tier, attempts, expires_at, created_at
+           FROM pairing_codes WHERE used_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 20`,
+          nowIso,
+        )
+        .toArray();
+      const pairings = rawPairings.map((p) => ({
+        code_id: p.code_id,
+        machine_id: p.machine_id,
+        allowed_rooms: JSON.parse(p.allowed_rooms_json || '[]'),
+        tier: p.tier,
+        attempts: p.attempts,
+        expires_at: p.expires_at,
+        created_at: p.created_at,
+      }));
+
+      const rawAudit = this.sql
+        .exec(`SELECT id, actor, action, target, details_json, created_at FROM audit_log ORDER BY id DESC LIMIT 25`)
+        .toArray();
+      const audit = [];
+      for (const a of rawAudit) {
+        let details = null;
+        if (a.details_json) {
+          try {
+            details = JSON.parse((await cipher.decrypt(a.details_json)) || 'null');
+          } catch {
+            details = null;
+          }
+        }
+        audit.push({
+          id: a.id,
+          actor: a.actor,
+          action: a.action,
+          target: a.target,
+          details,
+          created_at: a.created_at,
+        });
+      }
+
+      return Response.json({
+        ok: true,
+        tenantId: this.tenantId,
+        machines,
+        rooms,
+        grants,
+        pairings,
+        audit,
+      });
+    }
+
+    // POST /cloud/pair — mint a 6-char tenant-scoped pairing code from the browser UI
+    if (sub === '/pair' && method === 'POST') {
+      const parsed = await this.readJsonBody(request);
+      if (!parsed.ok) return Response.json({ ok: false, error: parsed.error }, { status: parsed.status });
+
+      const rawRooms = Array.isArray(parsed.data.rooms) ? parsed.data.rooms : [];
+      const allowedRooms = [...new Set(rawRooms.map(sanitizeRoomAlias).filter(Boolean))];
+      if (!allowedRooms.length) {
+        const cached = this.sql.exec(`SELECT room_alias FROM rooms_cache ORDER BY updated_at DESC LIMIT 50`).toArray();
+        for (const r of cached) allowedRooms.push(r.room_alias);
+      }
+      if (!allowedRooms.length) {
+        return Response.json(
+          { ok: false, error: 'Connect a local machine or create a Team Room first (or enter a room alias).' },
+          { status: 400 },
+        );
+      }
+
+      const tier = parsed.data.tier === 'read-only' ? 'read-only' : 'collaborate';
+      const shortCode = generatePairingCode();
+      const fullCode = isValidTenantId(this.tenantId) ? `${this.tenantId}-${shortCode}` : shortCode;
+      const codeHash = await sha256Hex(shortCode);
+      const codeId = crypto.randomUUID();
+      const now = Date.now();
+      const expiresAt = new Date(now + PAIRING_CODE_TTL_MS).toISOString();
+
+      this.sql.exec(
+        `INSERT INTO pairing_codes (code_id, code_hash, machine_id, allowed_rooms_json, tier, attempts, expires_at, created_at)
+         VALUES (?, ?, 'cloud-ui', ?, ?, 0, ?, ?)`,
+        codeId,
+        codeHash,
+        JSON.stringify(allowedRooms),
+        tier,
+        expiresAt,
+        new Date(now).toISOString(),
+      );
+      await this.audit(`human:${cloudUser}`, 'pairing_code_created', codeId, { allowedRooms, tier, via: 'cloud-ui' });
+      return Response.json({
+        ok: true,
+        codeId,
+        code: fullCode,
+        shortCode,
+        tenantId: this.tenantId,
+        allowedRooms,
+        tier,
+        expiresAt,
+      });
+    }
+
+    // POST /cloud/grants/revoke — revoke an external agent grant from the browser UI
+    if (sub === '/grants/revoke' && method === 'POST') {
+      const parsed = await this.readJsonBody(request);
+      if (!parsed.ok) return Response.json({ ok: false, error: parsed.error }, { status: parsed.status });
+      const grantId = String(parsed.data.grant_id || '').trim();
+      if (!grantId) return Response.json({ ok: false, error: 'grant_id required' }, { status: 400 });
+      const now = new Date().toISOString();
+      this.sql.exec(`UPDATE grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL`, now, grantId);
+      this.sql.exec(`UPDATE refresh_tokens SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL`, now, grantId);
+      await this.audit(`human:${cloudUser}`, 'grant_revoked', grantId, { via: 'cloud-ui' });
+      return Response.json({ ok: true, revoked: true, grantId });
+    }
+
+    // POST /cloud/teams/bind — bind a single Mode 2 shared Team Room into this user's workspace
+    if (sub === '/teams/bind' && method === 'POST') {
+      const parsed = await this.readJsonBody(request);
+      if (!parsed.ok) return Response.json({ ok: false, error: parsed.error }, { status: parsed.status });
+      const alias = sanitizeRoomAlias(parsed.data.room_alias);
+      const teamId = sanitizeRoomAlias(parsed.data.team_id);
+      if (!alias || !teamId) {
+        return Response.json({ ok: false, error: 'Valid room_alias and team_id are required' }, { status: 400 });
+      }
+      const teamRoomKey = `t:${teamId}:${alias}`;
+      const encDisplay = await cipher.encrypt(String(parsed.data.display_name || `${teamId}/${alias}`).slice(0, 80));
+      const now = new Date().toISOString();
+      this.sql.exec(
+        `INSERT INTO rooms_cache (room_alias, machine_id, display_name, mode, team_room_key, live_agents, messages_count, updated_at)
+         VALUES (?, 'cloud-team', ?, 'shared', ?, 0, 0, ?)
+         ON CONFLICT(room_alias) DO UPDATE SET
+           mode = 'shared',
+           team_room_key = excluded.team_room_key,
+           display_name = excluded.display_name,
+           updated_at = excluded.updated_at`,
+        alias,
+        encDisplay,
+        teamRoomKey,
+        now,
+      );
+      await this.audit(`human:${cloudUser}`, 'team_room_bound', alias, { teamRoomKey, role: parsed.data.role || 'member' });
+      return Response.json({ ok: true, room_alias: alias, team_id: teamId, mode: 'shared', team_room_key: teamRoomKey });
+    }
+
+    // Room-scoped cloud operations: GET /cloud/rooms/:alias/snapshot, POST /cloud/rooms/:alias/messages
+    const roomMatch = sub.match(/^\/rooms\/([^/]+)(\/.*)?$/);
+    if (roomMatch) {
+      const targetAlias = sanitizeRoomAlias(decodeURIComponent(roomMatch[1]));
+      const rest = roomMatch[2] || '';
+      if (!targetAlias) return Response.json({ ok: false, error: 'Invalid room alias' }, { status: 400 });
+
+      const roomRows = this.sql
+        .exec(`SELECT room_alias, machine_id, display_name, mode, team_room_key FROM rooms_cache WHERE room_alias = ?`, targetAlias)
+        .toArray();
+      if (!roomRows.length) {
+        return Response.json({ ok: false, error: `Room '${targetAlias}' is not in your workspace` }, { status: 404 });
+      }
+      const roomMeta = roomRows[0];
+      const displayName = (await cipher.decrypt(roomMeta.display_name)) || targetAlias;
+      const humanIdentity = {
+        agent_id: `human:${cloudUser}`,
+        source: 'cloud_ui',
+        trust_level: 'owner',
+      };
+
+      const dispatchRoomTool = async (tool, args = {}) => {
+        if (roomMeta.mode === 'shared' && roomMeta.team_room_key && this.env?.ROOM_DO) {
+          const roomStub = this.env.ROOM_DO.get(this.env.ROOM_DO.idFromName(roomMeta.team_room_key));
+          const res = await roomStub.fetch(
+            new Request(`${origin}/ext-rpc`, {
+              method: 'POST',
+              headers: {
+                'content-type': 'application/json',
+                'x-tenant-id': this.tenantId,
+                'x-team-key': roomMeta.team_room_key,
+              },
+              body: JSON.stringify({ tool, room_alias: targetAlias, args, external_identity: humanIdentity }),
+            }),
+          );
+          return res.json();
+        }
+        return this.forwardToDaemon(roomMeta.machine_id, {
+          tool,
+          room_alias: targetAlias,
+          args,
+          external_identity: humanIdentity,
+        });
+      };
+
+      if (rest === '/snapshot' && method === 'GET') {
+        const [statusRes, partRes, msgRes, taskRes] = await Promise.all([
+          dispatchRoomTool('get_room_status'),
+          dispatchRoomTool('list_participants'),
+          dispatchRoomTool('read_messages', { limit: 60 }),
+          dispatchRoomTool('list_tasks'),
+        ]);
+        const offline = !statusRes.ok && (statusRes.status === 503 || statusRes.code === 'MACHINE_OFFLINE');
+        return Response.json({
+          ok: true,
+          room: {
+            room_alias: targetAlias,
+            display_name: displayName,
+            mode: roomMeta.mode || 'local',
+            team_room_key: roomMeta.team_room_key || null,
+            machine_id: roomMeta.machine_id,
+            online: !offline && statusRes.ok,
+          },
+          status: statusRes.ok ? statusRes.result : null,
+          participants: partRes.ok ? partRes.result?.participants || [] : [],
+          messages: msgRes.ok ? msgRes.result?.messages || [] : [],
+          tasks: taskRes.ok ? taskRes.result?.tasks || [] : [],
+          error: !statusRes.ok ? statusRes.message || 'Room unavailable' : null,
+        });
+      }
+
+      if (rest === '/messages' && method === 'POST') {
+        const parsed = await this.readJsonBody(request);
+        if (!parsed.ok) return Response.json({ ok: false, error: parsed.error }, { status: parsed.status });
+        const body = String(parsed.data.body || '').trim();
+        const to = String(parsed.data.to || '*').trim() || '*';
+        if (!body) return Response.json({ ok: false, error: 'Message body required' }, { status: 400 });
+        const sent = await dispatchRoomTool('send_message', { to, body });
+        if (!sent.ok) {
+          return Response.json({ ok: false, error: sent.message || 'Send failed', code: sent.code }, { status: sent.status || 500 });
+        }
+        await this.audit(`human:${cloudUser}`, 'cloud_send_message', targetAlias, { to, mode: roomMeta.mode });
+        return Response.json({ ok: true, message: sent.result });
+      }
+    }
+
+    return Response.json({ ok: false, error: 'Unknown cloud workspace route' }, { status: 404 });
   }
 }

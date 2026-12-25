@@ -8,6 +8,12 @@
 import { HubDO } from './hub-do.mjs';
 import { RoomDO } from './room-do.mjs';
 import {
+  renderCloudPwa,
+  renderForbiddenPage,
+  renderJoinPage,
+  renderLoginPage,
+} from './cloud-pwa.mjs';
+import {
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
   sanitizeRoomAlias,
@@ -198,27 +204,39 @@ async function handleStatelessDcr(request, env) {
   );
 }
 
+function sanitizeNextPath(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\') || trimmed.length > 512) {
+    return '';
+  }
+  return trimmed;
+}
+
+async function getAuthenticatedSession(request, env) {
+  const sessCookie = parseCookie(request.headers.get('cookie'), 'ar_session');
+  if (!sessCookie) return null;
+  const sess = await verifyEnvelope(sessCookie, getSessionSecret(env));
+  if (!sess?.tenantId || !isValidTenantId(sess.tenantId)) return null;
+  return sess;
+}
+
 async function handleUserAuth(request, url, env) {
   const fetchFn = env?.FETCH_FN || fetch;
   const origin = url.origin;
 
   if (url.pathname === '/login' && request.method === 'GET') {
-    const html = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sign in · Agent Relay</title>
-<style>
-  *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#000;color:#fff;font-family:Inter,ui-sans-serif,system-ui,sans-serif}
-  .card{width:100%;max-width:420px;background:#0b0b0c;border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:24px;display:grid;gap:14px}
-  h1{margin:0;font-size:22px;font-weight:500}p{margin:0;color:#a8a8b0;font-size:13.5px;line-height:1.5}
-  a.btn{display:block;text-align:center;padding:11px 14px;border-radius:999px;background:#fff;color:#000;text-decoration:none;font:600 12px/1 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.06em}
-  a.btn.alt{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.2)}
-</style></head>
-<body><main class="card">
-  <h1>Sign in to Agent Relay</h1>
-  <p>Each account gets an isolated Hub Durable Object, AES-256-GCM encrypted metadata, and a tenant-bound daemon token.</p>
-  <a class="btn" href="/auth/github">Continue with GitHub</a>
-  <a class="btn alt" href="/auth/google">Continue with Google</a>
-</main></body></html>`;
+    const nextPath = sanitizeNextPath(url.searchParams.get('next'));
+    const existing = await getAuthenticatedSession(request, env);
+    if (existing) {
+      return Response.redirect(`${origin}${nextPath || `/u/${existing.tenantId}`}`, 302);
+    }
+    const html = renderLoginPage({
+      origin,
+      nextPath,
+      githubEnabled: true,
+      googleEnabled: Boolean(env?.GOOGLE_CLIENT_ID),
+    });
     return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
 
@@ -227,10 +245,15 @@ async function handleUserAuth(request, url, env) {
       return Response.json({ ok: false, error: 'GITHUB_CLIENT_ID not configured' }, { status: 501 });
     }
     const state = crypto.randomUUID();
+    const nextPath = sanitizeNextPath(url.searchParams.get('next'));
     const ghBase = ['https', '://github.com/login/oauth/authorize'].join('');
     const redirectUri = `${origin}/auth/callback?provider=github`;
     const target = `${ghBase}?client_id=${encodeURIComponent(env.GITHUB_CLIENT_ID)}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=read:user&state=${encodeURIComponent(state)}`;
-    return Response.redirect(target, 302);
+    const headers = new Headers({ location: target, 'cache-control': 'no-store' });
+    if (nextPath) {
+      headers.append('set-cookie', `ar_next=${encodeURIComponent(nextPath)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
+    }
+    return new Response(null, { status: 302, headers });
   }
 
   if (url.pathname === '/auth/google' && request.method === 'GET') {
@@ -238,10 +261,15 @@ async function handleUserAuth(request, url, env) {
       return Response.json({ ok: false, error: 'GOOGLE_CLIENT_ID not configured' }, { status: 501 });
     }
     const state = crypto.randomUUID();
+    const nextPath = sanitizeNextPath(url.searchParams.get('next'));
     const gBase = ['https', '://accounts.google.com/o/oauth2/v2/auth'].join('');
     const redirectUri = `${origin}/auth/callback?provider=google`;
     const target = `${gBase}?client_id=${encodeURIComponent(env.GOOGLE_CLIENT_ID)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent('openid email profile')}&state=${encodeURIComponent(state)}`;
-    return Response.redirect(target, 302);
+    const headers = new Headers({ location: target, 'cache-control': 'no-store' });
+    if (nextPath) {
+      headers.append('set-cookie', `ar_next=${encodeURIComponent(nextPath)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600`);
+    }
+    return new Response(null, { status: 302, headers });
   }
 
   if (url.pathname === '/auth/callback' && request.method === 'GET') {
@@ -312,6 +340,22 @@ async function handleUserAuth(request, url, env) {
       getSessionSecret(env),
     );
     const daemonToken = generateTenantToken('ar_dm', tenantId);
+    const rawNext = parseCookie(request.headers.get('cookie'), 'ar_next');
+    const nextPath = sanitizeNextPath(rawNext ? decodeURIComponent(rawNext) : url.searchParams.get('next'));
+    const accept = request.headers.get('accept') || '';
+    const format = url.searchParams.get('format') || '';
+    const wantsRedirect =
+      format !== 'json' && (accept.includes('text/html') || format === 'html' || Boolean(nextPath));
+
+    if (wantsRedirect) {
+      const headers = new Headers({
+        location: `${origin}${nextPath || `/u/${tenantId}`}`,
+        'cache-control': 'no-store',
+      });
+      headers.append('set-cookie', buildSessionCookie(sessionToken, 86400));
+      headers.append('set-cookie', 'ar_next=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+      return new Response(null, { status: 302, headers });
+    }
 
     return Response.json(
       {
@@ -319,6 +363,7 @@ async function handleUserAuth(request, url, env) {
         tenantId,
         provider,
         login,
+        workspace_url: `/u/${tenantId}`,
         daemon_token: daemonToken,
         cli_command: `agent-relay login --hub ${url.host} --token ${daemonToken}`,
       },
@@ -332,15 +377,270 @@ async function handleUserAuth(request, url, env) {
     );
   }
 
+  if (url.pathname === '/auth/logout' && (request.method === 'GET' || request.method === 'POST')) {
+    const clearCookie = 'ar_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0';
+    if ((request.headers.get('accept') || '').includes('application/json') || request.method === 'POST') {
+      return Response.json(
+        { ok: true, signedOut: true },
+        { status: 200, headers: { 'set-cookie': clearCookie, 'cache-control': 'no-store' } },
+      );
+    }
+    return new Response(null, {
+      status: 302,
+      headers: { location: `${origin}/`, 'set-cookie': clearCookie, 'cache-control': 'no-store' },
+    });
+  }
+
   if (url.pathname === '/auth/me' && request.method === 'GET') {
-    const sessCookie = parseCookie(request.headers.get('cookie'), 'ar_session');
-    if (!sessCookie) return Response.json({ ok: false, error: 'Not signed in' }, { status: 401 });
-    const sess = await verifyEnvelope(sessCookie, getSessionSecret(env));
-    if (!sess) return Response.json({ ok: false, error: 'Invalid or expired session' }, { status: 401 });
-    return Response.json({ ok: true, tenantId: sess.tenantId, provider: sess.provider, login: sess.login });
+    const sess = await getAuthenticatedSession(request, env);
+    if (!sess) return Response.json({ ok: false, error: 'Not signed in' }, { status: 401 });
+    return Response.json({
+      ok: true,
+      tenantId: sess.tenantId,
+      provider: sess.provider,
+      login: sess.login,
+      workspaceUrl: `/u/${sess.tenantId}`,
+    });
   }
 
   return new Response('Not found', { status: 404 });
+}
+
+async function handleCloudWorkspacePage(request, url, env) {
+  const origin = url.origin;
+
+  if (url.pathname === '/app' || url.pathname === '/pwa') {
+    const sess = await getAuthenticatedSession(request, env);
+    if (!sess) return Response.redirect(`${origin}/login?next=${encodeURIComponent(url.pathname)}`, 302);
+    return Response.redirect(`${origin}/u/${sess.tenantId}`, 302);
+  }
+
+  if (url.pathname === '/join') {
+    const teamId = sanitizeRoomAlias(url.searchParams.get('team') || '');
+    const roomAlias = sanitizeRoomAlias(url.searchParams.get('room') || '');
+    const inviteToken = String(url.searchParams.get('invite') || '').trim();
+    if (!teamId || !roomAlias || !inviteToken) {
+      return Response.json({ ok: false, error: 'Missing team, room, or invite token' }, { status: 400 });
+    }
+    const sess = await getAuthenticatedSession(request, env);
+    const html = renderJoinPage({ origin, teamId, roomAlias, inviteToken, session: sess });
+    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  }
+
+  const m = url.pathname.match(/^\/u\/([^/]+)\/?$/);
+  if (m) {
+    const requestedTenantId = decodeURIComponent(m[1]);
+    if (!isValidTenantId(requestedTenantId)) {
+      return new Response('Invalid workspace ID', { status: 404 });
+    }
+    const sess = await getAuthenticatedSession(request, env);
+    if (!sess) {
+      return Response.redirect(`${origin}/login?next=${encodeURIComponent(`/u/${requestedTenantId}`)}`, 302);
+    }
+    if (sess.tenantId !== requestedTenantId) {
+      const html = renderForbiddenPage({
+        requestedTenantId,
+        ownTenantId: sess.tenantId,
+        login: sess.login,
+      });
+      return new Response(html, {
+        status: 403,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+    const html = renderCloudPwa({
+      origin,
+      tenantId: sess.tenantId,
+      login: sess.login,
+      provider: sess.provider,
+    });
+    return new Response(html, {
+      status: 200,
+      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+    });
+  }
+
+  return new Response('Not found', { status: 404 });
+}
+
+async function handleCloudApi(request, url, env) {
+  const sess = await getAuthenticatedSession(request, env);
+  if (!sess) {
+    return Response.json({ ok: false, error: 'Authentication required' }, { status: 401 });
+  }
+  const sub = url.pathname.slice('/api/cloud'.length);
+  const origin = url.origin;
+
+  if (sub === '/me' && request.method === 'GET') {
+    return Response.json({
+      ok: true,
+      tenantId: sess.tenantId,
+      provider: sess.provider,
+      login: sess.login,
+      workspaceUrl: `/u/${sess.tenantId}`,
+      mcpEndpoint: `${origin}/mcp`,
+      openApiEndpoint: `${origin}/openapi.json`,
+    });
+  }
+
+  if (sub === '/daemon-token' && request.method === 'POST') {
+    const daemonToken = generateTenantToken('ar_dm', sess.tenantId);
+    return Response.json(
+      {
+        ok: true,
+        tenantId: sess.tenantId,
+        daemon_token: daemonToken,
+        cli_login: `agent-relay login --hub ${url.host} --token ${daemonToken}`,
+        cli_daemon: `agent-relay daemon --control --hub ${url.host}`,
+      },
+      { headers: { 'cache-control': 'no-store' } },
+    );
+  }
+
+  if (!env?.HUB_DO) {
+    return Response.json({ ok: false, error: 'HUB_DO binding missing' }, { status: 503 });
+  }
+
+  const callUserHub = async (hubPath, method = 'GET', bodyObj = null) => {
+    const stub = env.HUB_DO.get(env.HUB_DO.idFromName(`u:${sess.tenantId}`));
+    const headers = new Headers({
+      'x-tenant-id': sess.tenantId,
+      'x-cloud-user': sess.login || sess.tenantId,
+      'x-cloud-auth': 'session',
+    });
+    const init = { method, headers };
+    if (bodyObj !== null) {
+      headers.set('content-type', 'application/json');
+      init.body = JSON.stringify(bodyObj);
+    }
+    return stub.fetch(new Request(`${origin}${hubPath}`, init));
+  };
+
+  // POST /api/cloud/teams/rooms — create & initialize a Mode 2 shared Team Room (owner) and bind ONLY it to HubDO
+  if (sub === '/teams/rooms' && request.method === 'POST') {
+    if (!env?.ROOM_DO) return Response.json({ ok: false, error: 'ROOM_DO binding missing' }, { status: 503 });
+    const body = await request.json().catch(() => ({}));
+    const teamId = sanitizeRoomAlias(body.team_id);
+    const roomAlias = sanitizeRoomAlias(body.room_alias);
+    if (!teamId || !roomAlias) {
+      return Response.json({ ok: false, error: 'Valid team_id and room_alias are required' }, { status: 400 });
+    }
+    const teamRoomKey = `t:${teamId}:${roomAlias}`;
+    try {
+      const roomStub = env.ROOM_DO.get(env.ROOM_DO.idFromName(teamRoomKey));
+      const initRes = await roomStub.fetch(
+        new Request(`${origin}/members/init`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-tenant-id': sess.tenantId,
+            'x-team-key': teamRoomKey,
+          },
+          body: JSON.stringify({ display_name: sess.login || sess.tenantId }),
+        }),
+      );
+      const initJson = await initRes.json();
+      if (!initRes.ok || !initJson.ok) {
+        return Response.json(initJson, { status: initRes.status });
+      }
+      await callUserHub('/cloud/teams/bind', 'POST', {
+        team_id: teamId,
+        room_alias: roomAlias,
+        display_name: body.display_name || `${teamId}/${roomAlias}`,
+        role: 'owner',
+      });
+      return Response.json({
+        ok: true,
+        team_id: teamId,
+        room_alias: roomAlias,
+        team_room_key: teamRoomKey,
+        member: initJson.member,
+      });
+    } catch (err) {
+      return Response.json({ ok: false, error: String(err?.message || err) }, { status: 500 });
+    }
+  }
+
+  // Team room-scoped operations: /api/cloud/teams/:teamId/rooms/:roomAlias/(invite|join|members)
+  const teamMatch = sub.match(/^\/teams\/([^/]+)\/rooms\/([^/]+)\/(invite|join|members)$/);
+  if (teamMatch) {
+    if (!env?.ROOM_DO) return Response.json({ ok: false, error: 'ROOM_DO binding missing' }, { status: 503 });
+    const teamId = sanitizeRoomAlias(decodeURIComponent(teamMatch[1]));
+    const roomAlias = sanitizeRoomAlias(decodeURIComponent(teamMatch[2]));
+    const action = teamMatch[3];
+    if (!teamId || !roomAlias) {
+      return Response.json({ ok: false, error: 'Invalid teamId or roomAlias' }, { status: 400 });
+    }
+    const teamRoomKey = `t:${teamId}:${roomAlias}`;
+    const roomStub = env.ROOM_DO.get(env.ROOM_DO.idFromName(teamRoomKey));
+
+    try {
+      if (action === 'invite' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        const res = await roomStub.fetch(
+          new Request(`${origin}/members/invite`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-tenant-id': sess.tenantId, 'x-team-key': teamRoomKey },
+            body: JSON.stringify({ role: body.role || 'collaborator' }),
+          }),
+        );
+        const data = await res.json();
+        if (!res.ok || !data.ok) return Response.json(data, { status: res.status });
+        const inviteUrl = `${origin}/join?team=${encodeURIComponent(teamId)}&room=${encodeURIComponent(roomAlias)}&invite=${encodeURIComponent(data.invite_token)}`;
+        return Response.json({ ...data, team_id: teamId, room_alias: roomAlias, invite_url: inviteUrl });
+      }
+
+      if (action === 'join' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        const res = await roomStub.fetch(
+          new Request(`${origin}/members/join`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-tenant-id': sess.tenantId, 'x-team-key': teamRoomKey },
+            body: JSON.stringify({ invite_token: body.invite_token, display_name: body.display_name || sess.login }),
+          }),
+        );
+        const data = await res.json();
+        if (!res.ok || !data.ok) return Response.json(data, { status: res.status });
+        await callUserHub('/cloud/teams/bind', 'POST', {
+          team_id: teamId,
+          room_alias: roomAlias,
+          display_name: `${teamId}/${roomAlias}`,
+          role: data.role,
+        });
+        return Response.json({ ...data, team_id: teamId, room_alias: roomAlias });
+      }
+
+      if (action === 'members' && request.method === 'GET') {
+        const res = await roomStub.fetch(
+          new Request(`${origin}/members`, {
+            method: 'GET',
+            headers: { 'x-tenant-id': sess.tenantId, 'x-team-key': teamRoomKey },
+          }),
+        );
+        return new Response(res.body, { status: res.status, headers: res.headers });
+      }
+    } catch (err) {
+      return Response.json({ ok: false, error: String(err?.message || err) }, { status: 500 });
+    }
+  }
+
+  // All remaining /api/cloud/* routes forward directly to the user's isolated HubDO at /cloud/*
+  try {
+    const stub = env.HUB_DO.get(env.HUB_DO.idFromName(`u:${sess.tenantId}`));
+    const headers = new Headers(request.headers);
+    headers.set('x-tenant-id', sess.tenantId);
+    headers.set('x-cloud-user', sess.login || sess.tenantId);
+    headers.set('x-cloud-auth', 'session');
+    const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+    const forwarded = new Request(`${origin}/cloud${sub}${url.search}`, {
+      method: request.method,
+      headers,
+      ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
+    });
+    return await stub.fetch(forwarded);
+  } catch (err) {
+    return Response.json({ ok: false, error: String(err?.message || err) }, { status: 500 });
+  }
 }
 
 async function handleTeamRoomRoute(request, url, env) {
@@ -405,9 +705,24 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // User account OAuth login endpoints
+    // User account OAuth login & logout endpoints
     if (url.pathname === '/login' || url.pathname.startsWith('/auth/')) {
       return handleUserAuth(request, url, env);
+    }
+
+    // Dedicated per-user Cloud Command Center PWA (/u/:tenantId, /app, /pwa, /join)
+    if (
+      url.pathname.startsWith('/u/') ||
+      url.pathname === '/app' ||
+      url.pathname === '/pwa' ||
+      url.pathname === '/join'
+    ) {
+      return handleCloudWorkspacePage(request, url, env);
+    }
+
+    // Authenticated Cloud Workspace API (/api/cloud/*)
+    if (url.pathname.startsWith('/api/cloud/')) {
+      return handleCloudApi(request, url, env);
     }
 
     // Mode 2: Team Shared Room endpoints (/teams/:teamId/rooms/:roomAlias/*)
