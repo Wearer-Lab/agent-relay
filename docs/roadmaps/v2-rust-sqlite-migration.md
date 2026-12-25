@@ -1,5 +1,5 @@
 # Agent Relay v2: Rust + SQLite (WAL) + UDS/WebSocket Migration
-Status: Released as **`v2.1.0`** (`Cargo.toml` + `package.json`), including the Rust + SQLite WAL core, External Agent Universal Gateway (`HubDO`), Multi-Tenant OAuth Login, AES-256-GCM Encryption at Rest, Mode 2 Team Shared Rooms (`RoomDO` cursor-delta sync), Cloud Command Center PWA (`/u/<tenantId>`), and redesigned marketing site with live Team sign-up (`cargo test --workspace` 19/19, `test/cloud-pwa.test.mjs` + `test/external-bridge.test.mjs` + `test/site.test.mjs` + `test/team-worker.test.mjs` + `test/waitlist.test.mjs` 32/32 passing, `wrangler deploy --dry-run` green). Future backlog: publishing platform npm `optionalDependencies` binary packages and retiring legacy `lib/*.mjs` fallback modules.
+Status: **`v2.1.1` release candidate prepared** (`Cargo.toml` + `package.json`), including the Rust + SQLite WAL core, External Agent Universal Gateway (`HubDO`), Multi-Tenant OAuth Login, AES-256-GCM Encryption at Rest, Mode 2 Team Shared Rooms (`RoomDO` cursor-delta sync), Cloud Command Center PWA (`/u/<tenantId>`), redesigned marketing site with live Team sign-up, platform npm `optionalDependencies` packaging, and retirement of the legacy Node runtime (`lib/*.mjs`) with remaining tests running against the Rust binary. Remaining external steps: publish the six npm packages (platform packages first), push/verify Linux + Windows CI and the Linux benchmark workflow, and complete live Cloudflare quota verification after the 00:00 UTC reset.
 Labels: v2, rust, sqlite, architecture, performance, external-bridge, multi-tenant, team-sync, t3-gap, roadmap
 
 Goal: Replace the multi-process Node.js + monolithic `state.json` + HTTP/1.1 long-poll architecture with a single static Rust binary backed by embedded SQLite (WAL mode) and persistent Unix Domain Socket / Named Pipe / WebSocket push—without breaking `npx @wearer-haitch/agent-relay`, existing runner integrations (Codex, Claude Code, OpenCode), or user data.
@@ -14,7 +14,7 @@ Goal: Replace the multi-process Node.js + monolithic `state.json` + HTTP/1.1 lon
 | `pending` SQL aggregation latency (9k msgs / 1,400 agents) | Full $O(M \times R)$ JS scan | **<= 2 ms** | p50 **`0.396 ms`** / p99 **`0.874 ms`** | **Met** |
 | CLI cold-start (`--help`) + single UDS RPC | ~100–150 ms (`--help` `45.83 ms`) | **< 4 ms** (static binary + 1 UDS frame) | `--help` **`4.87 ms`** (9.4x faster than Node); CLI direct SQLite **`6.14–6.55 ms`** p50; UDS RPC **`0.05–0.12 ms`** p50 | **UDS met; CLI spawn ~4.9 ms** |
 | Local push delivery / UDS RPC latency | ~5–50 ms (long-poll + 2nd disk rewrite) | **< 0.1 ms** (in-memory broadcast -> UDS) | UDS RPC p50: `agents` **`0.05 ms`**, `ack` **`0.06 ms`**, `inbox` **`0.08 ms`**, `send` **`0.12 ms`** | **Met** |
-| Idle memory (broker + gateway + dashboard) | ~150–250 MB (3–4 Node processes) | **< 15 MB** (1 unified daemon) | Pending measurement outside sandbox (`/bin/ps` blocked in sandbox) | **Pending** |
+| Idle memory (broker + gateway + dashboard) | ~150–250 MB (3–4 Node processes) | **< 15 MB** (1 unified daemon) | Live installed daemon **4.12–6.03 MiB RSS** per process (2 daemons, 10.16 MiB total); fresh benchmark daemon **8.88 MiB idle / 10.81 MiB post-RPC** (`docs/roadmaps/reports/v2-macos-live-daemon-rss.json`, `v2-cli-uds-rss.json`) | **Met** |
 | Ledger capacity ceiling (SQLite DB size at 1,400 agents / 9k msgs) | 10,000 msgs / 64 MiB hard cap | **1,000,000+ msgs / multi-GB** | **8.25 MB** (`8,249,344` bytes; `WITHOUT ROWID` + partial index `idx_deliveries_pending`) | **Met** |
 
 ## Design Rules
@@ -33,7 +33,7 @@ Priority: p0
 Lock down quantitative baselines and set up the Rust workspace so every subsequent phase is verified against real numbers and automated tests.
 
 ### Quantitative Baseline
-- [ ] Run `node scripts/bench-broker.mjs --json` on macOS and Linux; record baseline throughput, p50/p99 per op, and RSS memory in `docs/roadmaps/reports/v2-baseline.json` (macOS done; Linux pending CI runner)
+- [ ] Run `node scripts/bench-broker.mjs --json` on macOS and Linux; record baseline throughput, p50/p99 per op, and RSS memory in `docs/roadmaps/reports/v2-baseline.json` (macOS baseline recorded 2026-12-25 in `docs/roadmaps/reports/v2-baseline.json` under shared-machine load; Linux side-by-side configured in `.github/workflows/bench.yml` and pending a GitHub Actions run; baseline peak RSS macOS 611.47 MiB / footprint 722.24 MiB)
 - [x] Add a CLI cold-start benchmark (`agent-relay send`, `inbox`, `ack`, `agents` x 50 iterations) measuring end-to-end wall time
 - [x] Add a dashboard snapshot & remote gateway throughput benchmark (measuring `pendingSplit` + `remote-tokens.json` lock contention)
 
@@ -92,8 +92,8 @@ Port every coordination operation to Rust and prove 100% behavioral parity by ru
 
 ### Black-Box Conformance Against Existing Tests
 - [x] Add temporary loopback HTTP `/api/v1/rpc` & `/rpc` adapter in `relay-daemon` matching the exact v0.9 JSON wire contract and error codes
-- [x] Wire a test harness flag (`AGENT_RELAY_BIN=/path/to/target/release/agent-relay`) via `npm run test:v2` running black-box V2 suites (`v2-cli`, `v2-remote`, `v2-mcp`, `v2-conformance`, `team-worker`, `dashboard*`, `theme`, `site` — 84/84 passing) while preserving legacy `npm test` compatibility
-- [ ] **Phase 2 Exit Gate**: 100% of coordination, ack/receipts, claims/handoffs, workitems, ownership, registry, attachments, and migration tests pass on macOS (`cargo test` 17/17 + `npm run test:v2` 84/84 verified locally; legacy 30+ `test/*.test.mjs` suites not yet migrated to `AGENT_RELAY_BIN`; Linux & Windows verified via GitHub Actions CI on PR)
+- [x] Wire a test harness flag (`AGENT_RELAY_BIN=/path/to/target/release/agent-relay`) via `npm run test:v2` running black-box V2 suites (`v2-cli`, `v2-remote`, `v2-mcp`, `v2-conformance`, `team-worker`, `dashboard*`, `theme`, `site` — 75/75 passing) while migrating legacy `npm test` suites to the same Rust binary (246/246 passing)
+- [ ] **Phase 2 Exit Gate**: 100% of coordination, ack/receipts, claims/handoffs, workitems, ownership, registry, attachments, and migration tests pass on macOS (`cargo test --workspace` verified locally; `npm test` 246 passing and `npm run test:v2` 75 passing locally after all legacy suites were migrated to the Rust binary; Linux & Windows GitHub Actions CI verification pending push)
 
 ---
 
@@ -188,12 +188,13 @@ Ship v2.0 with zero friction for existing `npx` and global npm users, plus nativ
   - [x] `linux-x64` (musl static) & `linux-arm64` (musl static)
   - [x] `win32-x64` (MSVC)
 - [ ] Publish platform npm packages (`@wearer-haitch/agent-relay-{darwin-arm64,darwin-x64,linux-x64,linux-arm64,win32-x64}`) as `optionalDependencies` of `@wearer-haitch/agent-relay`, with a ~20-line JS bin launcher that `execFileSync`s the matching binary (0 runtime npm dependencies)
+  - *Implemented, publication blocked on npm credentials/bootstrap*: manifests generated by `scripts/gen-platform-packages.mjs`; `release-v2.yml` stages binaries and publishes platform packages before `release.yml` publishes the root; `release-check.mjs` validates manifests/lockfiles/launcher/archive; local `npm whoami` is E401 (no npm auth) and the five platform package names are not yet on npm (E404), so first publication needs an npm automation token (`NPM_TOKEN`) or a manual `npm publish` from an authenticated account before trusted publishing can be configured.
 - [x] Add Homebrew formula (`Wearer-Lab/homebrew-tap`) and direct binary archives on GitHub Releases
 
 ### Safe Upgrade, Cutover & Docs
 - [x] Implement automatic first-run upgrade in `agent-relay`: when `state.json` exists and `relay.db` does not, stop any legacy broker cleanly (or prompt), migrate into `relay.db`, verify row/attachment counts, and keep `state.json.v1-backup`
-- [ ] Run final side-by-side benchmark (`v0.9.1` vs `v2.0.0`) confirming all Target Metrics (verified solo on Apple Silicon post-Track 1: group-commit `73,809.5 ops/s` [p50 `10.357 ms`, p99 `25.978 ms`], mixed single-op `13,422.7 ops/s`, `send` p50 `0.045 ms`/p99 `0.148 ms`, `ack` p50 `0.026 ms`/p99 `1.403 ms`, `pending` p50 `0.396 ms`/p99 `0.874 ms`, CLI `--help` `4.87 ms` vs `45.83 ms` Node [9.4x], CLI direct SQLite `6.14–6.55 ms` p50, UDS RPC `0.05–0.12 ms` p50; idle daemon RSS and Linux run pending outside sandbox)
-- [ ] Remove retired Node runtime modules (`lib/broker.mjs`, `lib/ledger.mjs`, `lib/schema2.mjs`, `lib/gateway.mjs`, `lib/dashboard.mjs`, `lib/mcp.mjs`, `lib/codex.mjs`, `lib/runtime.mjs`, `immer`, `ws`, `@modelcontextprotocol/sdk`, etc.) while keeping the Cloudflare Worker (`worker/index.mjs`) and marketing site (`site/`) intact
+- [ ] Run final side-by-side benchmark (`v0.9.1` vs `v2.0.0`) confirming all Target Metrics (verified solo on Apple Silicon post-Track 1: group-commit `73,809.5 ops/s` [p50 `10.357 ms`, p99 `25.978 ms`], mixed single-op `13,422.7 ops/s`, `send` p50 `0.045 ms`/p99 `0.148 ms`, `ack` p50 `0.026 ms`/p99 `1.403 ms`, `pending` p50 `0.396 ms`/p99 `0.874 ms`, CLI `--help` `4.87 ms` vs `45.83 ms` Node [9.4x], CLI direct SQLite `6.14–6.55 ms` p50, UDS RPC `0.05–0.12 ms` p50; fresh macOS side-by-side reports recorded 2026-12-25 in `docs/roadmaps/reports/v2-final-side-by-side.json` and `v2-cli-uds-rss.json` under shared-machine load ~10–33, showing 4,179.5 mixed ops/s and RSS 8.88–10.81 MiB; Linux Linux-benchmark workflow `.github/workflows/bench.yml` added and pending GitHub Actions run)
+- [x] Remove retired Node runtime modules (`lib/broker.mjs`, `lib/ledger.mjs`, `lib/schema2.mjs`, `lib/gateway.mjs`, `lib/dashboard.mjs`, `lib/mcp.mjs`, `lib/codex.mjs`, `lib/runtime.mjs`, `immer`, `ws`, `@modelcontextprotocol/sdk`, etc.) while keeping the Cloudflare Worker (`worker/index.mjs`) and marketing site (`site/`) intact (`852e416`: thin zero-dependency `bin/agent-relay.mjs` launcher, only `lib/opencode-shim.mjs` + Rust-embedded `lib/dashboard/assets/*` retained; all migrated legacy tests run against `target/release/agent-relay`; `npm test` 246 passing, `npm run test:v2` 75 passing, `cargo test --workspace` passing)
 - [x] Update `README.md`, `CHANGELOG.md`, `docs/threat-model.md`, `docs/broker-notes.md`, and `site/` architecture/benchmark/security/start pages (verified via `test/site.test.mjs` and released through `v2.0.4`)
 
 ---

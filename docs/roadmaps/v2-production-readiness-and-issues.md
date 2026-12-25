@@ -61,6 +61,9 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 - [x] **Stale daemon token cached in memory across reconnects** (`a4bad32`)
   - *Symptom*: `hub_bridge.rs` kept using the initial token string even after the user saved a new token to `~/.agent-relay/hub-token`.
   - *Fix*: `run_hub_bridge_with_status` now re-reads `~/.agent-relay/hub-token` on every reconnect attempt.
+- [x] **Cloud login advertised unconfigured Google OAuth** (`1845dc1`)
+  - *Symptom*: `/login` and the marketing site displayed **Continue with Google** even when `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` were not provisioned on the Worker.
+  - *Fix*: `worker/cloud-pwa.mjs` and the site now hide the Google CTA automatically when the Worker env vars are unset while GitHub sign-in remains available; site copy and `test/cloud-pwa.test.mjs` assert the hidden-Google behavior. Provisioning real Google OAuth secrets remains optional future enablement, not required to avoid a broken button.
 
 ### Local-to-Cloud Connection & External Agent Bridge (`HubDO`)
 - [x] **Silent `hub_bridge` connection errors in `daemon.log`** (`a4bad32`)
@@ -79,12 +82,22 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
   - *Fix*: Made `build_rooms_sync_frame` deterministic and diff-only (zero idle DO wakeups; Cloudflare Hibernation handles `"ping"`/`"pong"`), added 5-minute reconnect backoff on DO quota errors, and limited Cloud PWA auto-refresh to 10s on `#connect` only while no machine is connected (pausing automatically once connected or on 5xx/quota errors).
 
 ### Build, Packaging, Git & Deployment
-- [x] **macOS external volume AppleDouble (`._*`) packfile git errors** (`a4bad32`)
-  - *Symptom*: macOS created `._*` files inside `.git/objects/pack/` on `/Volumes/Hard Drive`, causing git object/pack warnings.
-  - *Fix*: Cleaned `.git/objects/pack/._*` before staging/pushing.
-- [x] **Cloudflare Worker deployment & test suite parity** (`a4bad32`, `1fede89`)
+- [x] **macOS external volume AppleDouble (`._*`) packfile git errors and repo clutter** (`5dffa6d`, `e98b43b`)
+  - *Symptom*: macOS created `._*` files inside `.git/objects/pack/` and beside site/config files on `/Volumes/Hard Drive`, causing git pack warnings and site-test failures; `._Cargo.lock` cluttered the repo.
+  - *Fix*: Ignored `._*` in `.gitignore`; `.githooks/pre-push` removes `.git/objects/pack/._*` and runs `scripts/clean-macos-files.mjs` (now skips huge generated trees and cleans `.git/objects/pack` directly; cleans 46 stray files in ~8 s); `test/site.test.mjs` ignores `.DS_Store`/`._*` AppleDouble entries; site tests pass 13/13.
+- [x] **Cloudflare Worker deployment & test suite parity** (`a4bad32`, `1fede89`, `1845dc1`)
   - *Symptom*: Needed end-to-end verification across Cloud PWA, external bridge, and static site.
-  - *Fix*: Verified all 21 tests in `test/cloud-pwa.test.mjs`, `test/external-bridge.test.mjs`, and `test/site.test.mjs`, plus `npm run release:check`.
+  - *Fix*: Verified `test/cloud-pwa.test.mjs`, `test/external-bridge.test.mjs`, `test/site.test.mjs`, `test/voice-dictation.test.mjs`, and `test/waitlist.test.mjs` (34/34 passing locally), plus `npm run release:check`; Node 20 `node:sqlite` guards added and Google CTA defaults hidden.
+- [x] **Duplicate Cloudflare deploys eliminated; `cf` 1.0 CLI migration evaluated** (`e98b43b`)
+  - *Symptom*: Both the local pre-push hook and GitHub Actions `cloudflare.yml` ran `wrangler deploy`, so one push could deploy twice; Wrangler recommends `cf` 1.0.
+  - *Fix*: Single canonical deploy path is local `git push origin main` -> `.githooks/pre-push` -> `scripts/deploy-cloudflare.mjs`; `.github/workflows/cloudflare.yml` is validation-only on push and only deploys on explicit `workflow_dispatch` with `deploy=true` (fails clearly if repository secrets are missing). `npx cf migrate --dry-run` was evaluated; the incomplete `cloudflare.config.ts` / `wrangler.config.ts` / `tsconfig.json` files were archived outside the repo and removed, and the project stays on Wrangler as canonical for now.
+- [x] **Cleaned 5 pre-existing uncommitted local config files** (`5dffa6d`)
+  - *Files*: `.gitignore`, `Cargo.lock`, `cloudflare.config.ts`, `tsconfig.json`, `wrangler.config.ts`.
+  - *Action*: `.gitignore` + `Cargo.lock` committed in `5dffa6d`; the three incomplete `cf` 1.0 migration files were copied to a temp archive for reference and removed so `git status` is clean.
+- [x] **Retired legacy Node runtime modules and migrated legacy test suites to the Rust binary** (`852e416`)
+  - *Fix*: Removed `lib/*.mjs` broker/ledger/gateway/dashboard/MCP/remote runtime modules and all runtime npm dependencies; `bin/agent-relay.mjs` is now a zero-dependency launcher resolving `AGENT_RELAY_BIN`, a source `target/release/agent-relay`, or the platform `@wearer-haitch/agent-relay-*` package. Only `lib/opencode-shim.mjs` and Rust-embedded `lib/dashboard/assets/*` (including `voice.js`) remain. All legacy `test/*.test.mjs` suites now run against the Rust binary via `test/support/v2-client.mjs`; `npm test` 246 passing, `npm run test:v2` 75 passing, `cargo test --workspace` passing.
+- [x] **Idle daemon RSS measured below the `< 15 MB` target** (`5357e10`)
+  - *Measured*: Live installed 2.1.0 daemons on Apple Silicon sampled at **4.12 MiB and 6.03 MiB RSS** (10.16 MiB total for two daemons; `docs/roadmaps/reports/v2-macos-live-daemon-rss.json`); fresh benchmark daemon **8.88 MiB idle / 10.81 MiB after 200 UDS RPCs** (`docs/roadmaps/reports/v2-cli-uds-rss.json`).
 
 ---
 
@@ -107,34 +120,19 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
   - *Impact*: Rejects `/bridge/ws` daemon connections and `/api/cloud/overview` requests until quota resets at `00:00 UTC` or account upgrades.
   - *Action*: Upgrade Cloudflare account to **Workers Paid** ($5/month, 1M Durable Object requests/month included) under **Workers & Pages -> Plans**, or verify automatic reconnect after the `00:00 UTC` reset.
 
-### P1 - Authentication & Distribution
-- [ ] **Google OAuth production secrets not yet provisioned (`relay.next-notes.com`)**
-  - *Impact*: `/login` shows a **Continue with Google** button, but only `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` are currently provisioned on the Worker.
-  - *Action*: Either provision `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` via `npx wrangler secret put` or hide the Google CTA automatically when those env vars are unset in `worker/cloud-pwa.mjs`.
+### P1 - Distribution
 - [ ] **Publish npm `@wearer-haitch/agent-relay` `v2.1.1` + platform `optionalDependencies` binary packages**
-  - *Impact*: `npx @wearer-haitch/agent-relay@latest` does not yet include the latest UI/UX (`c29dcf0`), daemon lifecycle (`a4bad32`), and quota-hardening (`1fede89`) fixes, and platform-specific prebuilt binary packages (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`) are not yet published.
-  - *Action*: Bump version to `v2.1.1`, run `npm run release:check`, publish to npm, and ship platform `optionalDependencies` packages via GitHub Actions release matrix.
+  - *Implemented*: Version bumped to `2.1.1` across `package.json`, both lockfiles, `Cargo.toml`/`Cargo.lock`, platform manifests and `CHANGELOG.md`; `scripts/gen-platform-packages.mjs` + `packaging/npm/*` + `release-v2.yml` (builds and publishes five platform packages first) + `release.yml` (waits for them then publishes root) + `docs/publishing.md` + `release:check` validation are complete and `npm run release:check` passes locally (`Verified wearer-haitch-agent-relay-2.1.1.tgz: 40 files, 238.7 KiB, zero-dependency launcher/CLI help and version pass`).
+  - *Blocked externally*: Local `npm whoami` returns E401 (no npm auth) and `npm view` returns E404 for the five `@wearer-haitch/agent-relay-{darwin-arm64,darwin-x64,linux-arm64,linux-x64,win32-x64}` packages. First publish needs an npm automation token (`NPM_TOKEN` secret) or a manual authenticated `npm publish` for each platform package (bootstrap), then configure npm Trusted Publishers (`release-v2.yml`, environment `npm`) and remove the token. Tag `v2.1.1` only after that bootstrap is ready.
 
 ### P2 - UX, Deploy Pipeline & Performance QA
 - [ ] **Cross-browser verification of hold-to-record voice dictation**
   - *Impact*: `SpeechRecognition` / `webkitSpeechRecognition` works in Chromium/Safari but is unavailable in Firefox and some embedded WebViews (currently falls back to a toast advising OS dictation).
-  - *Action*: Test hold-to-record mic on macOS Chrome, macOS Safari, iOS Safari PWA, and Android Chrome PWA; refine mobile touch/scroll conflict handling if needed.
-- [ ] **Eliminate duplicate Cloudflare deploys & evaluate `cf` 1.0 CLI migration**
-  - *Impact*: `.githooks/pre-push` already runs `wrangler deploy` on `git push origin main`, so manual `npx wrangler deploy` deploys twice. Wrangler also emits a deprecation notice recommending `cf` 1.0.
-  - *Action*: Standardize deployment on `git push origin main` (no manual `wrangler deploy`) and test `npx cf migrate --dry-run`.
+  - *Verified so far*: Shared module `lib/dashboard/assets/voice.js` wired into Local Dashboard, Local PWA and Cloud PWA; 7 deterministic Node DOM tests in `test/voice-dictation.test.mjs` cover hold/cancel/keyboard/missing-SpeechRecognition/error cleanup/mobile touch guards.
+  - *Action*: Test hold-to-record mic on real macOS Chrome, macOS Safari, iOS Safari PWA, and Android Chrome PWA; refine mobile touch/scroll conflict handling if needed.
 - [ ] **GitHub branch protection status checks on `main`**
   - *Impact*: Direct pushes report `Bypassed rule violations for refs/heads/main: 8 of 8 required status checks are expected.`
-  - *Action*: Confirm all 8 GitHub Actions CI checks pass cleanly on a PR/push and remove stale required check names if any were renamed.
-- [ ] **Idle daemon RSS memory (`< 15 MB` target) & Linux benchmark verification**
-  - *Impact*: Apple Silicon throughput/latency targets are met, but idle daemon RSS and Linux `relay-bench` metrics remain unmeasured outside the macOS sandbox.
-  - *Action*: Measure RSS of PID `agent-relay daemon` on macOS and run `scripts/bench-broker.mjs` + `relay-bench` on Linux CI.
-
-### P3 - Local Environment & Tech Debt
-- [ ] **Prevent macOS external-drive AppleDouble (`._*`) clutter in repo**
-  - *Impact*: `/Volumes/Hard Drive/agent-relay` generates `._Cargo.lock` and `.git/objects/pack/._*` files on macOS.
-  - *Action*: Add `._*` to `.gitignore` and add `rm -f .git/objects/pack/._*` to `.githooks/pre-push`.
-- [ ] **Commit or clean up 5 pre-existing uncommitted local config files**
-  - *Files*: `M .gitignore`, `M Cargo.lock`, `?? cloudflare.config.ts`, `?? tsconfig.json`, `?? wrangler.config.ts`.
-  - *Action*: Decide whether to keep `cloudflare.config.ts` / `wrangler.config.ts` / `tsconfig.json` for `cf` 1.0 migration or remove them to keep `git status` clean.
-- [ ] **Retire legacy Node runtime modules (`lib/*.mjs`) and migrate remaining 30+ legacy test suites to `AGENT_RELAY_BIN`**
-  - *Action*: After platform npm binary packages are live and verified, remove retired Node broker/ledger/gateway fallback modules while keeping `worker/` and `site/` intact.
+  - *Action*: Confirm GitHub Actions CI checks pass cleanly on the push to `main` and update branch protection required contexts from stale `macos-latest` names to the actual workflow contexts (e.g. `test (macos-15-intel, node 20)` etc.).
+- [ ] **Linux benchmark workflow verification**
+  - *Impact*: macOS RSS/throughput were measured locally, but Linux `relay-bench` + legacy v0.9.1 baseline metrics have not yet run on GitHub Actions.
+  - *Action*: Push `main` and run/observe `.github/workflows/bench.yml` (it now checks out `v0.9.1` as a separate baseline path and builds `relay-cli` + `relay-bench`); record Linux results in the roadmap.

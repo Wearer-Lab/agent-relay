@@ -1,6 +1,6 @@
 name: CI
 # Tests the package on macOS, Linux and Windows with Node 20 and 22, then
-# installs the packed archive into an empty project (shrinkwrap included).
+# installs the packed archive and its matching native platform package into an empty project.
 on:
   push:
     branches: [main]
@@ -20,7 +20,7 @@ jobs:
         os: [macos-15-intel, ubuntu-latest, windows-latest]
         node: [20, 22]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,6 +29,10 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Rust CLI
+        run: cargo build --release --locked -p relay-cli
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
       - run: npm run release:check
@@ -40,7 +44,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -51,14 +55,28 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Pack and install into an empty project
         run: |
-          mkdir pack-out consumer
+          set -euo pipefail
+          case "${{ matrix.os }}" in
+            ubuntu-latest) pkg="linux-x64"; bin="agent-relay" ;;
+            windows-latest) pkg="win32-x64"; bin="agent-relay.exe" ;;
+            *) echo "::error::unsupported package platform: ${{ matrix.os }}"; exit 1 ;;
+          esac
+          cargo build --release --locked -p relay-cli
+          mkdir -p pack-out consumer "packaging/npm/agent-relay-$pkg/bin"
+          cp "target/release/$bin" "packaging/npm/agent-relay-$pkg/bin/$bin"
+          chmod +x "packaging/npm/agent-relay-$pkg/bin/$bin" || true
           npm pack --ignore-scripts --pack-destination pack-out
+          npm pack --ignore-scripts --pack-destination pack-out "./packaging/npm/agent-relay-$pkg"
           cd consumer
           npm init -y >/dev/null
           npm install --ignore-scripts --no-audit --no-fund ../pack-out/*.tgz
           expected="$(node -p "require('../package.json').version")"
           actual="$(npx --no-install agent-relay --version)"
           test "$actual" = "$expected" || { echo "::error::agent-relay reports $actual, expected $expected"; exit 1; }
-          npx --no-install agent-relay --help | grep -q 'npx --yes @wearer-haitch/agent-relay launch'
+          help="$(npx --no-install agent-relay --help)"
+          printf '%s\n' "$help" | grep -q 'daemon'
+          printf '%s\n' "$help" | grep -q 'mcp'

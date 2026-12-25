@@ -126,8 +126,11 @@ jobs:
           dest="$dir/${{ matrix.bin }}"
           test -f "$src"
           cp "$src" "$dest"
-          chmod +x "$dest"
-          test -x "$dest"
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            chmod +x "$dest"
+            test -x "$dest"
+          fi
+          test -f "$dest"
           ls -l "$dest"
       - name: Package Unix tarball
         if: matrix.archive == 'tar.gz'

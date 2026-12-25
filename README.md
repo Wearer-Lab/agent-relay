@@ -35,9 +35,9 @@ agent-relay migrate --from "$HOME/Library/Application Support/agent-relay" --ver
 
 See the full [v0.9 to v2 migration guide](docs/migration-v2.md) for the step-by-step operator plan, coding-agent transition checklist, sweep/grace knobs, gotchas, and rollback instructions.
 
-### Quickstart via npm (`npx` — Node.js broker)
+### Quickstart via npm (`npx` — native v2 binary)
 
-> **Which install gives which binary?** `npm install -g @wearer-haitch/agent-relay` and `npx @wearer-haitch/agent-relay` run the **Node.js broker** (`bin/agent-relay.mjs`, requires Node.js 20.12+). To run the **v2 Rust daemon & SQLite WAL engine**, install the native binary from [GitHub Releases](https://github.com/Wearer-Lab/agent-relay/releases) or build with `cargo build --release --workspace` above.
+> **Which install gives which binary?** `npm install -g @wearer-haitch/agent-relay` and `npx @wearer-haitch/agent-relay` use the thin zero-dependency `bin/agent-relay.mjs` launcher, which resolves the matching platform package (`@wearer-haitch/agent-relay-{darwin,linux,win32}-*`) and `execFileSync`s the **v2 Rust daemon & SQLite WAL binary**. You can also download the native binary directly from [GitHub Releases](https://github.com/Wearer-Lab/agent-relay/releases) or build with `cargo build --release --workspace` above.
 
 Requires Node.js 20.12+ and an installed coding runner (`codex`, `claude`, or `opencode`). Agent Relay configures and launches that runner; it does not install the runner itself.
 
@@ -346,17 +346,20 @@ Agent Relay v2 compiles the SQLite WAL store, push-first UDS / Windows Named Pip
 
 ## Development
 
-From a source checkout (the npm package ships runtime files and documentation only; `test/` and `scripts/` are available in the source repository at https://github.com/Wearer-Lab/agent-relay):
+From a source checkout (the npm package ships the zero-dependency launcher, OpenCode shim, embedded dashboard assets and documentation only; `test/` and `scripts/` are available in the source repository at https://github.com/Wearer-Lab/agent-relay):
 
 ```sh
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release --workspace
-npm run test:v2   # 84 black-box v2 tests (CLI, Remote, MCP, Conformance, Team Worker, Dashboard, Site)
+npm test          # 246 tests, all migrated legacy suites run against target/release/agent-relay
+npm run test:v2   # 75 black-box v2 tests (CLI, Remote, MCP, Conformance, Team Worker, Dashboard, Site)
+npm run release:check
 ```
 
-Legacy Node tests (`npm test`, `npm run release:check`) and `node scripts/dashboard-fixture.mjs` remain available in the repository. Tests use temporary projects and data directories with no mailbox, application repository, or model inference required.
+The legacy Node broker/ledger/gateway runtime modules (`lib/*.mjs`) were retired in v2.1.1; only `lib/opencode-shim.mjs` and the Rust-embedded `lib/dashboard/assets/*` remain. Tests use temporary projects and data directories with no mailbox, application repository, or model inference required.
 
 ## Publishing
 
-Releases are automated. Pushing a `vX.Y.Z` tag that matches `package.json` and `Cargo.toml` triggers both `release.yml` (publishes the npm tarball with provenance and creates the GitHub Release) and `release-v2.yml` (builds and uploads all 5 static native binaries plus `SHA256SUMS.txt` to the same GitHub Release); the landing page is published by a separate Pages workflow. See [the release guide](docs/publishing.md) for the one-time setup, the release steps and the manual fallback, [docs/ci-workflow.md](docs/ci-workflow.md) for what CI runs, and the [changelog](CHANGELOG.md) for release history.
+Releases are automated. Pushing a `vX.Y.Z` tag that matches `package.json` and `Cargo.toml` triggers `release-v2.yml` (builds and publishes the five platform `optionalDependencies` packages first, then uploads all five native binaries plus `SHA256SUMS.txt` to the GitHub Release) and `release.yml` (waits for platform packages, publishes the root npm tarball with provenance, and creates/updates the GitHub Release). The landing page is deployed to Cloudflare Workers by the local `.githooks/pre-push` hook on `git push origin main` (single canonical path) and mirrored to GitHub Pages by `.github/workflows/pages.yml`. See [the release guide](docs/publishing.md) for the one-time setup, the release steps and the manual fallback, [docs/ci-workflow.md](docs/ci-workflow.md) for what CI runs, and the [changelog](CHANGELOG.md) for release history.

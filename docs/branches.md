@@ -31,7 +31,7 @@ Branch names are used as given except that a leading `refs/heads/` is stripped a
 | `forceRelease` | `agentId` (human ID), `branch`, `reason` | `{released:[claim], claims, receipt}`. Appended to `state.releaseLog` as `{as, at, project, scope:'branch', repo, reason, released}`. `UNKNOWN_CLAIM` (404) when nothing is claimed, so a typo leaves no audit entry. |
 | `list` | `staleMinutes?` | `{repo, git, claims}` with holder liveness on each claim. |
 
-Holder liveness: `holder` is `active`, `stale` (not connected and not seen within `staleMinutes`), `left`, `retired` or `missing`. `live` is true only for `active`; `stale` is its negation. The classification is `liveness()` in `lib/registry.mjs`, the same definition behind live broadcast, registry counts and prune; ownership only supplies `staleMinutes` as the window.
+Holder liveness: `holder` is `active`, `stale` (not connected and not seen within `staleMinutes`), `left`, `retired` or `missing`. `live` is true only for `active`; `stale` is its negation. The classification is shared with live broadcast, registry counts and prune in the Rust daemon (`crates/relay-store` / `crates/relay-daemon`); ownership only supplies `staleMinutes` as the window.
 
 A holder that leaves keeps its claims; they show as `orphaned` until released or force-released. Retiring a holder is blocked by branch claims (below).
 

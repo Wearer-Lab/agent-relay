@@ -11,7 +11,7 @@ the one that runs, and `release:check` fails if the copy in
 ```yaml
 name: CI
 # Tests the package on macOS, Linux and Windows with Node 20 and 22, then
-# installs the packed archive into an empty project (shrinkwrap included).
+# installs the packed archive and its matching native platform package into an empty project.
 on:
   push:
     branches: [main]
@@ -31,7 +31,7 @@ jobs:
         os: [macos-15-intel, ubuntu-latest, windows-latest]
         node: [20, 22]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,6 +40,10 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Rust CLI
+        run: cargo build --release --locked -p relay-cli
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
       - run: npm run release:check
@@ -51,7 +55,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -62,39 +66,56 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Pack and install into an empty project
         run: |
-          mkdir pack-out consumer
+          set -euo pipefail
+          case "${{ matrix.os }}" in
+            ubuntu-latest) pkg="linux-x64"; bin="agent-relay" ;;
+            windows-latest) pkg="win32-x64"; bin="agent-relay.exe" ;;
+            *) echo "::error::unsupported package platform: ${{ matrix.os }}"; exit 1 ;;
+          esac
+          cargo build --release --locked -p relay-cli
+          mkdir -p pack-out consumer "packaging/npm/agent-relay-$pkg/bin"
+          cp "target/release/$bin" "packaging/npm/agent-relay-$pkg/bin/$bin"
+          chmod +x "packaging/npm/agent-relay-$pkg/bin/$bin" || true
           npm pack --ignore-scripts --pack-destination pack-out
+          npm pack --ignore-scripts --pack-destination pack-out "./packaging/npm/agent-relay-$pkg"
           cd consumer
           npm init -y >/dev/null
           npm install --ignore-scripts --no-audit --no-fund ../pack-out/*.tgz
           expected="$(node -p "require('../package.json').version")"
           actual="$(npx --no-install agent-relay --version)"
           test "$actual" = "$expected" || { echo "::error::agent-relay reports $actual, expected $expected"; exit 1; }
-          npx --no-install agent-relay --help | grep -q 'npx --yes @wearer-haitch/agent-relay launch'
+          help="$(npx --no-install agent-relay --help)"
+          printf '%s\n' "$help" | grep -q 'daemon'
+          printf '%s\n' "$help" | grep -q 'mcp'
 ```
 
 Jobs:
 
-- **test** runs `npm run release:check` (the automated suite, then lockfile,
-  version, changelog and published-file checks on a packed archive, with help and
-  version run from the extracted package) on macOS, Linux and Windows with
-  Node.js 20 and 22, followed by `npm publish --dry-run`. The dry run takes no
+- **test** builds the Rust CLI, then runs `npm test` and `npm run release:check`
+  (the automated suite, then lockfile, version, changelog, platform-package and
+  published-file checks on a packed archive, with launcher help and version run
+  from the extracted package) on macOS, Linux and Windows with Node.js 20 and 22,
+  followed by `npm publish --dry-run`. The dry run takes no
   archive path, so it repacks the checkout: it validates that the checkout packs
   and would publish, not the exact archive `release:check` examined. It passes
   `--provenance=false` because provenance is generated only by the release
   workflow, which has the `id-token` permission.
-- **package** packs once, installs that `.tgz` into an empty project on Linux and
-  Windows (so the shipped shrinkwrap and dependency resolution are exercised),
-  and checks `agent-relay --version` and `--help`.
+- **package** builds the native Rust CLI for the runner, stages and packs the matching
+  platform package alongside the root `.tgz`, installs both into an empty project on
+  Linux and Windows (so optionalDependency resolution and the thin launcher are
+  exercised), and checks `agent-relay --version` and `--help`.
 
 Publishing is a separate workflow (`.github/workflows/release.yml`, triggered by a
-`vX.Y.Z` tag). The landing page has two: `.github/workflows/cloudflare.yml`
-publishes it to Cloudflare Workers, which is the canonical copy, and
-`.github/workflows/pages.yml` publishes the same directory to GitHub Pages as a
-mirror. `.github/workflows/surveillance.yml` watches the live surfaces every six
-hours and after every Cloudflare deploy.
+`vX.Y.Z` tag). The landing page is deployed to Cloudflare Workers by the local
+`.githooks/pre-push` hook on `git push origin main` (the single canonical path);
+`.github/workflows/cloudflare.yml` validates on push and offers a manual
+`workflow_dispatch` deploy fallback, and `.github/workflows/pages.yml` publishes the
+same directory to GitHub Pages as a mirror. `.github/workflows/surveillance.yml`
+watches the live surfaces every six hours and after every Cloudflare deploy.
 see [publishing](./publishing.md). Dependabot proposes weekly npm and GitHub
 Actions updates (`.github/dependabot.yml`); a dependency bump that changes only
 one of `package-lock.json` and `npm-shrinkwrap.json` fails `release:check`.

@@ -246,6 +246,7 @@ test('moving the origin moves every file, and no page is left behind',async()=>{
  const walk=async dir=>{
   const out=[];
   for(const entry of await readdir(dir,{withFileTypes:true})){
+   if(entry.name==='.DS_Store'||entry.name.startsWith('._'))continue;
    const full=path.join(dir,entry.name);
    if(entry.isDirectory())out.push(...await walk(full));
    else if(entry.name.endsWith('.html'))out.push(path.relative(copy,full).split(path.sep).join('/'));

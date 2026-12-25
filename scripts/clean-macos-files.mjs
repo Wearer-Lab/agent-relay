@@ -30,6 +30,11 @@ function trackedPaths(dir) {
   return new Set(listed.stdout.split('\0').filter(Boolean).map(file => path.resolve(topLevel, file)));
 }
 
+// Huge generated trees (Cargo target, npm deps) and .git objects would make
+// the walk take minutes on an external drive. .git/objects/pack is cleaned
+// directly below; macOS only writes AppleDouble there.
+const SKIP_DIRS = new Set(['.git', 'target', 'node_modules']);
+
 async function* walk(dir) {
   let entries;
   try {
@@ -40,12 +45,26 @@ async function* walk(dir) {
   }
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) yield* walk(full);
-    else if (entry.isFile() && isMacJunk(entry.name)) yield full;
+    if (entry.isDirectory()) {
+      if (!SKIP_DIRS.has(entry.name)) yield* walk(full);
+    } else if (entry.isFile() && isMacJunk(entry.name)) yield full;
   }
 }
 
 const tracked = trackedPaths(root);
+const gitPack = spawnSync('git', ['-C', root, 'rev-parse', '--git-path', 'objects/pack'], {encoding: 'utf8'});
+if (gitPack.status === 0) {
+  const packDir = path.resolve(root, gitPack.stdout.trim());
+  try {
+    for (const name of await fs.readdir(packDir)) {
+      if (!isMacJunk(name)) continue;
+      if (dryRun) console.log(path.relative(root, path.join(packDir, name)));
+      else await fs.rm(path.join(packDir, name), {force: true});
+    }
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'EACCES') throw error;
+  }
+}
 let count = 0;
 let skippedTracked = 0;
 for await (const file of walk(root)) {

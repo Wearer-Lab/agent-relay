@@ -44,19 +44,26 @@ an existing GitHub release only gets its assets refreshed. The GitHub release jo
 `release-v2.yml` still uploads all five binary archives and `SHA256SUMS.txt` even if
 npm publication needs a re-run.
 
-The landing page is published separately by `.github/workflows/pages.yml` and
-`.github/workflows/cloudflare.yml`. The manual path further down remains
+The landing page is published separately: `.githooks/pre-push` is the canonical
+Cloudflare Workers deploy path on `git push origin main`, `.github/workflows/pages.yml`
+publishes the same `site/` directory to GitHub Pages as a mirror, and
+`.github/workflows/cloudflare.yml` validates on push with an explicit manual
+`workflow_dispatch` deploy fallback. The manual npm path further down remains
 available as a fallback.
 
 ## One-time setup
 
 The repository owner configures these once; nothing in the repository can do it.
 
-The site is published by two workflows and watched by a third:
-`.github/workflows/cloudflare.yml` publishes `site/` to Cloudflare Workers (the
-canonical copy), `.github/workflows/pages.yml` publishes the same directory to
-GitHub Pages as a mirror, and `.github/workflows/surveillance.yml` checks the
-live surfaces every six hours and after every Cloudflare deploy.
+Production Cloudflare Workers deployment has one canonical path: pushing `main`
+locally with the pre-push hook installed runs `scripts/deploy-cloudflare.mjs` once
+using local Wrangler auth. `.github/workflows/cloudflare.yml` validates `site/` and
+`worker/` on push and never deploys there, so a push cannot deploy twice; its
+`workflow_dispatch` job with `deploy=true` is the manual CI fallback (requires
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` repository secrets).
+`.github/workflows/pages.yml` publishes the same directory to GitHub Pages as a
+mirror, and `.github/workflows/surveillance.yml` checks the live surfaces every six
+hours and after every Cloudflare deploy.
 
 1. **npm trusted publishers** (preferred, no stored secret). On npmjs.com open each
    package > Settings > Trusted Publisher > GitHub Actions and enter organization or
@@ -95,17 +102,18 @@ live surfaces every six hours and after every Cloudflare deploy.
 
 3. **The site.** The canonical site is **https://relay.next-notes.com**, served
    by Cloudflare Workers static assets (`wrangler.jsonc` holds the custom
-   domain route). The **Cloudflare** workflow deploys it on `main` and then
-   checks that the domain answers. The **Pages** workflow publishes the same
-   `site/` directory to GitHub Pages as a mirror
-   (https://wearer-lab.github.io/agent-relay/), so the site is still reachable
-   if Cloudflare is down. To move the site to another domain, run
+   domain route). Run `npm run hooks:install` once locally to enable
+   `.githooks/pre-push`, the single canonical deploy path: every `git push
+   origin main` runs `npm run deploy:site` using your local Wrangler login
+   (set `SKIP_CLOUDFLARE_DEPLOY=1` to bypass a single push). The **Cloudflare**
+   workflow only validates on push and offers a manual `workflow_dispatch`
+   deploy fallback with `deploy=true`, which requires `CLOUDFLARE_API_TOKEN` and
+   `CLOUDFLARE_ACCOUNT_ID` repository secrets and checks that the domain answers.
+   The **Pages** workflow publishes the same `site/` directory to GitHub Pages as
+   a mirror (https://wearer-lab.github.io/agent-relay/), so the site is still
+   reachable if Cloudflare is down. To move the site to another domain, run
    `node scripts/set-site-origin.mjs <origin>` and update the route in
-   `wrangler.jsonc`. If `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` are
-   not configured in GitHub Actions secrets, run `npm run hooks:install` once
-   locally to enable `.githooks/pre-push` (which runs `npm run deploy:site`
-   automatically on every `git push origin main` using your local Wrangler
-   login; set `SKIP_CLOUDFLARE_DEPLOY=1` to bypass a single push).
+   `wrangler.jsonc`.
 4. **Optional fallback token.** If trusted publishing is not configured, add a
    repository (or `npm` environment) secret named `NPM_TOKEN` holding an npm
    automation token with publish permission on all six packages (root plus the five
@@ -125,7 +133,7 @@ npm version 2.1.1 --no-git-tag-version      # updates package.json, package-lock
 # bump Cargo.toml [workspace.package] version and Cargo.lock workspace crate versions to match
 node scripts/gen-platform-packages.mjs      # regenerates packaging/npm/*/package.json from package.json
 # edit CHANGELOG.md: move Unreleased entries under "## [2.1.1] - 2026-12-25"
-npm run release:check                         # tests, lock/version/changelog/platform checks, packed-archive checks
+npm test && npm run release:check             # automated suite, then lock/version/changelog/platform checks and packed-archive checks
 git add -A
 git commit -m "Release 2.1.1"
 git push origin main                          # merge through a pull request if main is protected
@@ -151,7 +159,7 @@ the five platform npm packages; `release.yml`:
    listed on npm (the platform workflow publishes them first; this step fails with
    a clear re-run instruction if they do not appear within 30 minutes), so npm ci
    and the release checks install the matching platform package.
-3. Runs `npm ci` and `npm run release:check` (tests plus archive inspection).
+3. Runs `npm ci`, `npm test`, and `npm run release:check` (archive inspection).
 4. Packs one archive with `npm pack`.
 5. Skips publication if that root version is already on npm (a registry error other
    than "not found" fails the job rather than guessing), otherwise runs
@@ -226,11 +234,12 @@ From this package directory:
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
+npm test
 npm run release:check
 npm publish --dry-run --ignore-scripts
 ```
 
-`release:check` runs the test suite, checks that `package.json`, both lockfiles,
+`release:check` checks that `package.json`, both lockfiles,
 `Cargo.toml`, the five `packaging/npm/*/package.json` manifests, the root
 `optionalDependencies` and `CHANGELOG.md` agree on the version, packs an archive in a
 temporary directory, checks the published file list, and runs help/version from the

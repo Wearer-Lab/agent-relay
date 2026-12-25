@@ -11,7 +11,7 @@ durable inboxes. Broker features: `live-broadcast`, `dormant-delivery`, `ephemer
 An agent is **live** when it has not left and either its transport is `connected` or it was last
 seen (`updatedAt`) within the window. Long polls (`wait`) and every authenticated operation refresh
 `updatedAt`. The window is 120 minutes unless a request says otherwise. This is the only liveness
-definition: `isLive` / `liveness` in `lib/registry.mjs`. The ownership view reuses it with the
+definition, implemented in the Rust daemon's store/registry logic (`crates/relay-store`, `crates/relay-daemon`). The ownership view reuses it with the
 `staleMinutes` threshold as the window (inclusive: an agent seen exactly `staleMinutes` ago is live).
 
 Identity states:
@@ -139,7 +139,7 @@ into a sweep.
 An identity that holds a project claim, a machine claim, a branch claim, a pending handoff, a
 process record or an open owned work item is **never stranded**: it is reported in `kept` with
 the obligations it holds, and it stays active. The obligation set is the one `prune` and the
-sweep use (`obligationIndex` in `lib/registry.mjs`), so the three paths cannot disagree.
+sweep use in the Rust daemon's store logic, so the three paths cannot disagree.
 
 ```json
 {"dryRun": true, "mode": "leave",
