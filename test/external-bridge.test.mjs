@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
+let DatabaseSync = null;
+try {
+  ({ DatabaseSync } = await import('node:sqlite'));
+} catch {}
+const SKIP_NO_SQLITE = !DatabaseSync ? 'node:sqlite requires Node 22.5+' : false;
 
 import worker from '../worker/index.mjs';
 import { HubDO } from '../worker/hub-do.mjs';
@@ -251,7 +255,7 @@ function createHubHarness(extraEnv = {}) {
   return { env, hubInstances, roomInstances, callWorker, connectMachine };
 }
 
-test('Claude / Claude Code persona: RFC 9728 discovery, stateless DCR, OAuth 2.1 PKCE, Streamable HTTP MCP & multi-room collaboration', async () => {
+test('Claude / Claude Code persona: RFC 9728 discovery, stateless DCR, OAuth 2.1 PKCE, Streamable HTTP MCP & multi-room collaboration', { skip: SKIP_NO_SQLITE }, async () => {
   const { callWorker, connectMachine } = createHubHarness();
   const tid = 'aaaa1111bbbb2222';
   const macTok = generateTenantToken('ar_dm', tid);
@@ -366,7 +370,7 @@ test('Claude / Claude Code persona: RFC 9728 discovery, stateless DCR, OAuth 2.1
   assert.equal(denied.status, 403);
 });
 
-test('ChatGPT / OpenAI Dots, Meta Muse & xAI Grokbot personas across machines', async () => {
+test('ChatGPT / OpenAI Dots, Meta Muse & xAI Grokbot personas across machines', { skip: SKIP_NO_SQLITE }, async () => {
   const { callWorker, connectMachine } = createHubHarness();
   const tid = 'cccc3333dddd4444';
   const mac = await connectMachine('macbook-pro', generateTenantToken('ar_dm', tid), ['web-app'], tid);
@@ -442,7 +446,7 @@ test('ChatGPT / OpenAI Dots, Meta Muse & xAI Grokbot personas across machines', 
   assert.ok(grokRead.result.structuredContent.messages.some((m) => m.body.includes('Meta Muse reviewed the UI layout.')));
 });
 
-test('Multi-tenant isolation (Alice vs Bob), GitHub OAuth login, stateless DCR tamper rejection & AES-256-GCM at-rest encryption', async () => {
+test('Multi-tenant isolation (Alice vs Bob), GitHub OAuth login, stateless DCR tamper rejection & AES-256-GCM at-rest encryption', { skip: SKIP_NO_SQLITE }, async () => {
   const mockFetch = async (url) => {
     if (String(url).includes('access_token')) {
       return new Response(JSON.stringify({ access_token: 'gho_mock_alice' }), { status: 200 });
@@ -529,7 +533,7 @@ test('Multi-tenant isolation (Alice vs Bob), GitHub OAuth login, stateless DCR t
   assert.ok(rawRoom.display_name.startsWith('enc:v1:'));
 });
 
-test('Mode 2 Team Shared Room (RoomDO): RBAC invite, cursor delta sync, offline resilience & encrypted SQLite', async () => {
+test('Mode 2 Team Shared Room (RoomDO): RBAC invite, cursor delta sync, offline resilience & encrypted SQLite', { skip: SKIP_NO_SQLITE }, async () => {
   const { callWorker, connectMachine, roomInstances } = createHubHarness({
     HUB_KEK: 'team-master-kek-32bytes-minimum-secret!',
   });
@@ -639,7 +643,7 @@ test('Mode 2 Team Shared Room (RoomDO): RBAC invite, cursor delta sync, offline 
   }
 });
 
-test('Security invariants: SSRF redirect_uri, read-only tier, refresh reuse revocation, offline 503 & 413 body cap', async () => {
+test('Security invariants: SSRF redirect_uri, read-only tier, refresh reuse revocation, offline 503 & 413 body cap', { skip: SKIP_NO_SQLITE }, async () => {
   assert.equal(validateRedirectUri(['http', '://example.org/cb'].join('')).ok, false);
   assert.equal(validateRedirectUri(['https', '://127.0.0.1/cb'].join('')).ok, false);
   assert.equal(validateRedirectUri(['https', '://internal.local/cb'].join('')).ok, false);

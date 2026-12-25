@@ -704,7 +704,11 @@ pub async fn run_hub_bridge_with_status(
 
                 let mut alias_map = build_room_alias_map(&store);
                 let mut last_sync_frame = build_rooms_sync_frame(&alias_map);
-                if write.send(WsMsg::Text(last_sync_frame.clone())).await.is_err() {
+                if write
+                    .send(WsMsg::Text(last_sync_frame.clone()))
+                    .await
+                    .is_err()
+                {
                     if let Some(ref st) = status {
                         st.set_error("failed to send initial rooms_sync frame");
                     }

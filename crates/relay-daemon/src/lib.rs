@@ -1398,10 +1398,7 @@ async fn health(State(state): State<DaemonState>) -> impl IntoResponse {
     }))
 }
 
-async fn api_shutdown(
-    State(state): State<DaemonState>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
+async fn api_shutdown(State(state): State<DaemonState>, headers: HeaderMap) -> impl IntoResponse {
     if !check_dashboard_auth(&state, &headers) {
         return (
             StatusCode::UNAUTHORIZED,

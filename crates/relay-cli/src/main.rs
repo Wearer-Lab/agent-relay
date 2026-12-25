@@ -266,10 +266,20 @@ fn daemon_matches(
     if health.get("pid").and_then(Value::as_u64).is_none() {
         return false;
     }
-    if health.get("portless").and_then(Value::as_bool).unwrap_or(false) != want_portless {
+    if health
+        .get("portless")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        != want_portless
+    {
         return false;
     }
-    if health.get("control").and_then(Value::as_bool).unwrap_or(false) != want_control {
+    if health
+        .get("control")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        != want_control
+    {
         return false;
     }
     match want_hub {
