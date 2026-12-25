@@ -357,3 +357,27 @@ Deliver a complete end-to-end user journey on `relay.next-notes.com` from landin
 ### Website Content Audit, Em-Dash Removal & Live Team Sign-Up
 - [x] Audit and rewrite `site/index.html`, `site/product/`, `site/dashboard/`, `site/architecture/`, and `site/security/` to lead with clear user value, fix outdated "no cloud / no account" contradictions, and remove all 26 em-dashes across the site and Cloud PWA
 - [x] Replace the obsolete Team waitlist form (`#team`) and first-visit waitlist popup (`site/app.js`) with live GitHub/Google OAuth sign-up CTAs
+
+---
+
+## Phase 15: Production Hardening, Automated Daemon Lifecycle & Issue Tracking (`v2.1.1`)
+Labels: production, user-flow, auth, connection, local-env, cloudflare, tracking
+Priority: p0
+
+Track and resolve every local environment, user flow, authentication, connection, and production issue discovered during live end-to-end testing of `relay.localhost/` and `relay.next-notes.com`. Full itemized tracker (Fixed / In Progress / Pending): `docs/roadmaps/v2-production-readiness-and-issues.md`.
+
+### Fixed (`c29dcf0`, `a4bad32`, `1fede89`)
+- [x] **UX & Ergonomics**: Searchable real-time room switcher, universal one-click copy buttons on all snippets/commands, and hold-to-record SVG microphone with live transcription preview across Local Dashboard, Local PWA, Cloud PWA, and Site
+- [x] **Zero-Friction Local Daemon Lifecycle**: Enriched `/health` (`pid`, `portless`, `control`, `hub`, `hubConnected`, `hubError`), `POST /api/v1/shutdown`, `~/.agent-relay/daemon.pid`, `agent-relay stop`, `--restart`, and automatic stale/mismatched daemon replacement (eliminates manual `pkill`/`lsof` and Portless 404s on `relay.localhost/`)
+- [x] **Single-Step Cloud Login & Token Rotation**: `agent-relay login --hub <host> --token <token>` saves the token and automatically restarts the Portless daemon connected to Cloud; `HubDO` registers newly minted tokens in `daemon_tokens` to rotate machine auth cleanly without `403 Daemon token mismatch`
+- [x] **Bridge Diagnostics & Durable Objects Quota Hardening**: Default daemon log level to `info`, surface exact `[hub-bridge]` HTTP status/body errors, preserve WebSocket upgrade headers in Worker `/bridge/ws` forwarding, switch `rooms_sync` to deterministic diff-only updates, add 5-minute backoff on DO quota errors, and throttle Cloud PWA polling to `#connect` only while awaiting a machine
+
+### In Progress
+- [-] Rebuild/reinstall local binary with `1fede89` and push to `origin/main` (auto-deploys Worker via `pre-push` hook)
+- [-] Complete live end-to-end verification of `Connected Machines` online status and external cloud agent pairing on `relay.next-notes.com` once Durable Objects quota is unblocked
+
+### Pending / Open Blockers
+- [ ] **P0 Production Blocker**: Unblock Cloudflare Durable Objects Free tier daily request cap (`HTTP 500 HUB_DO_ERROR: Exceeded allowed volume of requests in Durable Objects free tier.`) via Workers Paid plan ($5/month) or `00:00 UTC` daily reset
+- [ ] **P1 Auth**: Provision `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` on production Worker (or hide Google OAuth button when unset)
+- [ ] **P1 Distribution**: Publish `@wearer-haitch/agent-relay` `v2.1.1` and platform `optionalDependencies` binary packages to npm
+- [ ] **P2/P3 QA & Cleanup**: Cross-browser voice dictation verification (Safari/Chrome/mobile PWA), `._*` AppleDouble `.gitignore` rule, `cf` 1.0 CLI migration check, idle RSS + Linux benchmarks, and legacy `lib/*.mjs` retirement
