@@ -46,7 +46,11 @@ live surfaces every six hours and after every Cloudflare deploy.
    (https://wearer-lab.github.io/agent-relay/), so the site is still reachable
    if Cloudflare is down. To move the site to another domain, run
    `node scripts/set-site-origin.mjs <origin>` and update the route in
-   `wrangler.jsonc`.
+   `wrangler.jsonc`. If `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` are
+   not configured in GitHub Actions secrets, run `npm run hooks:install` once
+   locally to enable `.githooks/pre-push` (which runs `npm run deploy:site`
+   automatically on every `git push origin main` using your local Wrangler
+   login; set `SKIP_CLOUDFLARE_DEPLOY=1` to bypass a single push).
 4. **Optional fallback token.** If trusted publishing is not configured, add a
    repository (or `npm` environment) secret named `NPM_TOKEN` holding an npm
    automation token with publish permission on the package. The release workflow
