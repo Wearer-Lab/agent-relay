@@ -13,6 +13,7 @@ import {
   sanitizeRoomAlias,
   validateRedirectUri,
 } from './hub-auth.mjs';
+import { buildOpenApiSpec } from './hub-openapi.mjs';
 import {
   buildSessionCookie,
   deriveTenantId,
@@ -383,14 +384,21 @@ async function handleTeamRoomRoute(request, url, env) {
   headers.set('x-tenant-id', tenantId);
   headers.set('x-team-key', teamRoomKey);
 
-  const stub = env.ROOM_DO.get(env.ROOM_DO.idFromName(teamRoomKey));
-  const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
-  const forwarded = new Request(`${url.origin}${subPath}${url.search}`, {
-    method: request.method,
-    headers,
-    ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
-  });
-  return stub.fetch(forwarded);
+  try {
+    const stub = env.ROOM_DO.get(env.ROOM_DO.idFromName(teamRoomKey));
+    const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+    const forwarded = new Request(`${url.origin}${subPath}${url.search}`, {
+      method: request.method,
+      headers,
+      ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
+    });
+    return await stub.fetch(forwarded);
+  } catch (err) {
+    return Response.json(
+      { ok: false, error: { code: 'ROOM_DO_ERROR', message: String(err?.message || err) } },
+      { status: 500, headers: MCP_CORS_HEADERS },
+    );
+  }
 }
 
 export default {
@@ -418,6 +426,12 @@ export default {
         headers: { 'cache-control': 'public, max-age=300', ...MCP_CORS_HEADERS },
       });
     }
+    if (url.pathname === '/openapi.json' && (request.method === 'GET' || request.method === 'OPTIONS')) {
+      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: MCP_CORS_HEADERS });
+      return Response.json(buildOpenApiSpec(url.origin), {
+        headers: { 'cache-control': 'public, max-age=300', ...MCP_CORS_HEADERS },
+      });
+    }
     if (url.pathname === '/oauth/register' && (request.method === 'POST' || request.method === 'OPTIONS')) {
       return handleStatelessDcr(request, env);
     }
@@ -430,18 +444,25 @@ export default {
           { status: 503 },
         );
       }
-      const { tenantId, clonedRequest } = await resolveTenantForRequest(request, url, env);
-      const hubName = isValidTenantId(tenantId) ? `u:${tenantId}` : tenantId;
-      const headers = new Headers(clonedRequest.headers);
-      headers.set('x-tenant-id', tenantId);
-      const hasBody = clonedRequest.method !== 'GET' && clonedRequest.method !== 'HEAD';
-      const forwarded = new Request(clonedRequest.url, {
-        method: clonedRequest.method,
-        headers,
-        ...(hasBody ? { body: clonedRequest.body, duplex: 'half' } : {}),
-      });
-      const stub = env.HUB_DO.get(env.HUB_DO.idFromName(hubName));
-      return stub.fetch(forwarded);
+      try {
+        const { tenantId, clonedRequest } = await resolveTenantForRequest(request, url, env);
+        const hubName = isValidTenantId(tenantId) ? `u:${tenantId}` : tenantId;
+        const headers = new Headers(clonedRequest.headers);
+        headers.set('x-tenant-id', tenantId);
+        const hasBody = clonedRequest.method !== 'GET' && clonedRequest.method !== 'HEAD';
+        const forwarded = new Request(clonedRequest.url, {
+          method: clonedRequest.method,
+          headers,
+          ...(hasBody ? { body: clonedRequest.body, duplex: 'half' } : {}),
+        });
+        const stub = env.HUB_DO.get(env.HUB_DO.idFromName(hubName));
+        return await stub.fetch(forwarded);
+      } catch (err) {
+        return Response.json(
+          { ok: false, error: { code: 'HUB_DO_ERROR', message: String(err?.message || err) } },
+          { status: 500, headers: MCP_CORS_HEADERS },
+        );
+      }
     }
 
     if (url.pathname === '/api/waitlist') return waitlist(request, env);
