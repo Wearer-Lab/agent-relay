@@ -4,6 +4,12 @@ All notable changes to `@wearer-haitch/agent-relay` are recorded here. The forma
 
 ## [Unreleased]
 
+## [2.0.4] - 2026-12-24
+
+### Changed
+
+- **Background `portless` Dashboard by Default**: `agent-relay dashboard` (and `agent-relay dashboard --control`) now starts the daemon detached in the background through `portless` by default—serving trusted local HTTPS at `https://relay.localhost/` and `https://relay.localhost/pwa` and logging to `~/.agent-relay/daemon.log`—so the terminal stays free and the dashboard stays running after closing the shell. Adds `--foreground`, `--no-portless`, and `--name <alias>` opt-out flags, auto-starts the `portless` proxy interactively if not yet running, probes both `https://<name>.localhost/health` and loopback `/health` for existing instances, and falls back cleanly to `http://relay.localhost:47820/` when `portless`/`npx` is unavailable.
+
 ## [2.0.3] - 2026-12-24
 
 ### Added
@@ -246,7 +252,8 @@ The room on the machine where this was built held 4,016 pending deliveries befor
 - Last-seen presence, `agents --active`, and explicit `leave`.
 - Message summaries and durable attachments verified by SHA-256 on `fetch`.
 
-[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.0.3...HEAD
+[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.0.4...HEAD
+[2.0.4]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.4
 [2.0.3]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.3
 [2.0.2]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.2
 [2.0.1]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.1

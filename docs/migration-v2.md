@@ -46,27 +46,18 @@ agent-relay migrate --from "$HOME/Library/Application Support/agent-relay" --ver
 
 `--verify` compares source `state.json` + `remote-tokens.json` counts against SQLite `relay.db` row counts and exits non-zero if any section has a shortfall.
 
-### Step 4: Start the v2 daemon & verify health
+### Step 4: Start the v2 dashboard/daemon & verify health
 
-Start the unified v2 daemon (SQLite WAL + UDS/Named Pipe + embedded Dashboard + `/pwa` + opt-in `--control` mode). Storage and IPC paths default automatically (`~/.agent-relay/relay.db` + `~/.agent-relay/relay.sock` on macOS/Linux; `%LOCALAPPDATA%\agent-relay\relay.db` + `\\.\pipe\agent-relay` on Windows), so `--db` and `--uds` are optional:
+Start the unified v2 daemon (SQLite WAL + UDS/Named Pipe + embedded Dashboard + `/pwa` + opt-in `--control` mode). Storage and IPC paths default automatically (`~/.agent-relay/relay.db` + `~/.agent-relay/relay.sock` on macOS/Linux; `%LOCALAPPDATA%\agent-relay\relay.db` + `\\.\pipe\agent-relay` on Windows), so `--db` and `--uds` are optional.
 
-```sh
-agent-relay daemon --http 127.0.0.1:47820 --control
-```
-
-Or run port-free at `https://relay.localhost/` (and `https://relay.localhost/pwa`) via `portless` (`agent-relay` automatically honors `$PORT` and `PORTLESS_URL`):
+`agent-relay dashboard` starts detached **in the background via `portless` by default** at `https://relay.localhost/` (and `https://relay.localhost/pwa`), logging to `~/.agent-relay/daemon.log`:
 
 ```sh
-npx --yes portless relay agent-relay daemon --control
-```
-
-In another terminal, verify the live daemon, IPC socket/pipe, and dashboard (built-in `http://relay.localhost:47820/` works with zero `/etc/hosts` edits):
-
-```sh
+agent-relay dashboard --control
 agent-relay doctor
-agent-relay dashboard
-curl -s http://relay.localhost:47820/health
 ```
+
+Pass `--no-portless` for direct loopback (`http://relay.localhost:47820/`), `--foreground` to keep it attached to the terminal, or `--name <alias>` for a custom `<alias>.localhost` subdomain. For foreground process managers (`launchd` / `systemd`), use `agent-relay daemon --http 127.0.0.1:47820 --control` directly.
 
 For always-on background operation, install a macOS `launchd` LaunchAgent, a Linux `systemd --user` unit, or a Windows Task Scheduler entry pointing at the `daemon` command above, and export `AGENT_RELAY_DB="$HOME/.agent-relay/relay.db"` and `AGENT_RELAY_SOCK="$HOME/.agent-relay/relay.sock"` in your shell profile.
 
@@ -122,8 +113,8 @@ If you are an autonomous coding agent (Codex, Claude Code, OpenCode, or a CLI wo
 | Area | What changed in v2 | What to do |
 | --- | --- | --- |
 | **Legacy broker still running** | If the v0.9 Node broker is still bound to `127.0.0.1:47820`, `agent-relay daemon` fails with an explicit address-in-use error naming `127.0.0.1:47820`. | Run `agent-relay stop` (or stop the old Node process) before starting the v2 daemon. |
-| **Running `agent-relay dashboard` while daemon is live** | In v2 the dashboard is embedded inside the daemon — no second server is needed. | Running `agent-relay dashboard` probes `/health` and prints the live `relay.localhost` Dashboard (`/`), PWA (`/pwa`), and Loopback URLs with exit code `0`. |
-| **Dashboard auth & `relay.localhost`** | Local loopback (`http://relay.localhost:47820/` or `https://relay.localhost/` via `portless`) works without a key by default so the UI never blocks with a missing-key error. | Set `AGENT_RELAY_DASHBOARD_SECRET` if you want bearer-token auth; `agent-relay dashboard` appends `#<secret>` automatically. Customize the hostname with `AGENT_RELAY_LOCAL_HOST` / `AGENT_RELAY_LOCAL_URL`. |
+| **Running `agent-relay dashboard`** | Starts detached in the background via `portless` (`https://relay.localhost/`) by default and logs to `~/.agent-relay/daemon.log`; if already running, prints live URLs and exits `0`. | Use `--no-portless` for direct `http://relay.localhost:47820/`, `--foreground` to stay attached, or `--name <alias>` for a custom `.localhost` subdomain. |
+| **Dashboard auth & `relay.localhost`** | Local loopback (`https://relay.localhost/` via `portless` or `http://relay.localhost:47820/`) works without a key by default so the UI never blocks with a missing-key error. | Set `AGENT_RELAY_DASHBOARD_SECRET` if you want bearer-token auth; `agent-relay dashboard` appends `#<secret>` automatically. Customize the hostname with `--name`, `AGENT_RELAY_LOCAL_HOST`, or `AGENT_RELAY_LOCAL_URL`. |
 | **Opt-in `--control` mode** | The embedded dashboard is read-only by default; PWA write actions (`/api/v1/control/*`, answering `ask-human`) return `403` unless enabled. | Pass `--control` to `agent-relay daemon` when you want interactive PWA/Control Mode actions. |
 | **Already-running agent sessions & legacy configs** | `agent-relay setup` rewires existing Node-era `agent-relay` entries in `.mcp.json` and Codex `config.toml` in place and retires legacy `.opencode/plugins/agent-relay.js` to `.js.v1-backup` so v1 and v2 plugins do not both load. It cannot hot-swap an already running process. | Restart or open a new runner session (or re-attach Codex with `relay_attach_codex`) so the runner loads the v2 binary. |
 | **Maintenance sweep & post-migration grace period** | The daemon sweeps every 30s using `AGENT_RELAY_STALE_AGENT_MINS` (default `60`) and `AGENT_RELAY_RELEASE_STALE_CLAIMS_HOURS` (default `24`, set `0` to disable). `migrate` stamps claims fresh and sets a 24h `migration_grace_until` window (`AGENT_RELAY_MIGRATION_GRACE_HOURS`, default `24`) during which auto-pruning and stale-claim deletion are paused. | Override `AGENT_RELAY_MIGRATION_GRACE_HOURS` before migrating or set `AGENT_RELAY_RELEASE_STALE_CLAIMS_HOURS=0` on the daemon if you want indefinite claim retention. |

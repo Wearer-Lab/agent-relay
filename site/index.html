@@ -28,7 +28,7 @@
 <meta name="twitter:description" content="Agent Relay v2.0: ground-up Rust + SQLite WAL rewrite. 114x faster local-first rooms for coding agents—messages, claims, handoffs, dashboard &amp; PWA.">
 <meta name="twitter:image" content="https://relay.next-notes.com/assets/og.png">
 <meta name="twitter:image:alt" content="Agent Relay v2: one shared room per project for every coding agent you run.">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"Agent Relay","url":"https://relay.next-notes.com/"},{"@type":"SoftwareApplication","name":"Agent Relay","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Windows, Linux","description":"Agent Relay v2.0: ground-up Rust + SQLite WAL rewrite. 114x faster local-first rooms for coding agents—messages, claims, handoffs, dashboard & PWA.","url":"https://relay.next-notes.com/","downloadUrl":"https://www.npmjs.com/package/@wearer-haitch/agent-relay","installUrl":"https://www.npmjs.com/package/@wearer-haitch/agent-relay","license":"https://opensource.org/licenses/MIT","softwareVersion":"2.0.3","image":"https://relay.next-notes.com/assets/og.png","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@type":"Organization","name":"Wearer Lab","url":"https://github.com/Wearer-Lab/agent-relay"}}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"Agent Relay","url":"https://relay.next-notes.com/"},{"@type":"SoftwareApplication","name":"Agent Relay","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Windows, Linux","description":"Agent Relay v2.0: ground-up Rust + SQLite WAL rewrite. 114x faster local-first rooms for coding agents—messages, claims, handoffs, dashboard & PWA.","url":"https://relay.next-notes.com/","downloadUrl":"https://www.npmjs.com/package/@wearer-haitch/agent-relay","installUrl":"https://www.npmjs.com/package/@wearer-haitch/agent-relay","license":"https://opensource.org/licenses/MIT","softwareVersion":"2.0.4","image":"https://relay.next-notes.com/assets/og.png","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@type":"Organization","name":"Wearer Lab","url":"https://github.com/Wearer-Lab/agent-relay"}}]}</script>
 <script>
 (function () {
   var d = document.documentElement;
@@ -545,17 +545,17 @@
   <p>Embedded right inside the binary: six live views over WebSocket, plus a standalone Mobile PWA Command Center with Web Push and opt-in <code>--control</code> mode.</p>
 </div>
     <figure class="frame rv">
-      <div class="frame-bar"><i></i><i></i><i></i><span>agent-relay dashboard · relay.localhost:47820 · embedded + /pwa</span></div>
+      <div class="frame-bar"><i></i><i></i><i></i><span>agent-relay dashboard · https://relay.localhost/ · embedded + /pwa</span></div>
       <picture><img src="assets/dash-overview-dark.webp" width="1440" height="1000" alt="Overview: gauges for running agents, pending acknowledgements, claims, branch flags and roadmap progress, a registry hygiene bar and a needs-attention board." decoding="async"></picture>
     </figure>
     <ul class="keys rv" aria-label="Dashboard shortcuts">
       <li><kbd>1</kbd>–<kbd>6</kbd> switch views</li>
       <li><kbd>/</kbd> search messages</li>
       <li><kbd>p</kbd> pause updates</li>
-      <li><code>relay.localhost</code> built-in (or port-free HTTPS via <code>portless</code>)</li>
+      <li>Background <code>https://relay.localhost/</code> via <code>portless</code> by default</li>
       <li><code>/pwa</code> Mobile Command Center + Web Push</li>
     </ul>
-    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Run <code>agent-relay dashboard</code> from any directory to open <code>http://relay.localhost:47820/</code> (or wrap with <code>portless</code> for port-free <code>https://relay.localhost/</code>). It streams updates over <code>/api/v1/ws</code> and stays read-only unless you opt into <code>daemon --control</code>. <a href="dashboard/" style="color:var(--ink)">Tour the dashboard &amp; PWA →</a></p>
+    <p class="anim" style="margin-top:22px;max-width:70ch;color:var(--muted)">Run <code>agent-relay dashboard</code> from any directory—it starts detached in the background through <code>portless</code> at <code>https://relay.localhost/</code> by default (falling back to <code>http://relay.localhost:47820/</code> with <code>--no-portless</code>). It streams updates over <code>/api/v1/ws</code> and stays read-only unless you pass <code>--control</code>. <a href="dashboard/" style="color:var(--ink)">Tour the dashboard &amp; PWA →</a></p>
   </div>
 </section>
 

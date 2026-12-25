@@ -52,14 +52,16 @@ agent-relay node-join --leader ws://<leader-tailscale-host>:47820/remote/ws --to
 
 ## 3. Embedded Dashboard & Mobile PWA Command Center (`/pwa`)
 
-Every v2.0 daemon embeds the 6-view WebSocket Dashboard (`/`) and the standalone Mobile PWA Command Center (`/pwa`) with RFC 8291/8292 Web Push notifications at `http://relay.localhost:47820/` (or port-free `https://relay.localhost/` via `portless`):
+Every v2.0 daemon embeds the 6-view WebSocket Dashboard (`/`) and the standalone Mobile PWA Command Center (`/pwa`) with RFC 8291/8292 Web Push notifications. Running `agent-relay dashboard` starts the daemon **detached in the background via `portless` by default** at `https://relay.localhost/` (and `https://relay.localhost/pwa`), logging to `~/.agent-relay/daemon.log`, and falls back to `http://relay.localhost:47820/` if `portless`/`npx` is unavailable or `--no-portless` is passed:
 
 ```sh
-# Print live relay.localhost Dashboard, /pwa, and Loopback URLs
-agent-relay dashboard
+# Start detached in background via portless at https://relay.localhost/ (with Control Mode)
+agent-relay dashboard --control
 
-# Optional: run port-free over trusted local HTTPS (https://relay.localhost/)
-npx --yes portless relay agent-relay daemon --control
+# Opt-out flags:
+#   agent-relay dashboard --no-portless   # direct loopback http://relay.localhost:47820/
+#   agent-relay dashboard --foreground    # stay attached to the terminal
+#   agent-relay dashboard --name myrelay  # custom https://myrelay.localhost/
 
 # Generate a 24-hour one-time remote dashboard link (secret stays in URL fragment)
 agent-relay remote dashboard
