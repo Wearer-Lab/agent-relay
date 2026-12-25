@@ -1,4 +1,5 @@
 pub mod fleet;
+pub mod hub_bridge;
 pub mod sandbox;
 pub mod tunnels;
 pub mod uds_client;

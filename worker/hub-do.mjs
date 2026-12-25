@@ -1,0 +1,1615 @@
+// Cloudflare Durable Object (SQLite + WebSocket Hibernation) implementing
+// Agent Relay's External Agent Universal Gateway (HubDO).
+//
+// Multiplexes N local Rust daemons (connected outbound via /bridge/ws) behind
+// a single public domain (relay.next-notes.com), serving:
+//   - Streamable HTTP MCP (/mcp) for Claude, ChatGPT/Dots, Grokbot, Muse Code
+//   - OpenAPI 3.1 REST (/api/v1/ext/* + /openapi.json) for Meta Muse & REST bots
+//   - Unified OAuth 2.1 (PKCE S256, CIMD/DCR, RFC 9207 iss, RFC 8707 resource)
+//     and 6-char Crockford Base32 pairing codes backed by one `grants` table.
+
+import {
+  ACCESS_TOKEN_TTL_MS,
+  AUTH_CODE_TTL_MS,
+  MAX_PAIRING_ATTEMPTS,
+  MAX_REQUEST_BODY_BYTES,
+  PAIRING_CODE_TTL_MS,
+  REFRESH_TOKEN_TTL_MS,
+  buildAuthorizationServerMetadata,
+  buildProtectedResourceMetadata,
+  buildWwwAuthenticate,
+  generatePairingCode,
+  generateToken,
+  isValidRoomAlias,
+  normalizePairingCode,
+  pkceS256Challenge,
+  renderConsentPage,
+  sanitizeRoomAlias,
+  sha256Hex,
+  timingSafeEqualStr,
+  validateRedirectUri,
+} from './hub-auth.mjs';
+import {
+  EXTERNAL_MCP_TOOLS,
+  TOOL_NAMES,
+  WRITE_TOOLS,
+  buildExternalIdentity,
+  jsonRpcError,
+  jsonRpcResult,
+  negotiateMcpVersion,
+  sanitizeToolArgs,
+} from './hub-mcp.mjs';
+import { buildOpenApiSpec } from './hub-openapi.mjs';
+
+const MCP_CORS_HEADERS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
+  'access-control-allow-headers':
+    'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Last-Event-ID',
+  'access-control-expose-headers': 'Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate, Retry-After',
+};
+
+const READ_RATE_LIMIT = 60; // req/min
+const WRITE_RATE_LIMIT = 15; // req/min
+const RATE_WINDOW_MS = 60 * 1000;
+const RPC_TIMEOUT_MS = 12_000;
+
+export class HubDO {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+    this.sql = ctx.storage.sql;
+    this.pendingRpcs = new Map();
+    this.rateWindows = new Map();
+    this.initSchema();
+    // Enable Cloudflare WebSocket Hibernation auto-response for ping/pong heartbeats
+    if (typeof this.ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair !== 'undefined') {
+      try {
+        this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
+      } catch {
+        // Ignore in non-workerd test harnesses
+      }
+    }
+  }
+
+  initSchema() {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS machines (
+        machine_id TEXT PRIMARY KEY,
+        hostname TEXT,
+        platform TEXT,
+        daemon_token_hash TEXT NOT NULL,
+        last_seen_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS rooms_cache (
+        room_alias TEXT PRIMARY KEY,
+        machine_id TEXT NOT NULL,
+        display_name TEXT,
+        live_agents INTEGER NOT NULL DEFAULT 0,
+        messages_count INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS pairing_codes (
+        code_id TEXT PRIMARY KEY,
+        code_hash TEXT NOT NULL UNIQUE,
+        machine_id TEXT NOT NULL,
+        allowed_rooms_json TEXT NOT NULL,
+        tier TEXT NOT NULL DEFAULT 'collaborate',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        used_at TEXT,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS oauth_clients (
+        client_id TEXT PRIMARY KEY,
+        client_name TEXT NOT NULL,
+        redirect_uris_json TEXT NOT NULL,
+        auth_method TEXT NOT NULL DEFAULT 'none',
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS auth_codes (
+        code_hash TEXT PRIMARY KEY,
+        client_id TEXT NOT NULL,
+        client_name TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        code_challenge TEXT NOT NULL,
+        resource TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        allowed_rooms_json TEXT NOT NULL,
+        used_at TEXT,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS grants (
+        grant_id TEXT PRIMARY KEY,
+        client_id TEXT NOT NULL,
+        client_name TEXT NOT NULL,
+        auth_kind TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        resource TEXT NOT NULL,
+        tier TEXT NOT NULL,
+        allowed_rooms_json TEXT NOT NULL,
+        active_room_alias TEXT,
+        expires_at TEXT,
+        revoked_at TEXT,
+        last_used_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS refresh_tokens (
+        rt_hash TEXT PRIMARY KEY,
+        grant_id TEXT NOT NULL,
+        family_id TEXT NOT NULL,
+        used_at TEXT,
+        revoked_at TEXT,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        actor TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT,
+        details_json TEXT,
+        created_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  audit(actor, action, target = null, details = null) {
+    this.sql.exec(
+      `INSERT INTO audit_log (actor, action, target, details_json, created_at) VALUES (?, ?, ?, ?, ?)`,
+      String(actor || 'system'),
+      String(action),
+      target ? String(target) : null,
+      details ? JSON.stringify(details) : null,
+      new Date().toISOString(),
+    );
+  }
+
+  async readJsonBody(request) {
+    const contentLen = Number(request.headers.get('content-length') || 0);
+    if (contentLen > MAX_REQUEST_BODY_BYTES) {
+      return { ok: false, status: 413, error: 'Payload exceeds 64 KB limit' };
+    }
+    const text = await request.text();
+    if (new TextEncoder().encode(text).length > MAX_REQUEST_BODY_BYTES) {
+      return { ok: false, status: 413, error: 'Payload exceeds 64 KB limit' };
+    }
+    if (!text.trim()) return { ok: true, data: {} };
+    try {
+      return { ok: true, data: JSON.parse(text) };
+    } catch {
+      return { ok: false, status: 400, error: 'Malformed JSON body' };
+    }
+  }
+
+  checkRateLimit(bucketKey, limit) {
+    const now = Date.now();
+    const entry = this.rateWindows.get(bucketKey);
+    if (!entry || now - entry.windowStart >= RATE_WINDOW_MS) {
+      this.rateWindows.set(bucketKey, { windowStart: now, count: 1 });
+      return { ok: true };
+    }
+    if (entry.count >= limit) {
+      const retryAfter = Math.max(1, Math.ceil((RATE_WINDOW_MS - (now - entry.windowStart)) / 1000));
+      return { ok: false, retryAfter };
+    }
+    entry.count += 1;
+    return { ok: true };
+  }
+
+  findDaemonSocket(machineId) {
+    const sockets = typeof this.ctx.getWebSockets === 'function' ? this.ctx.getWebSockets() : [];
+    for (const ws of sockets) {
+      try {
+        const meta = typeof ws.deserializeAttachment === 'function' ? ws.deserializeAttachment() : ws.__hubAttachment;
+        if (meta && meta.machineId === machineId) {
+          return ws;
+        }
+      } catch {
+        // Ignore stale socket
+      }
+    }
+    return null;
+  }
+
+  listOnlineMachineIds() {
+    const online = new Set();
+    const sockets = typeof this.ctx.getWebSockets === 'function' ? this.ctx.getWebSockets() : [];
+    for (const ws of sockets) {
+      try {
+        const meta = typeof ws.deserializeAttachment === 'function' ? ws.deserializeAttachment() : ws.__hubAttachment;
+        if (meta?.machineId) online.add(meta.machineId);
+      } catch {
+        // Ignore
+      }
+    }
+    return online;
+  }
+
+  async forwardToDaemon(machineId, payload, timeoutMs = RPC_TIMEOUT_MS) {
+    const ws = this.findDaemonSocket(machineId);
+    if (!ws) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'MACHINE_OFFLINE',
+        message: `Machine '${machineId}' is currently offline. Keep 'agent-relay daemon --hub' running on that machine.`,
+      };
+    }
+    const requestId = crypto.randomUUID();
+    const frame = JSON.stringify({ type: 'rpc_request', requestId, ...payload });
+    return await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingRpcs.delete(requestId);
+        resolve({
+          ok: false,
+          status: 504,
+          code: 'DAEMON_TIMEOUT',
+          message: `Timed out waiting for machine '${machineId}' to respond`,
+        });
+      }, timeoutMs);
+
+      this.pendingRpcs.set(requestId, (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      });
+
+      try {
+        ws.send(frame);
+      } catch {
+        clearTimeout(timer);
+        this.pendingRpcs.delete(requestId);
+        resolve({
+          ok: false,
+          status: 503,
+          code: 'MACHINE_OFFLINE',
+          message: `Machine '${machineId}' disconnected during RPC dispatch`,
+        });
+      }
+    });
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const origin = url.origin;
+    const path = url.pathname;
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: MCP_CORS_HEADERS });
+    }
+
+    // Well-known OAuth discovery (RFC 9728 + RFC 8414)
+    if (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp') {
+      return Response.json(buildProtectedResourceMetadata(origin, '/mcp'), {
+        headers: { 'cache-control': 'public, max-age=300', ...MCP_CORS_HEADERS },
+      });
+    }
+    if (path === '/.well-known/oauth-authorization-server') {
+      return Response.json(buildAuthorizationServerMetadata(origin), {
+        headers: { 'cache-control': 'public, max-age=300', ...MCP_CORS_HEADERS },
+      });
+    }
+
+    // OpenAPI 3.1.0 specification (Meta Muse Custom Connectors + REST bots)
+    if (path === '/openapi.json' && request.method === 'GET') {
+      return Response.json(buildOpenApiSpec(origin), {
+        headers: { 'cache-control': 'public, max-age=300', ...MCP_CORS_HEADERS },
+      });
+    }
+
+    // Local Daemon Bridge (WebSocket Hibernation + pairing/grant admin)
+    if (path === '/bridge/ws') {
+      return this.handleBridgeWs(request, url);
+    }
+    if (path === '/bridge/pair' && request.method === 'POST') {
+      return this.handleBridgePairCreate(request);
+    }
+    if (path === '/bridge/grants' && request.method === 'GET') {
+      return this.handleBridgeGrantsList(request);
+    }
+    if (path === '/bridge/grants/revoke' && request.method === 'POST') {
+      return this.handleBridgeGrantsRevoke(request);
+    }
+
+    // OAuth 2.1 endpoints
+    if (path === '/oauth/register' && request.method === 'POST') {
+      return this.handleOAuthRegister(request);
+    }
+    if (path === '/oauth/authorize' && (request.method === 'GET' || request.method === 'POST')) {
+      return this.handleOAuthAuthorize(request, url, origin);
+    }
+    if (path === '/oauth/token' && request.method === 'POST') {
+      return this.handleOAuthToken(request, origin);
+    }
+    if (path === '/oauth/revoke' && request.method === 'POST') {
+      return this.handleOAuthRevoke(request);
+    }
+
+    // Direct 6-char pairing code claim (Meta Muse / Grokbot API-key mode)
+    if (path === '/api/v1/ext/pair/claim' && request.method === 'POST') {
+      return this.handleDirectPairClaim(request, origin);
+    }
+
+    // Streamable HTTP MCP endpoint (/mcp)
+    if (path === '/mcp') {
+      return this.handleMcp(request, origin);
+    }
+
+    // OpenAPI REST external collaboration endpoints (/api/v1/ext/*)
+    if (path.startsWith('/api/v1/ext/')) {
+      return this.handleExtRest(request, url, origin);
+    }
+
+    return Response.json({ ok: false, error: { code: 'NOT_FOUND', message: 'Route not found' } }, { status: 404, headers: MCP_CORS_HEADERS });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Daemon Outbound Bridge (WebSocket Hibernation)
+  // ---------------------------------------------------------------------------
+  async authenticateDaemon(request, url) {
+    const auth = request.headers.get('authorization') || '';
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const token = bearer || request.headers.get('x-daemon-token') || url?.searchParams.get('token') || '';
+    const machineId =
+      request.headers.get('x-machine-id') ||
+      url?.searchParams.get('machine_id') ||
+      '';
+
+    if (!token || token.length < 16) {
+      return { ok: false, status: 401, error: 'Daemon bearer token required (min 16 chars)' };
+    }
+    const cleanMachine = sanitizeRoomAlias(machineId || 'local-machine');
+    if (!cleanMachine) {
+      return { ok: false, status: 400, error: 'Invalid machine_id' };
+    }
+
+    // Optional worker-wide shared hub secret when configured
+    if (this.env?.HUB_BRIDGE_SECRET) {
+      const providedSecret = request.headers.get('x-hub-secret') || '';
+      if (!timingSafeEqualStr(providedSecret, this.env.HUB_BRIDGE_SECRET)) {
+        return { ok: false, status: 403, error: 'Invalid X-Hub-Secret' };
+      }
+    }
+
+    const tokenHash = await sha256Hex(token);
+    const existing = this.sql
+      .exec(`SELECT daemon_token_hash FROM machines WHERE machine_id = ?`, cleanMachine)
+      .toArray();
+    if (existing.length && !timingSafeEqualStr(existing[0].daemon_token_hash, tokenHash)) {
+      return { ok: false, status: 403, error: `Daemon token mismatch for machine '${cleanMachine}'` };
+    }
+
+    const now = new Date().toISOString();
+    if (!existing.length) {
+      this.sql.exec(
+        `INSERT INTO machines (machine_id, hostname, platform, daemon_token_hash, last_seen_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        cleanMachine,
+        request.headers.get('x-hostname') || cleanMachine,
+        request.headers.get('x-platform') || 'unknown',
+        tokenHash,
+        now,
+        now,
+      );
+    } else {
+      this.sql.exec(`UPDATE machines SET last_seen_at = ? WHERE machine_id = ?`, now, cleanMachine);
+    }
+    return { ok: true, machineId: cleanMachine, tokenHash };
+  }
+
+  async handleBridgeWs(request, url) {
+    if ((request.headers.get('upgrade') || '').toLowerCase() !== 'websocket') {
+      return Response.json({ ok: false, error: 'Expected WebSocket upgrade' }, { status: 426 });
+    }
+    const auth = await this.authenticateDaemon(request, url);
+    if (!auth.ok) {
+      return Response.json({ ok: false, error: auth.error }, { status: auth.status });
+    }
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    const attachment = {
+      machineId: auth.machineId,
+      daemonTokenHash: auth.tokenHash,
+      roomAliases: [],
+      connectedAt: new Date().toISOString(),
+    };
+    this.ctx.acceptWebSocket(server);
+    if (typeof server.serializeAttachment === 'function') {
+      server.serializeAttachment(attachment);
+    } else {
+      server.__hubAttachment = attachment;
+    }
+    this.audit(auth.machineId, 'daemon_connected', auth.machineId);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, raw) {
+    const text = typeof raw === 'string' ? raw : new TextDecoder().decode(raw);
+    if (text === 'ping') {
+      try {
+        ws.send('pong');
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+    let msg;
+    try {
+      msg = JSON.parse(text);
+    } catch {
+      return;
+    }
+    const meta =
+      (typeof ws.deserializeAttachment === 'function' ? ws.deserializeAttachment() : ws.__hubAttachment) || {};
+    const machineId = meta.machineId || 'unknown';
+    const now = new Date().toISOString();
+
+    if (msg.type === 'hello' || msg.type === 'rooms_sync') {
+      const rooms = Array.isArray(msg.rooms) ? msg.rooms : [];
+      const syncedAliases = [];
+      for (const r of rooms) {
+        const alias = sanitizeRoomAlias(r.room_alias || r.alias || r.name);
+        if (!alias) continue;
+        syncedAliases.push(alias);
+        this.sql.exec(
+          `INSERT INTO rooms_cache (room_alias, machine_id, display_name, live_agents, messages_count, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(room_alias) DO UPDATE SET
+             machine_id = excluded.machine_id,
+             display_name = excluded.display_name,
+             live_agents = excluded.live_agents,
+             messages_count = excluded.messages_count,
+             updated_at = excluded.updated_at`,
+          alias,
+          machineId,
+          String(r.display_name || alias).slice(0, 80),
+          Number(r.live_agents || 0),
+          Number(r.messages_count || 0),
+          now,
+        );
+      }
+      this.sql.exec(`UPDATE machines SET last_seen_at = ? WHERE machine_id = ?`, now, machineId);
+      const nextMeta = { ...meta, roomAliases: syncedAliases };
+      if (typeof ws.serializeAttachment === 'function') {
+        ws.serializeAttachment(nextMeta);
+      } else {
+        ws.__hubAttachment = nextMeta;
+      }
+      try {
+        ws.send(JSON.stringify({ type: 'rooms_synced', count: syncedAliases.length, aliases: syncedAliases }));
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+
+    if (msg.type === 'rpc_response' && msg.requestId) {
+      const resolver = this.pendingRpcs.get(msg.requestId);
+      if (resolver) {
+        this.pendingRpcs.delete(msg.requestId);
+        resolver(msg.payload || { ok: false, status: 500, code: 'EMPTY_RESPONSE', message: 'Empty daemon response' });
+      }
+    }
+  }
+
+  async webSocketClose(ws) {
+    const meta =
+      (typeof ws.deserializeAttachment === 'function' ? ws.deserializeAttachment() : ws.__hubAttachment) || {};
+    if (meta.machineId) {
+      this.audit(meta.machineId, 'daemon_disconnected', meta.machineId);
+    }
+  }
+
+  async handleBridgePairCreate(request) {
+    const auth = await this.authenticateDaemon(request, new URL(request.url));
+    if (!auth.ok) return Response.json({ ok: false, error: auth.error }, { status: auth.status });
+
+    const parsed = await this.readJsonBody(request);
+    if (!parsed.ok) return Response.json({ ok: false, error: parsed.error }, { status: parsed.status });
+
+    const rawRooms = Array.isArray(parsed.data.rooms) ? parsed.data.rooms : [];
+    const allowedRooms = [...new Set(rawRooms.map(sanitizeRoomAlias).filter(Boolean))];
+    if (!allowedRooms.length) {
+      // Default to all cached rooms for this machine if none specified
+      const cached = this.sql
+        .exec(`SELECT room_alias FROM rooms_cache WHERE machine_id = ?`, auth.machineId)
+        .toArray();
+      for (const r of cached) allowedRooms.push(r.room_alias);
+    }
+    if (!allowedRooms.length) {
+      return Response.json(
+        { ok: false, error: 'At least one room alias is required to create a pairing code' },
+        { status: 400 },
+      );
+    }
+
+    const tier = parsed.data.tier === 'read-only' ? 'read-only' : 'collaborate';
+    const code = generatePairingCode();
+    const codeHash = await sha256Hex(code);
+    const codeId = crypto.randomUUID();
+    const now = Date.now();
+    const expiresAt = new Date(now + PAIRING_CODE_TTL_MS).toISOString();
+
+    this.sql.exec(
+      `INSERT INTO pairing_codes (code_id, code_hash, machine_id, allowed_rooms_json, tier, attempts, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+      codeId,
+      codeHash,
+      auth.machineId,
+      JSON.stringify(allowedRooms),
+      tier,
+      expiresAt,
+      new Date(now).toISOString(),
+    );
+    this.audit(auth.machineId, 'pairing_code_created', codeId, { allowedRooms, tier });
+
+    return Response.json({
+      ok: true,
+      codeId,
+      code,
+      allowedRooms,
+      tier,
+      expiresAt,
+    });
+  }
+
+  async handleBridgeGrantsList(request) {
+    const auth = await this.authenticateDaemon(request, new URL(request.url));
+    if (!auth.ok) return Response.json({ ok: false, error: auth.error }, { status: auth.status });
+
+    const rows = this.sql
+      .exec(
+        `SELECT grant_id, client_id, client_name, auth_kind, resource, tier, allowed_rooms_json,
+                active_room_alias, expires_at, revoked_at, last_used_at, created_at
+         FROM grants ORDER BY created_at DESC LIMIT 100`,
+      )
+      .toArray()
+      .map((r) => ({
+        ...r,
+        allowed_rooms: JSON.parse(r.allowed_rooms_json || '[]'),
+      }));
+    return Response.json({ ok: true, grants: rows });
+  }
+
+  async handleBridgeGrantsRevoke(request) {
+    const auth = await this.authenticateDaemon(request, new URL(request.url));
+    if (!auth.ok) return Response.json({ ok: false, error: auth.error }, { status: auth.status });
+
+    const parsed = await this.readJsonBody(request);
+    if (!parsed.ok) return Response.json({ ok: false, error: parsed.error }, { status: parsed.status });
+
+    const grantId = String(parsed.data.grant_id || '').trim();
+    if (!grantId) return Response.json({ ok: false, error: 'grant_id required' }, { status: 400 });
+
+    const now = new Date().toISOString();
+    this.sql.exec(`UPDATE grants SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL`, now, grantId);
+    this.sql.exec(`UPDATE refresh_tokens SET revoked_at = ? WHERE grant_id = ? AND revoked_at IS NULL`, now, grantId);
+    this.audit(auth.machineId, 'grant_revoked', grantId);
+    return Response.json({ ok: true, revoked: true, grantId });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pairing Code Consumption (Shared by OAuth Consent & Direct Claim)
+  // ---------------------------------------------------------------------------
+  async consumePairingCode(rawCode, requestedRooms = null, requestedTier = null) {
+    const normalized = normalizePairingCode(rawCode);
+    if (!normalized) {
+      return { ok: false, status: 400, error: 'Invalid pairing code format (expected XXX-XXX)' };
+    }
+    const codeHash = await sha256Hex(normalized);
+    const rows = this.sql
+      .exec(`SELECT * FROM pairing_codes WHERE code_hash = ?`, codeHash)
+      .toArray();
+    if (!rows.length) {
+      // Track failed guess attempts on active pairing codes to enforce lockout
+      this.sql.exec(
+        `UPDATE pairing_codes SET attempts = attempts + 1
+         WHERE used_at IS NULL AND expires_at > ? AND attempts < ?`,
+        new Date().toISOString(),
+        MAX_PAIRING_ATTEMPTS,
+      );
+      return { ok: false, status: 403, error: 'Invalid, expired, or already used pairing code' };
+    }
+    const row = rows[0];
+    if (row.used_at) {
+      return { ok: false, status: 403, error: 'Pairing code has already been used' };
+    }
+    if (row.attempts >= MAX_PAIRING_ATTEMPTS) {
+      return { ok: false, status: 429, error: 'Pairing code locked out after too many failed attempts' };
+    }
+    if (Date.parse(row.expires_at) < Date.now()) {
+      return { ok: false, status: 403, error: 'Pairing code expired' };
+    }
+
+    const codeRooms = JSON.parse(row.allowed_rooms_json || '[]');
+    let grantedRooms = codeRooms;
+    if (Array.isArray(requestedRooms) && requestedRooms.length) {
+      // User can only narrow rooms on consent screen, never widen beyond pairing code
+      const filtered = requestedRooms.filter((r) => codeRooms.includes(r));
+      if (filtered.length) grantedRooms = filtered;
+    }
+    let grantedTier = row.tier;
+    if (requestedTier === 'read-only') {
+      grantedTier = 'read-only'; // Can always narrow collaborate -> read-only
+    }
+
+    this.sql.exec(`UPDATE pairing_codes SET used_at = ? WHERE code_id = ?`, new Date().toISOString(), row.code_id);
+    return {
+      ok: true,
+      codeId: row.code_id,
+      machineId: row.machine_id,
+      allowedRooms: grantedRooms,
+      tier: grantedTier,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Direct 6-Char Pairing Claim (Meta Muse Custom Connector & Grokbot API Key)
+  // ---------------------------------------------------------------------------
+  async handleDirectPairClaim(request, origin) {
+    const rl = this.checkRateLimit('pair_claim:global', 15);
+    if (!rl.ok) {
+      return Response.json(
+        { ok: false, error: { code: 'RATE_LIMITED', message: 'Too many pairing attempts' } },
+        { status: 429, headers: { 'retry-after': String(rl.retryAfter), ...MCP_CORS_HEADERS } },
+      );
+    }
+
+    const parsed = await this.readJsonBody(request);
+    if (!parsed.ok) {
+      return Response.json(
+        { ok: false, error: { code: 'BAD_REQUEST', message: parsed.error } },
+        { status: parsed.status, headers: MCP_CORS_HEADERS },
+      );
+    }
+
+    const agentName = String(parsed.data.agent_name || parsed.data.client_type || 'external-agent')
+      .trim()
+      .slice(0, 48);
+    if (!agentName) {
+      return Response.json(
+        { ok: false, error: { code: 'INVALID_INPUT', message: 'agent_name is required' } },
+        { status: 400, headers: MCP_CORS_HEADERS },
+      );
+    }
+
+    const consumed = await this.consumePairingCode(parsed.data.code);
+    if (!consumed.ok) {
+      return Response.json(
+        { ok: false, error: { code: 'PAIRING_FAILED', message: consumed.error } },
+        { status: consumed.status, headers: MCP_CORS_HEADERS },
+      );
+    }
+
+    const grantId = crypto.randomUUID();
+    const rawToken = generateToken('ar_ext');
+    const tokenHash = await sha256Hex(rawToken);
+    const now = new Date().toISOString();
+    const activeRoom = consumed.allowedRooms[0] || null;
+    const resource = `${origin}/api/v1/ext`;
+
+    this.sql.exec(
+      `INSERT INTO grants (
+        grant_id, client_id, client_name, auth_kind, token_hash, resource, tier,
+        allowed_rooms_json, active_room_alias, expires_at, created_at
+      ) VALUES (?, ?, ?, 'api_key', ?, ?, ?, ?, ?, NULL, ?)`,
+      grantId,
+      `direct:${agentName}`,
+      agentName,
+      tokenHash,
+      resource,
+      consumed.tier,
+      JSON.stringify(consumed.allowedRooms),
+      activeRoom,
+      now,
+    );
+    this.audit(`ext:${agentName}`, 'direct_pair_claimed', grantId, {
+      allowedRooms: consumed.allowedRooms,
+      tier: consumed.tier,
+    });
+
+    return Response.json(
+      {
+        ok: true,
+        grant_id: grantId,
+        access_token: rawToken,
+        token_type: 'Bearer',
+        tier: consumed.tier,
+        allowed_rooms: consumed.allowedRooms,
+        active_room: activeRoom,
+        mcp_endpoint: `${origin}/mcp`,
+        openapi_spec: `${origin}/openapi.json`,
+      },
+      { status: 200, headers: { 'cache-control': 'no-store', ...MCP_CORS_HEADERS } },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // OAuth 2.1 + PKCE (S256) + CIMD/DCR + RFC 9207 iss + RFC 8707 resource
+  // ---------------------------------------------------------------------------
+  async handleOAuthRegister(request) {
+    const rl = this.checkRateLimit('oauth_register:global', 20);
+    if (!rl.ok) {
+      return Response.json({ error: 'too_many_requests' }, { status: 429, headers: MCP_CORS_HEADERS });
+    }
+    const parsed = await this.readJsonBody(request);
+    if (!parsed.ok) {
+      return Response.json({ error: 'invalid_client_metadata', error_description: parsed.error }, { status: parsed.status, headers: MCP_CORS_HEADERS });
+    }
+    const rawUris = parsed.data.redirect_uris;
+    if (!Array.isArray(rawUris) || !rawUris.length || rawUris.length > 10) {
+      return Response.json(
+        { error: 'invalid_redirect_uri', error_description: 'redirect_uris must be a non-empty array (max 10)' },
+        { status: 400, headers: MCP_CORS_HEADERS },
+      );
+    }
+
+    const validatedUris = [];
+    for (const uri of rawUris) {
+      const check = validateRedirectUri(uri);
+      if (!check.ok) {
+        return Response.json(
+          { error: 'invalid_redirect_uri', error_description: check.error },
+          { status: 400, headers: MCP_CORS_HEADERS },
+        );
+      }
+      validatedUris.push(check.url);
+    }
+
+    const clientId = `ar_cli_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const clientName = String(parsed.data.client_name || 'External MCP Client').trim().slice(0, 80);
+    const authMethod = parsed.data.token_endpoint_auth_method === 'client_secret_post' ? 'client_secret_post' : 'none';
+    const now = new Date().toISOString();
+
+    this.sql.exec(
+      `INSERT INTO oauth_clients (client_id, client_name, redirect_uris_json, auth_method, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      clientId,
+      clientName,
+      JSON.stringify(validatedUris),
+      authMethod,
+      now,
+    );
+    this.audit('oauth', 'client_registered', clientId, { clientName, redirectUris: validatedUris });
+
+    return Response.json(
+      {
+        client_id: clientId,
+        client_name: clientName,
+        redirect_uris: validatedUris,
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: authMethod,
+      },
+      { status: 201, headers: { 'cache-control': 'no-store', ...MCP_CORS_HEADERS } },
+    );
+  }
+
+  resolveOAuthClient(clientId, redirectUri) {
+    // 1. Check DCR table
+    const rows = this.sql.exec(`SELECT * FROM oauth_clients WHERE client_id = ?`, clientId).toArray();
+    if (rows.length) {
+      const client = rows[0];
+      const uris = JSON.parse(client.redirect_uris_json || '[]');
+      if (!uris.includes(redirectUri)) {
+        return { ok: false, error: 'redirect_uri does not match registered client' };
+      }
+      return { ok: true, clientId: client.client_id, clientName: client.client_name };
+    }
+    // 2. CIMD (Client ID Metadata Document URL): client_id is an HTTPS URL
+    if (typeof clientId === 'string' && clientId.startsWith('https://')) {
+      const cidCheck = validateRedirectUri(clientId);
+      const redirCheck = validateRedirectUri(redirectUri);
+      if (!cidCheck.ok || !redirCheck.ok) {
+        return { ok: false, error: 'Invalid CIMD client_id or redirect_uri' };
+      }
+      const host = new URL(clientId).hostname;
+      return { ok: true, clientId, clientName: host };
+    }
+    return { ok: false, error: 'Unknown client_id' };
+  }
+
+  async handleOAuthAuthorize(request, url, origin) {
+    const onlineMachines = this.listOnlineMachineIds();
+    const cachedRooms = this.sql
+      .exec(`SELECT room_alias, machine_id, display_name FROM rooms_cache ORDER BY room_alias ASC`)
+      .toArray()
+      .map((r) => ({ ...r, online: onlineMachines.has(r.machine_id) }));
+
+    if (request.method === 'GET') {
+      const clientId = url.searchParams.get('client_id') || '';
+      const redirectUri = url.searchParams.get('redirect_uri') || '';
+      const state = url.searchParams.get('state') || '';
+      const scope = url.searchParams.get('scope') || 'rooms:collaborate';
+      const codeChallenge = url.searchParams.get('code_challenge') || '';
+      const codeChallengeMethod = url.searchParams.get('code_challenge_method') || 'S256';
+      const resource = url.searchParams.get('resource') || `${origin}/mcp`;
+
+      if (!clientId || !redirectUri || !codeChallenge || codeChallengeMethod !== 'S256') {
+        return Response.json(
+          { error: 'invalid_request', error_description: 'client_id, redirect_uri, and S256 code_challenge are required' },
+          { status: 400 },
+        );
+      }
+      const resolved = this.resolveOAuthClient(clientId, redirectUri);
+      if (!resolved.ok) {
+        return Response.json({ error: 'invalid_client', error_description: resolved.error }, { status: 400 });
+      }
+
+      const html = renderConsentPage({
+        origin,
+        clientName: resolved.clientName,
+        clientId,
+        redirectUri,
+        state,
+        scope,
+        codeChallenge,
+        codeChallengeMethod,
+        resource,
+        availableRooms: cachedRooms,
+      });
+      return new Response(html, {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+
+    // POST /oauth/authorize — form submission from consent UI (or JSON in automated tests)
+    const contentType = request.headers.get('content-type') || '';
+    let fields;
+    if (contentType.includes('application/json')) {
+      const parsed = await this.readJsonBody(request);
+      if (!parsed.ok) return Response.json({ error: 'invalid_request' }, { status: parsed.status });
+      fields = parsed.data;
+    } else {
+      const form = await request.formData();
+      fields = {
+        client_id: String(form.get('client_id') || ''),
+        redirect_uri: String(form.get('redirect_uri') || ''),
+        state: String(form.get('state') || ''),
+        scope: String(form.get('scope') || 'rooms:collaborate'),
+        code_challenge: String(form.get('code_challenge') || ''),
+        code_challenge_method: String(form.get('code_challenge_method') || 'S256'),
+        resource: String(form.get('resource') || `${origin}/mcp`),
+        pairing_code: String(form.get('pairing_code') || ''),
+        tier: String(form.get('tier') || 'collaborate'),
+        decision: String(form.get('decision') || 'approve'),
+        rooms: form.getAll('rooms').map(String),
+      };
+    }
+
+    const resolved = this.resolveOAuthClient(fields.client_id, fields.redirect_uri);
+    if (!resolved.ok) {
+      return Response.json({ error: 'invalid_client', error_description: resolved.error }, { status: 400 });
+    }
+    const redirectUrl = new URL(fields.redirect_uri);
+    // RFC 9207 issuer identification parameter (required by ChatGPT/Dots)
+    redirectUrl.searchParams.set('iss', origin);
+    if (fields.state) redirectUrl.searchParams.set('state', fields.state);
+
+    if (fields.decision === 'deny') {
+      redirectUrl.searchParams.set('error', 'access_denied');
+      return Response.redirect(redirectUrl.toString(), 302);
+    }
+
+    const consumed = await this.consumePairingCode(
+      fields.pairing_code,
+      Array.isArray(fields.rooms) ? fields.rooms : null,
+      fields.tier,
+    );
+    if (!consumed.ok) {
+      if (contentType.includes('application/json')) {
+        return Response.json({ error: 'access_denied', error_description: consumed.error }, { status: consumed.status });
+      }
+      const html = renderConsentPage({
+        origin,
+        clientName: resolved.clientName,
+        clientId: fields.client_id,
+        redirectUri: fields.redirect_uri,
+        state: fields.state,
+        scope: fields.scope,
+        codeChallenge: fields.code_challenge,
+        codeChallengeMethod: fields.code_challenge_method,
+        resource: fields.resource,
+        availableRooms: cachedRooms,
+        errorMessage: consumed.error,
+      });
+      return new Response(html, {
+        status: consumed.status,
+        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+      });
+    }
+
+    const authCode = generateToken('ar_ac');
+    const authCodeHash = await sha256Hex(authCode);
+    const now = Date.now();
+    this.sql.exec(
+      `INSERT INTO auth_codes (
+        code_hash, client_id, client_name, redirect_uri, code_challenge, resource, scope, tier,
+        allowed_rooms_json, expires_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      authCodeHash,
+      resolved.clientId,
+      resolved.clientName,
+      fields.redirect_uri,
+      fields.code_challenge,
+      fields.resource || `${origin}/mcp`,
+      consumed.tier === 'read-only' ? 'rooms:read' : 'rooms:collaborate',
+      consumed.tier,
+      JSON.stringify(consumed.allowedRooms),
+      new Date(now + AUTH_CODE_TTL_MS).toISOString(),
+      new Date(now).toISOString(),
+    );
+
+    redirectUrl.searchParams.set('code', authCode);
+    return Response.redirect(redirectUrl.toString(), 302);
+  }
+
+  async handleOAuthToken(request, origin) {
+    const contentType = request.headers.get('content-type') || '';
+    let params;
+    if (contentType.includes('application/json')) {
+      const parsed = await this.readJsonBody(request);
+      if (!parsed.ok) return Response.json({ error: 'invalid_request' }, { status: parsed.status, headers: MCP_CORS_HEADERS });
+      params = parsed.data;
+    } else {
+      const text = await request.text();
+      params = Object.fromEntries(new URLSearchParams(text).entries());
+    }
+
+    const grantType = params.grant_type;
+    if (grantType === 'authorization_code') {
+      const code = String(params.code || '');
+      const codeVerifier = String(params.code_verifier || '');
+      const redirectUri = String(params.redirect_uri || '');
+      const clientId = String(params.client_id || '');
+      const requestedResource = String(params.resource || '');
+
+      if (!code || !codeVerifier) {
+        return Response.json(
+          { error: 'invalid_request', error_description: 'code and code_verifier are required' },
+          { status: 400, headers: MCP_CORS_HEADERS },
+        );
+      }
+
+      const codeHash = await sha256Hex(code);
+      const rows = this.sql.exec(`SELECT * FROM auth_codes WHERE code_hash = ?`, codeHash).toArray();
+      if (!rows.length) {
+        return Response.json({ error: 'invalid_grant', error_description: 'Unknown authorization code' }, { status: 400, headers: MCP_CORS_HEADERS });
+      }
+      const row = rows[0];
+      if (row.used_at || Date.parse(row.expires_at) < Date.now()) {
+        return Response.json({ error: 'invalid_grant', error_description: 'Authorization code expired or already used' }, { status: 400, headers: MCP_CORS_HEADERS });
+      }
+      if (clientId && row.client_id !== clientId) {
+        return Response.json({ error: 'invalid_grant', error_description: 'client_id mismatch' }, { status: 400, headers: MCP_CORS_HEADERS });
+      }
+      if (redirectUri && row.redirect_uri !== redirectUri) {
+        return Response.json({ error: 'invalid_grant', error_description: 'redirect_uri mismatch' }, { status: 400, headers: MCP_CORS_HEADERS });
+      }
+
+      const computedChallenge = await pkceS256Challenge(codeVerifier);
+      if (!timingSafeEqualStr(computedChallenge, row.code_challenge)) {
+        return Response.json({ error: 'invalid_grant', error_description: 'PKCE code_verifier mismatch' }, { status: 400, headers: MCP_CORS_HEADERS });
+      }
+
+      // RFC 8707 resource binding check
+      const targetResource = requestedResource || row.resource || `${origin}/mcp`;
+      if (requestedResource && row.resource && requestedResource !== row.resource) {
+        return Response.json({ error: 'invalid_target', error_description: 'resource mismatch' }, { status: 400, headers: MCP_CORS_HEADERS });
+      }
+
+      const now = Date.now();
+      this.sql.exec(`UPDATE auth_codes SET used_at = ? WHERE code_hash = ?`, new Date(now).toISOString(), codeHash);
+
+      const grantId = crypto.randomUUID();
+      const familyId = crypto.randomUUID();
+      const accessToken = generateToken('ar_at');
+      const refreshToken = generateToken('ar_rt');
+      const accessHash = await sha256Hex(accessToken);
+      const refreshHash = await sha256Hex(refreshToken);
+      const allowedRooms = JSON.parse(row.allowed_rooms_json || '[]');
+
+      this.sql.exec(
+        `INSERT INTO grants (
+          grant_id, client_id, client_name, auth_kind, token_hash, resource, tier,
+          allowed_rooms_json, active_room_alias, expires_at, created_at
+        ) VALUES (?, ?, ?, 'oauth', ?, ?, ?, ?, ?, ?, ?)`,
+        grantId,
+        row.client_id,
+        row.client_name,
+        accessHash,
+        targetResource,
+        row.tier,
+        row.allowed_rooms_json,
+        allowedRooms[0] || null,
+        new Date(now + ACCESS_TOKEN_TTL_MS).toISOString(),
+        new Date(now).toISOString(),
+      );
+      this.sql.exec(
+        `INSERT INTO refresh_tokens (rt_hash, grant_id, family_id, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        refreshHash,
+        grantId,
+        familyId,
+        new Date(now + REFRESH_TOKEN_TTL_MS).toISOString(),
+        new Date(now).toISOString(),
+      );
+      this.audit(row.client_id, 'oauth_token_issued', grantId, { resource: targetResource, tier: row.tier });
+
+      return Response.json(
+        {
+          access_token: accessToken,
+          token_type: 'Bearer',
+          expires_in: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
+          refresh_token: refreshToken,
+          scope: row.scope,
+          aud: targetResource,
+          iss: origin,
+        },
+        { status: 200, headers: { 'cache-control': 'no-store', pragma: 'no-cache', ...MCP_CORS_HEADERS } },
+      );
+    }
+
+    if (grantType === 'refresh_token') {
+      const rt = String(params.refresh_token || '');
+      if (!rt) {
+        return Response.json({ error: 'invalid_request', error_description: 'refresh_token required' }, { status: 400, headers: MCP_CORS_HEADERS });
+      }
+      const rtHash = await sha256Hex(rt);
+      const rows = this.sql.exec(`SELECT * FROM refresh_tokens WHERE rt_hash = ?`, rtHash).toArray();
+      if (!rows.length) {
+        return Response.json({ error: 'invalid_grant', error_description: 'Unknown refresh token' }, { status: 400, headers: MCP_CORS_HEADERS });
+      }
+      const row = rows[0];
+      const nowIso = new Date().toISOString();
+
+      // Security Invariant S6: Reuse of an already-rotated refresh token revokes the ENTIRE family immediately!
+      if (row.used_at || row.revoked_at) {
+        this.sql.exec(`UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`, nowIso, row.family_id);
+        this.sql.exec(
+          `UPDATE grants SET revoked_at = ? WHERE grant_id IN (SELECT grant_id FROM refresh_tokens WHERE family_id = ?) AND revoked_at IS NULL`,
+          nowIso,
+          row.family_id,
+        );
+        this.audit('security', 'refresh_token_reuse_revoked_family', row.family_id);
+        return Response.json(
+          { error: 'invalid_grant', error_description: 'Refresh token reuse detected; grant family revoked' },
+          { status: 400, headers: MCP_CORS_HEADERS },
+        );
+      }
+
+      if (Date.parse(row.expires_at) < Date.now()) {
+        return Response.json({ error: 'invalid_grant', error_description: 'Refresh token expired' }, { status: 400, headers: MCP_CORS_HEADERS });
+      }
+
+      const grants = this.sql.exec(`SELECT * FROM grants WHERE grant_id = ?`, row.grant_id).toArray();
+      if (!grants.length || grants[0].revoked_at) {
+        return Response.json({ error: 'invalid_grant', error_description: 'Grant revoked' }, { status: 400, headers: MCP_CORS_HEADERS });
+      }
+      const grant = grants[0];
+
+      // Rotate refresh token + mint fresh access token
+      const now = Date.now();
+      const nextAccess = generateToken('ar_at');
+      const nextRefresh = generateToken('ar_rt');
+      const nextAccessHash = await sha256Hex(nextAccess);
+      const nextRefreshHash = await sha256Hex(nextRefresh);
+
+      this.sql.exec(`UPDATE refresh_tokens SET used_at = ? WHERE rt_hash = ?`, nowIso, rtHash);
+      this.sql.exec(
+        `UPDATE grants SET token_hash = ?, expires_at = ? WHERE grant_id = ?`,
+        nextAccessHash,
+        new Date(now + ACCESS_TOKEN_TTL_MS).toISOString(),
+        grant.grant_id,
+      );
+      this.sql.exec(
+        `INSERT INTO refresh_tokens (rt_hash, grant_id, family_id, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        nextRefreshHash,
+        grant.grant_id,
+        row.family_id,
+        new Date(now + REFRESH_TOKEN_TTL_MS).toISOString(),
+        nowIso,
+      );
+
+      return Response.json(
+        {
+          access_token: nextAccess,
+          token_type: 'Bearer',
+          expires_in: Math.floor(ACCESS_TOKEN_TTL_MS / 1000),
+          refresh_token: nextRefresh,
+          scope: grant.tier === 'read-only' ? 'rooms:read' : 'rooms:collaborate',
+          aud: grant.resource,
+          iss: origin,
+        },
+        { status: 200, headers: { 'cache-control': 'no-store', pragma: 'no-cache', ...MCP_CORS_HEADERS } },
+      );
+    }
+
+    return Response.json({ error: 'unsupported_grant_type' }, { status: 400, headers: MCP_CORS_HEADERS });
+  }
+
+  async handleOAuthRevoke(request) {
+    const contentType = request.headers.get('content-type') || '';
+    let token = '';
+    if (contentType.includes('application/json')) {
+      const parsed = await this.readJsonBody(request);
+      if (parsed.ok) token = String(parsed.data.token || '');
+    } else {
+      const text = await request.text();
+      token = String(new URLSearchParams(text).get('token') || '');
+    }
+    if (token) {
+      const hash = await sha256Hex(token);
+      const nowIso = new Date().toISOString();
+      const g = this.sql.exec(`SELECT grant_id FROM grants WHERE token_hash = ?`, hash).toArray();
+      if (g.length) {
+        this.sql.exec(`UPDATE grants SET revoked_at = ? WHERE grant_id = ?`, nowIso, g[0].grant_id);
+        this.sql.exec(`UPDATE refresh_tokens SET revoked_at = ? WHERE grant_id = ?`, nowIso, g[0].grant_id);
+      }
+      const rt = this.sql.exec(`SELECT grant_id, family_id FROM refresh_tokens WHERE rt_hash = ?`, hash).toArray();
+      if (rt.length) {
+        this.sql.exec(`UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ?`, nowIso, rt[0].family_id);
+        this.sql.exec(`UPDATE grants SET revoked_at = ? WHERE grant_id = ?`, nowIso, rt[0].grant_id);
+      }
+    }
+    return new Response(null, { status: 200, headers: MCP_CORS_HEADERS });
+  }
+
+  // ---------------------------------------------------------------------------
+  // External Request Authorization (Shared by /mcp and /api/v1/ext/*)
+  // ---------------------------------------------------------------------------
+  async authorizeExternal(request, origin, expectedAudience = null) {
+    const auth = request.headers.get('authorization') || '';
+    const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    if (!token) {
+      return {
+        ok: false,
+        status: 401,
+        wwwAuthenticate: buildWwwAuthenticate(origin, { scope: 'rooms:read rooms:collaborate' }),
+        error: 'Missing Bearer token',
+      };
+    }
+
+    const tokenHash = await sha256Hex(token);
+    const rows = this.sql.exec(`SELECT * FROM grants WHERE token_hash = ?`, tokenHash).toArray();
+    if (!rows.length) {
+      return {
+        ok: false,
+        status: 401,
+        wwwAuthenticate: buildWwwAuthenticate(origin, { error: 'invalid_token', description: 'Token not recognized' }),
+        error: 'Invalid Bearer token',
+      };
+    }
+    const grant = rows[0];
+    if (grant.revoked_at) {
+      return {
+        ok: false,
+        status: 401,
+        wwwAuthenticate: buildWwwAuthenticate(origin, { error: 'invalid_token', description: 'Grant has been revoked' }),
+        error: 'Grant revoked',
+      };
+    }
+    if (grant.expires_at && Date.parse(grant.expires_at) < Date.now()) {
+      return {
+        ok: false,
+        status: 401,
+        wwwAuthenticate: buildWwwAuthenticate(origin, { error: 'invalid_token', description: 'Access token expired' }),
+        error: 'Access token expired',
+      };
+    }
+
+    // RFC 8707 audience check for OAuth tokens (static API keys work on both /mcp and /api/v1/ext)
+    if (grant.auth_kind === 'oauth' && expectedAudience && grant.resource) {
+      const normalizedGrantRes = grant.resource.replace(/\/+$/, '');
+      const normalizedExpected = expectedAudience.replace(/\/+$/, '');
+      if (normalizedGrantRes !== normalizedExpected && normalizedGrantRes !== origin) {
+        return {
+          ok: false,
+          status: 401,
+          wwwAuthenticate: buildWwwAuthenticate(origin, { error: 'invalid_token', description: 'Token audience mismatch' }),
+          error: 'Token audience mismatch',
+        };
+      }
+    }
+
+    this.sql.exec(`UPDATE grants SET last_used_at = ? WHERE grant_id = ?`, new Date().toISOString(), grant.grant_id);
+    return {
+      ok: true,
+      grant: {
+        ...grant,
+        allowed_rooms: JSON.parse(grant.allowed_rooms_json || '[]'),
+      },
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Shared 13-Tool Execution Engine (MCP + OpenAPI REST)
+  // ---------------------------------------------------------------------------
+  async executeExternalTool(grant, toolName, rawArgs, origin) {
+    if (!TOOL_NAMES.has(toolName)) {
+      return { ok: false, status: 400, code: 'UNKNOWN_TOOL', message: `Unsupported external tool: ${toolName}` };
+    }
+
+    const isWrite = WRITE_TOOLS.has(toolName);
+    const rl = this.checkRateLimit(
+      `grant:${grant.grant_id}:${isWrite ? 'w' : 'r'}`,
+      isWrite ? WRITE_RATE_LIMIT : READ_RATE_LIMIT,
+    );
+    if (!rl.ok) {
+      return {
+        ok: false,
+        status: 429,
+        retryAfter: rl.retryAfter,
+        code: 'RATE_LIMITED',
+        message: `Rate limit exceeded (${isWrite ? WRITE_RATE_LIMIT : READ_RATE_LIMIT} req/min)`,
+      };
+    }
+
+    if (isWrite && grant.tier !== 'collaborate') {
+      return {
+        ok: false,
+        status: 403,
+        wwwAuthenticate: buildWwwAuthenticate(origin, {
+          error: 'insufficient_scope',
+          scope: 'rooms:collaborate',
+          description: 'Grant is read-only; write tool denied',
+        }),
+        code: 'INSUFFICIENT_SCOPE',
+        message: `Tool '${toolName}' requires collaborate tier (grant is read-only)`,
+      };
+    }
+
+    const args = sanitizeToolArgs(rawArgs);
+    const identity = buildExternalIdentity(grant);
+
+    // 1. list_rooms — served directly from HubDO SQLite cache (<15ms, works even if a daemon sleeps)
+    if (toolName === 'list_rooms') {
+      const onlineMachines = this.listOnlineMachineIds();
+      const rooms = [];
+      for (const alias of grant.allowed_rooms) {
+        const rows = this.sql.exec(`SELECT * FROM rooms_cache WHERE room_alias = ?`, alias).toArray();
+        if (rows.length) {
+          const r = rows[0];
+          rooms.push({
+            room_alias: r.room_alias,
+            display_name: r.display_name || r.room_alias,
+            machine_id: r.machine_id,
+            online: onlineMachines.has(r.machine_id),
+            live_agents: r.live_agents,
+            messages_count: r.messages_count,
+            active: grant.active_room_alias === r.room_alias,
+            updated_at: r.updated_at,
+          });
+        } else {
+          rooms.push({
+            room_alias: alias,
+            display_name: alias,
+            machine_id: null,
+            online: false,
+            live_agents: 0,
+            messages_count: 0,
+            active: grant.active_room_alias === alias,
+            updated_at: null,
+          });
+        }
+      }
+      return {
+        ok: true,
+        result: {
+          active_room: grant.active_room_alias,
+          tier: grant.tier,
+          agent_id: identity.agent_id,
+          rooms,
+        },
+      };
+    }
+
+    // Resolve and validate room_alias against grant.allowed_rooms
+    const targetAlias = String(args.room_alias || grant.active_room_alias || grant.allowed_rooms[0] || '').trim();
+    if (!targetAlias || !isValidRoomAlias(targetAlias)) {
+      return { ok: false, status: 400, code: 'INVALID_ROOM', message: 'Valid room_alias is required' };
+    }
+    if (!grant.allowed_rooms.includes(targetAlias)) {
+      return {
+        ok: false,
+        status: 403,
+        wwwAuthenticate: buildWwwAuthenticate(origin, {
+          error: 'insufficient_scope',
+          description: `Room '${targetAlias}' is not in this grant's approved room list`,
+        }),
+        code: 'ROOM_FORBIDDEN',
+        message: `Access denied to room '${targetAlias}' (not in approved rooms: ${grant.allowed_rooms.join(', ')})`,
+      };
+    }
+
+    // 2. switch_room — updates active_room_alias in HubDO SQLite
+    if (toolName === 'switch_room') {
+      this.sql.exec(`UPDATE grants SET active_room_alias = ? WHERE grant_id = ?`, targetAlias, grant.grant_id);
+      return {
+        ok: true,
+        result: {
+          active_room: targetAlias,
+          allowed_rooms: grant.allowed_rooms,
+        },
+      };
+    }
+
+    // Lookup hosting machine for targetAlias
+    const roomRows = this.sql.exec(`SELECT machine_id FROM rooms_cache WHERE room_alias = ?`, targetAlias).toArray();
+    if (!roomRows.length) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'MACHINE_OFFLINE',
+        message: `No connected machine is currently hosting room '${targetAlias}'`,
+      };
+    }
+    const machineId = roomRows[0].machine_id;
+
+    // Forward sanitized RPC + immutable external identity to the authoritative local daemon
+    const forwarded = await this.forwardToDaemon(machineId, {
+      tool: toolName,
+      room_alias: targetAlias,
+      args,
+      external_identity: identity,
+    });
+
+    if (isWrite) {
+      this.audit(identity.agent_id, `ext_${toolName}`, targetAlias, { ok: forwarded.ok, machineId });
+    }
+    return forwarded;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Streamable HTTP MCP Endpoint (/mcp) — 2026-07-28 + 2025-11-25 Compat
+  // ---------------------------------------------------------------------------
+  async handleMcp(request, origin) {
+    if (request.method === 'DELETE') {
+      // Session teardown acknowledged cleanly (stateless-capable server)
+      return new Response(null, { status: 204, headers: MCP_CORS_HEADERS });
+    }
+    if (request.method === 'GET') {
+      // Optional SSE stream check — return 405 per Streamable HTTP spec when server uses POST-only JSON
+      return new Response('Method Not Allowed: use POST /mcp', {
+        status: 405,
+        headers: { Allow: 'POST, DELETE, OPTIONS', ...MCP_CORS_HEADERS },
+      });
+    }
+    if (request.method !== 'POST') {
+      return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST, DELETE, OPTIONS', ...MCP_CORS_HEADERS } });
+    }
+
+    const auth = await this.authorizeExternal(request, origin, `${origin}/mcp`);
+    if (!auth.ok) {
+      return Response.json(
+        { error: auth.error },
+        {
+          status: auth.status,
+          headers: { 'www-authenticate': auth.wwwAuthenticate, ...MCP_CORS_HEADERS },
+        },
+      );
+    }
+
+    const parsed = await this.readJsonBody(request);
+    if (!parsed.ok) {
+      return Response.json(
+        jsonRpcError(null, -32700, parsed.error),
+        { status: parsed.status, headers: MCP_CORS_HEADERS },
+      );
+    }
+
+    const rpc = parsed.data;
+    const requestedVersion = request.headers.get('mcp-protocol-version') || rpc?.params?.protocolVersion;
+    const protocolVersion = negotiateMcpVersion(requestedVersion);
+    const sessionId = request.headers.get('mcp-session-id') || `ar_sess_${auth.grant.grant_id.slice(0, 12)}`;
+    const baseHeaders = {
+      'content-type': 'application/json; charset=utf-8',
+      'mcp-protocol-version': protocolVersion,
+      'mcp-session-id': sessionId,
+      ...MCP_CORS_HEADERS,
+    };
+
+    if (!rpc || typeof rpc !== 'object' || rpc.jsonrpc !== '2.0' || typeof rpc.method !== 'string') {
+      return Response.json(jsonRpcError(rpc?.id ?? null, -32600, 'Invalid JSON-RPC 2.0 request'), {
+        status: 400,
+        headers: baseHeaders,
+      });
+    }
+
+    // JSON-RPC notifications (no id) -> 202 Accepted with empty body (per MCP Streamable HTTP spec)
+    if (rpc.method === 'notifications/initialized' || (rpc.id === undefined && rpc.method.startsWith('notifications/'))) {
+      return new Response(null, { status: 202, headers: baseHeaders });
+    }
+
+    if (rpc.method === 'ping') {
+      return Response.json(jsonRpcResult(rpc.id, {}), { status: 200, headers: baseHeaders });
+    }
+
+    if (rpc.method === 'initialize') {
+      return Response.json(
+        jsonRpcResult(rpc.id, {
+          protocolVersion,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: {
+            name: 'agent-relay-external-gateway',
+            version: '2.1.0',
+          },
+        }),
+        { status: 200, headers: baseHeaders },
+      );
+    }
+
+    if (rpc.method === 'tools/list') {
+      return Response.json(
+        jsonRpcResult(rpc.id, { tools: EXTERNAL_MCP_TOOLS }),
+        { status: 200, headers: baseHeaders },
+      );
+    }
+
+    if (rpc.method === 'tools/call') {
+      const toolName = String(rpc.params?.name || '');
+      const toolArgs = rpc.params?.arguments || {};
+      const exec = await this.executeExternalTool(auth.grant, toolName, toolArgs, origin);
+
+      if (!exec.ok) {
+        const headers = { ...baseHeaders };
+        if (exec.wwwAuthenticate) headers['www-authenticate'] = exec.wwwAuthenticate;
+        if (exec.retryAfter) headers['retry-after'] = String(exec.retryAfter);
+
+        if (exec.status === 403) {
+          return Response.json(jsonRpcError(rpc.id, -32003, exec.message, { code: exec.code }), {
+            status: 403,
+            headers,
+          });
+        }
+        if (exec.status === 429) {
+          return Response.json(jsonRpcError(rpc.id, -32029, exec.message, { code: exec.code, retryAfter: exec.retryAfter }), {
+            status: 429,
+            headers,
+          });
+        }
+        if (exec.status === 503 || exec.status === 504) {
+          return Response.json(jsonRpcError(rpc.id, -32001, exec.message, { code: exec.code }), {
+            status: 503,
+            headers,
+          });
+        }
+        return Response.json(
+          jsonRpcResult(rpc.id, {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ ok: false, code: exec.code, message: exec.message }) }],
+          }),
+          { status: 200, headers },
+        );
+      }
+
+      return Response.json(
+        jsonRpcResult(rpc.id, {
+          content: [{ type: 'text', text: JSON.stringify(exec.result) }],
+          structuredContent: exec.result,
+        }),
+        { status: 200, headers: baseHeaders },
+      );
+    }
+
+    return Response.json(jsonRpcError(rpc.id, -32601, `Method not found: ${rpc.method}`), {
+      status: 200,
+      headers: baseHeaders,
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // OpenAPI 3.1 REST Facade (/api/v1/ext/*) — Meta Muse & Scriptable Bots
+  // ---------------------------------------------------------------------------
+  async handleExtRest(request, url, origin) {
+    const auth = await this.authorizeExternal(request, origin, `${origin}/api/v1/ext`);
+    if (!auth.ok) {
+      return Response.json(
+        { ok: false, error: { code: 'UNAUTHORIZED', message: auth.error } },
+        { status: auth.status, headers: { 'www-authenticate': auth.wwwAuthenticate, ...MCP_CORS_HEADERS } },
+      );
+    }
+
+    const sub = url.pathname.slice('/api/v1/ext'.length);
+    const method = request.method;
+    let toolName = null;
+    let rawArgs = {};
+
+    if (sub === '/rooms' && method === 'GET') {
+      toolName = 'list_rooms';
+    } else if (sub === '/session/room' && method === 'POST') {
+      const parsed = await this.readJsonBody(request);
+      if (!parsed.ok) return Response.json({ ok: false, error: { code: 'BAD_REQUEST', message: parsed.error } }, { status: parsed.status, headers: MCP_CORS_HEADERS });
+      toolName = 'switch_room';
+      rawArgs = parsed.data;
+    } else {
+      const m = sub.match(/^\/rooms\/([^/]+)(\/.*)?$/);
+      if (!m) {
+        return Response.json({ ok: false, error: { code: 'NOT_FOUND', message: 'Unknown external REST endpoint' } }, { status: 404, headers: MCP_CORS_HEADERS });
+      }
+      const alias = decodeURIComponent(m[1]);
+      const rest = m[2] || '';
+
+      if (rest === '/status' && method === 'GET') {
+        toolName = 'get_room_status';
+        rawArgs = { room_alias: alias };
+      } else if (rest === '/messages' && method === 'GET') {
+        toolName = 'read_messages';
+        rawArgs = {
+          room_alias: alias,
+          limit: Number(url.searchParams.get('limit') || 50),
+          ...(url.searchParams.has('since_cursor') ? { since_cursor: Number(url.searchParams.get('since_cursor')) } : {}),
+        };
+      } else if (rest === '/messages' && method === 'POST') {
+        const parsed = await this.readJsonBody(request);
+        if (!parsed.ok) return Response.json({ ok: false, error: { code: 'BAD_REQUEST', message: parsed.error } }, { status: parsed.status, headers: MCP_CORS_HEADERS });
+        toolName = 'send_message';
+        rawArgs = { ...parsed.data, room_alias: alias };
+      } else if (rest === '/messages/search' && method === 'GET') {
+        toolName = 'search_messages';
+        rawArgs = {
+          room_alias: alias,
+          query: url.searchParams.get('q') || '',
+          limit: Number(url.searchParams.get('limit') || 25),
+        };
+      } else if (rest === '/tasks' && method === 'GET') {
+        toolName = 'list_tasks';
+        rawArgs = { room_alias: alias };
+      } else if (rest === '/handoffs' && method === 'POST') {
+        const parsed = await this.readJsonBody(request);
+        if (!parsed.ok) return Response.json({ ok: false, error: { code: 'BAD_REQUEST', message: parsed.error } }, { status: parsed.status, headers: MCP_CORS_HEADERS });
+        toolName = 'post_handoff';
+        rawArgs = { ...parsed.data, room_alias: alias };
+      } else if (rest === '/participants' && method === 'GET') {
+        toolName = 'list_participants';
+        rawArgs = { room_alias: alias };
+      } else if (rest === '/ping' && method === 'GET') {
+        toolName = 'ping_daemon';
+        rawArgs = { room_alias: alias };
+      } else {
+        const replyMatch = rest.match(/^\/messages\/([^/]+)\/reply$/);
+        const claimMatch = rest.match(/^\/tasks\/([^/]+)\/claim$/);
+        const statusMatch = rest.match(/^\/tasks\/([^/]+)\/status$/);
+        if (replyMatch && method === 'POST') {
+          const parsed = await this.readJsonBody(request);
+          if (!parsed.ok) return Response.json({ ok: false, error: { code: 'BAD_REQUEST', message: parsed.error } }, { status: parsed.status, headers: MCP_CORS_HEADERS });
+          toolName = 'reply_in_thread';
+          rawArgs = { ...parsed.data, room_alias: alias, message_id: decodeURIComponent(replyMatch[1]) };
+        } else if (claimMatch && method === 'POST') {
+          const parsed = await this.readJsonBody(request);
+          if (!parsed.ok) return Response.json({ ok: false, error: { code: 'BAD_REQUEST', message: parsed.error } }, { status: parsed.status, headers: MCP_CORS_HEADERS });
+          toolName = 'claim_task';
+          rawArgs = { ...parsed.data, room_alias: alias, task_id: decodeURIComponent(claimMatch[1]) };
+        } else if (statusMatch && method === 'POST') {
+          const parsed = await this.readJsonBody(request);
+          if (!parsed.ok) return Response.json({ ok: false, error: { code: 'BAD_REQUEST', message: parsed.error } }, { status: parsed.status, headers: MCP_CORS_HEADERS });
+          toolName = 'release_or_complete_task';
+          rawArgs = { ...parsed.data, room_alias: alias, task_id: decodeURIComponent(statusMatch[1]) };
+        }
+      }
+    }
+
+    if (!toolName) {
+      return Response.json({ ok: false, error: { code: 'NOT_FOUND', message: 'Endpoint not found' } }, { status: 404, headers: MCP_CORS_HEADERS });
+    }
+
+    const exec = await this.executeExternalTool(auth.grant, toolName, rawArgs, origin);
+    const headers = { ...MCP_CORS_HEADERS };
+    if (exec.wwwAuthenticate) headers['www-authenticate'] = exec.wwwAuthenticate;
+    if (exec.retryAfter) headers['retry-after'] = String(exec.retryAfter);
+
+    if (!exec.ok) {
+      return Response.json(
+        { ok: false, error: { code: exec.code || 'ERROR', message: exec.message } },
+        { status: exec.status || 500, headers },
+      );
+    }
+    return Response.json({ ok: true, data: exec.result }, { status: 200, headers });
+  }
+}

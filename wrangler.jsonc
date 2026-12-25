@@ -11,8 +11,29 @@
     "directory": "./site",
     "binding": "ASSETS",
     "not_found_handling": "404-page",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": [
+      "/api/*",
+      "/mcp",
+      "/openapi.json",
+      "/.well-known/*",
+      "/oauth/*",
+      "/bridge/*"
+    ]
   },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "HUB_DO",
+        "class_name": "HubDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["HubDO"]
+    }
+  ],
   // Created by the first deploy on 2026-10-30 as "agent-relay-site-waitlist".
   // Keep the id pinned, or a later deploy could provision a new, empty namespace.
   "kv_namespaces": [

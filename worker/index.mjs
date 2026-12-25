@@ -10,6 +10,10 @@
 //   npx wrangler kv key list --binding WAITLIST --remote
 //   npx wrangler kv key get --binding WAITLIST --remote "signup:you@company.com"
 
+import { HubDO } from './hub-do.mjs';
+
+export { HubDO };
+
 const TEAM_SIZES = new Set(['1', '2-5', '6-20', '21+']);
 const AGENTS = new Set(['claude', 'codex', 'opencode', 'other']);
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -22,9 +26,33 @@ const CORS_HEADERS = {
   'access-control-allow-headers': 'Content-Type',
 };
 
+function isHubRoute(pathname) {
+  return (
+    pathname === '/mcp' ||
+    pathname === '/openapi.json' ||
+    pathname === '/.well-known/oauth-protected-resource' ||
+    pathname === '/.well-known/oauth-protected-resource/mcp' ||
+    pathname === '/.well-known/oauth-authorization-server' ||
+    pathname.startsWith('/oauth/') ||
+    pathname.startsWith('/bridge/') ||
+    pathname.startsWith('/api/v1/ext/')
+  );
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (isHubRoute(url.pathname)) {
+      if (!env?.HUB_DO) {
+        return Response.json(
+          { ok: false, error: { code: 'HUB_NOT_CONFIGURED', message: 'HUB_DO Durable Object binding missing' } },
+          { status: 503 },
+        );
+      }
+      const hubName = env.HUB_TENANT || 'default';
+      const stub = env.HUB_DO.get(env.HUB_DO.idFromName(hubName));
+      return stub.fetch(request);
+    }
     if (url.pathname === '/api/waitlist') return waitlist(request, env);
     if (url.pathname === '/api/skills' || url.pathname === '/api/skills/') {
       return skillsCatalog(request, env);

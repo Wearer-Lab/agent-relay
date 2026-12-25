@@ -253,6 +253,64 @@ enum Commands {
         /// Enable opt-in interactive Command Center controls
         #[arg(long, default_value_t = false)]
         control: bool,
+        /// Optional public Hub URL (e.g. relay.next-notes.com) to bridge external agents
+        #[arg(long, env = "AGENT_RELAY_HUB")]
+        hub: Option<String>,
+        /// Machine identifier advertised to the public Hub
+        #[arg(long, env = "AGENT_RELAY_MACHINE_ID")]
+        machine_id: Option<String>,
+        /// Optional daemon token for authenticating with the public Hub
+        #[arg(long, env = "AGENT_RELAY_HUB_TOKEN")]
+        hub_token: Option<String>,
+    },
+    /// Connect this machine outbound to a public Agent Relay Hub (external agent gateway)
+    Hub {
+        /// Action: connect
+        action: String,
+        /// Public Hub URL or hostname (default: relay.next-notes.com)
+        #[arg(long, env = "AGENT_RELAY_HUB", default_value = "relay.next-notes.com")]
+        hub: String,
+        /// Machine identifier advertised to the public Hub
+        #[arg(long, env = "AGENT_RELAY_MACHINE_ID")]
+        machine_id: Option<String>,
+        /// Optional daemon token for authenticating with the public Hub
+        #[arg(long, env = "AGENT_RELAY_HUB_TOKEN")]
+        hub_token: Option<String>,
+    },
+    /// Generate a 6-character pairing code for connecting Claude, ChatGPT/Dots, Meta Muse, or Grokbot
+    Pair {
+        /// Comma-separated room aliases to authorize (defaults to all local rooms)
+        #[arg(long)]
+        rooms: Option<String>,
+        /// Permission tier: collaborate | read-only
+        #[arg(long, default_value = "collaborate")]
+        tier: String,
+        /// Public Hub URL or hostname (default: relay.next-notes.com)
+        #[arg(long, env = "AGENT_RELAY_HUB", default_value = "relay.next-notes.com")]
+        hub: String,
+        /// Machine identifier
+        #[arg(long, env = "AGENT_RELAY_MACHINE_ID")]
+        machine_id: Option<String>,
+        /// Optional daemon token
+        #[arg(long, env = "AGENT_RELAY_HUB_TOKEN")]
+        hub_token: Option<String>,
+    },
+    /// List or instantly revoke external agent grants on the public Hub
+    Grants {
+        /// Action: list | revoke
+        action: String,
+        /// Grant ID to revoke (required when action is revoke)
+        #[arg(long)]
+        id: Option<String>,
+        /// Public Hub URL or hostname (default: relay.next-notes.com)
+        #[arg(long, env = "AGENT_RELAY_HUB", default_value = "relay.next-notes.com")]
+        hub: String,
+        /// Machine identifier
+        #[arg(long, env = "AGENT_RELAY_MACHINE_ID")]
+        machine_id: Option<String>,
+        /// Optional daemon token
+        #[arg(long, env = "AGENT_RELAY_HUB_TOKEN")]
+        hub_token: Option<String>,
     },
     /// Native OS hardware gate (<2ms CPU/RAM/swap/load/disk check with cloud spillover hint)
     Gate {
@@ -659,6 +717,44 @@ fn local_http_origin(port: u16) -> String {
     format!("{scheme}://127.0.0.1:{port}")
 }
 
+fn default_machine_id() -> String {
+    let raw = System::host_name().unwrap_or_else(|| "local-machine".to_string());
+    relay_daemon::hub_bridge::slugify_room_alias(&raw, "machine")
+}
+
+fn load_or_create_hub_token(db: &Path, explicit: Option<String>) -> anyhow::Result<String> {
+    if let Some(tok) = explicit {
+        if !tok.trim().is_empty() {
+            return Ok(tok.trim().to_string());
+        }
+    }
+    let token_path = db
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("hub-token");
+    if let Ok(existing) = std::fs::read_to_string(&token_path) {
+        let trimmed = existing.trim();
+        if trimmed.len() >= 16 {
+            return Ok(trimmed.to_string());
+        }
+    }
+    if let Some(parent) = token_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let fresh = format!(
+        "ar_dm_{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    std::fs::write(&token_path, &fresh)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(fresh)
+}
+
 /// Automatic first-run upgrade: if legacy `state.json` exists next to `relay.db` and `relay.db` does not exist yet,
 /// migrate automatically while preserving `state.json.v1-backup`.
 fn auto_migrate_if_needed(db_path: &PathBuf) {
@@ -833,8 +929,124 @@ async fn main() -> anyhow::Result<()> {
     }
 
     match cli.command {
-        Commands::Daemon { http, control } => {
+        Commands::Daemon {
+            http,
+            control,
+            hub,
+            machine_id,
+            hub_token,
+        } => {
+            if let Some(hub_url) = hub {
+                let mid = machine_id.unwrap_or_else(default_machine_id);
+                let tok = load_or_create_hub_token(&cli.db, hub_token)?;
+                let host = System::host_name().unwrap_or_else(|| mid.clone());
+                let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+                let bridge_store = RelayStore::open(&cli.db)?;
+                tokio::spawn(async move {
+                    if let Err(e) = relay_daemon::hub_bridge::run_hub_bridge(
+                        &hub_url,
+                        &mid,
+                        &tok,
+                        &host,
+                        &platform,
+                        bridge_store,
+                    )
+                    .await
+                    {
+                        eprintln!("hub bridge stopped: {e}");
+                    }
+                });
+            }
             relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
+        }
+        Commands::Hub {
+            action,
+            hub,
+            machine_id,
+            hub_token,
+        } => match action.as_str() {
+            "connect" => {
+                let mid = machine_id.unwrap_or_else(default_machine_id);
+                let tok = load_or_create_hub_token(&cli.db, hub_token)?;
+                let host = System::host_name().unwrap_or_else(|| mid.clone());
+                let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+                let store = RelayStore::open(&cli.db)?;
+                relay_daemon::hub_bridge::run_hub_bridge(&hub, &mid, &tok, &host, &platform, store)
+                    .await?;
+            }
+            other => anyhow::bail!("unknown hub action '{other}' (use: connect)"),
+        },
+        Commands::Pair {
+            rooms,
+            tier,
+            hub,
+            machine_id,
+            hub_token,
+        } => {
+            let mid = machine_id.unwrap_or_else(default_machine_id);
+            let tok = load_or_create_hub_token(&cli.db, hub_token)?;
+            let store = RelayStore::open_cli(&cli.db)?;
+            let room_list: Vec<String> = match rooms {
+                Some(r) if !r.trim().is_empty() => r
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                _ => relay_daemon::hub_bridge::build_room_alias_map(&store)
+                    .into_keys()
+                    .collect(),
+            };
+            let base = relay_daemon::hub_bridge::hub_http_base(&hub);
+            let endpoint = format!("{base}/bridge/pair");
+            let resp: Value = reqwest::Client::new()
+                .post(&endpoint)
+                .bearer_auth(&tok)
+                .header("X-Machine-Id", &mid)
+                .json(&json!({ "rooms": room_list, "tier": tier }))
+                .send()
+                .await?
+                .json()
+                .await?;
+            println!("{}", serde_json::to_string_pretty(&resp)?);
+        }
+        Commands::Grants {
+            action,
+            id,
+            hub,
+            machine_id,
+            hub_token,
+        } => {
+            let mid = machine_id.unwrap_or_else(default_machine_id);
+            let tok = load_or_create_hub_token(&cli.db, hub_token)?;
+            let base = relay_daemon::hub_bridge::hub_http_base(&hub);
+            let client = reqwest::Client::new();
+            match action.as_str() {
+                "list" => {
+                    let resp: Value = client
+                        .get(format!("{base}/bridge/grants"))
+                        .bearer_auth(&tok)
+                        .header("X-Machine-Id", &mid)
+                        .send()
+                        .await?
+                        .json()
+                        .await?;
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                }
+                "revoke" => {
+                    let gid = id.ok_or_else(|| anyhow::anyhow!("--id <grant_id> required"))?;
+                    let resp: Value = client
+                        .post(format!("{base}/bridge/grants/revoke"))
+                        .bearer_auth(&tok)
+                        .header("X-Machine-Id", &mid)
+                        .json(&json!({ "grant_id": gid }))
+                        .send()
+                        .await?
+                        .json()
+                        .await?;
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                }
+                other => anyhow::bail!("unknown grants action '{other}' (use: list | revoke)"),
+            }
         }
         Commands::Gate { max_swap_gb, max_load, min_free_gb, path } => {
             let mut sys = System::new_all();
