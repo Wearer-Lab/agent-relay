@@ -703,8 +703,8 @@ pub async fn run_hub_bridge_with_status(
                 let (mut write, mut read) = ws_stream.split();
 
                 let mut alias_map = build_room_alias_map(&store);
-                let sync_frame = build_rooms_sync_frame(&alias_map);
-                if write.send(WsMsg::Text(sync_frame)).await.is_err() {
+                let mut last_sync_frame = build_rooms_sync_frame(&alias_map);
+                if write.send(WsMsg::Text(last_sync_frame.clone())).await.is_err() {
                     if let Some(ref st) = status {
                         st.set_error("failed to send initial rooms_sync frame");
                     }
@@ -770,8 +770,12 @@ pub async fn run_hub_bridge_with_status(
                         }
                         _ = resync.tick() => {
                             alias_map = build_room_alias_map(&store);
-                            if write.send(WsMsg::Text(build_rooms_sync_frame(&alias_map))).await.is_err() {
-                                break;
+                            let next_sync_frame = build_rooms_sync_frame(&alias_map);
+                            if next_sync_frame != last_sync_frame {
+                                if write.send(WsMsg::Text(next_sync_frame.clone())).await.is_err() {
+                                    break;
+                                }
+                                last_sync_frame = next_sync_frame;
                             }
                         }
                     }
@@ -799,8 +803,20 @@ pub async fn run_hub_bridge_with_status(
                 if let Some(ref st) = status {
                     st.set_error(&err_msg);
                 }
-                eprintln!("[hub-bridge] connect failed ({err_msg}); retrying in {backoff_secs}s");
-                warn!("hub bridge connect failed ({err_msg}); retrying in {backoff_secs}s");
+                let lower = err_msg.to_ascii_lowercase();
+                let wait_secs = if lower.contains("exceeded allowed volume")
+                    || lower.contains("free tier")
+                    || lower.contains("quota")
+                {
+                    300
+                } else {
+                    backoff_secs
+                };
+                eprintln!("[hub-bridge] connect failed ({err_msg}); retrying in {wait_secs}s");
+                warn!("hub bridge connect failed ({err_msg}); retrying in {wait_secs}s");
+                tokio::time::sleep(Duration::from_secs(wait_secs)).await;
+                backoff_secs = (backoff_secs * 2).min(30);
+                continue;
             }
         }
 
@@ -810,8 +826,10 @@ pub async fn run_hub_bridge_with_status(
 }
 
 fn build_rooms_sync_frame(alias_map: &HashMap<String, MappedRoom>) -> String {
-    let rooms: Vec<Value> = alias_map
-        .values()
+    let mut entries: Vec<&MappedRoom> = alias_map.values().collect();
+    entries.sort_by(|a, b| a.alias.cmp(&b.alias));
+    let rooms: Vec<Value> = entries
+        .into_iter()
         .map(|r| {
             json!({
                 "room_alias": r.alias,

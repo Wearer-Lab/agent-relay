@@ -835,6 +835,7 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
   async function loadOverview() {
     try {
       const data = await api('/api/cloud/overview');
+      state.quotaPaused = false;
       state.overview = data;
       if (!state.activeRoom && data.rooms.length) {
         state.activeRoom = data.rooms[0].room_alias;
@@ -842,6 +843,9 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
       renderOverview();
       if (state.activeRoom) await loadRoomSnapshot(state.activeRoom);
     } catch (err) {
+      if (/exceeded allowed volume|free tier|quota|HTTP 5\d\d/i.test(String(err.message || ''))) {
+        state.quotaPaused = true;
+      }
       $('ov-rooms').innerHTML = '<p class="empty">Could not load workspace (' + escHtml(err.message) + '). <button type="button" class="btn-sm" data-retry-overview style="margin-left:8px">Retry</button></p>';
       toast(err.message, true);
     }
@@ -1213,11 +1217,11 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
   showView(location.hash.slice(1) || 'overview');
   loadOverview();
   setInterval(() => {
-    if (document.hidden) return;
-    if (location.hash === '#connect' || location.hash === '#overview' || !location.hash) {
+    if (document.hidden || state.quotaPaused) return;
+    if (location.hash === '#connect' && (!state.overview || !state.overview.machines || state.overview.machines.length === 0)) {
       loadOverview();
     }
-  }, 5000);
+  }, 10000);
 })();
 </script>
 </body>
