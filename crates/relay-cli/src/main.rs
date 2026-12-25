@@ -164,7 +164,12 @@ fn daemon_log_path(db: &Path) -> PathBuf {
         .join("daemon.log")
 }
 
-fn build_daemon_args(db: &Path, uds: &Path, http: Option<SocketAddr>, control: bool) -> Vec<String> {
+fn build_daemon_args(
+    db: &Path,
+    uds: &Path,
+    http: Option<SocketAddr>,
+    control: bool,
+) -> Vec<String> {
     let mut args = vec![
         "--db".to_string(),
         db.display().to_string(),
