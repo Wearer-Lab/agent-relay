@@ -1,0 +1,131 @@
+{
+  "schema": "agent-relay-rust-bench/v1",
+  "measuredAt": "2026-12-25T22:18:58Z",
+  "command": "/Volumes/Hard Drive/agent-relay/target/release/relay-bench",
+  "provenance": {
+    "platform": "darwin-arm64",
+    "os": "Darwin 27.3.0 arm64",
+    "osVersion": "macOS 27.3 26C60",
+    "kernel": "Darwin 27.3.0 arm64",
+    "nodeVersion": "v26.5.0",
+    "rustcVersion": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "cargoVersion": "cargo 1.99.1 (5f94df478 2026-08-27)",
+    "sourceCommit": "5dffa6d53aeeb2a70a41ca1cc63d4441a560ece5",
+    "sourceBranch": "bench/v2-final-metrics",
+    "binary": {
+      "path": "/Volumes/Hard Drive/agent-relay/target/release/agent-relay",
+      "sizeBytes": 8777024,
+      "sha256": "7b08bbf532782fd6fe89f1d46e577304a8d9f1017f23a8c42ab33a2d1801e466",
+      "version": "agent-relay 2.1.0",
+      "mtimeUtc": "2026-12-25T19:58:26.360Z"
+    },
+    "baseline": {
+      "label": "legacy Node runtime (worktree HEAD 5dffa6d)",
+      "ref": "worktree HEAD 5dffa6d",
+      "nodeVersion": "v26.5.0"
+    },
+    "ci": null
+  },
+  "environment": {
+    "sharedMachine": true,
+    "loadContext": "Other concurrent builds/tests ran on this Mac during measurement; observed 1-minute load averages around the benchmark window were ~10-19. Later replicate under load ~28-31 is included."
+  },
+  "raw": {
+    "agents": 1400,
+    "dbBytes": 8421376,
+    "engine": "rust-sqlite-wal",
+    "groupCommit": {
+      "count": 2000,
+      "p50Ms": 37.712,
+      "p99Ms": 87.918,
+      "throughputOpsPerSec": 21738.7
+    },
+    "ops": {
+      "ack": {
+        "count": 2000,
+        "p50Ms": 0.089,
+        "p99Ms": 4.395
+      },
+      "claim": {
+        "count": 400,
+        "p50Ms": 0.095,
+        "p99Ms": 0.389
+      },
+      "inbox": {
+        "count": 2000,
+        "p50Ms": 0.091,
+        "p99Ms": 0.544
+      },
+      "pending": {
+        "count": 400,
+        "p50Ms": 1.405,
+        "p99Ms": 2.786
+      },
+      "send": {
+        "count": 2000,
+        "p50Ms": 0.141,
+        "p99Ms": 0.437
+      }
+    },
+    "seedMessages": 9000,
+    "seedMs": 1709.1,
+    "throughputOpsPerSec": 4179.5,
+    "totalOps": 6800
+  },
+  "replicate": {
+    "label": "rust-relay-bench-repeat",
+    "startedAt": "2026-12-25T22:48:31.693Z",
+    "endedAt": "2026-12-25T22:48:45.154Z",
+    "durationSeconds": 13.459,
+    "peakRssMb": 22.39,
+    "loadAverageBefore": "30.65 16.05 12.91",
+    "loadAverageAfter": "28.63 16.28 13.04",
+    "raw": {
+      "agents": 1400,
+      "dbBytes": 8142848,
+      "engine": "rust-sqlite-wal",
+      "groupCommit": {
+        "count": 2000,
+        "p50Ms": 58.831,
+        "p99Ms": 134.976,
+        "throughputOpsPerSec": 7272.7
+      },
+      "ops": {
+        "ack": {
+          "count": 2000,
+          "p50Ms": 0.087,
+          "p99Ms": 10.666
+        },
+        "claim": {
+          "count": 400,
+          "p50Ms": 0.091,
+          "p99Ms": 3.001
+        },
+        "inbox": {
+          "count": 2000,
+          "p50Ms": 0.131,
+          "p99Ms": 3.075
+        },
+        "pending": {
+          "count": 400,
+          "p50Ms": 1.616,
+          "p99Ms": 33.876
+        },
+        "send": {
+          "count": 2000,
+          "p50Ms": 0.156,
+          "p99Ms": 5.616
+        }
+      },
+      "seedMessages": 9000,
+      "seedMs": 3597.9,
+      "throughputOpsPerSec": 1553.1,
+      "totalOps": 6800
+    }
+  },
+  "historicalReference": {
+    "groupCommitOpsPerSec": 73809.5,
+    "mixedOpsPerSec": 13422.7,
+    "note": "Roadmap v2.0.0 solo Apple Silicon figures; not this run."
+  }
+}

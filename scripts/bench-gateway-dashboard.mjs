@@ -6,11 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 
-const bin = path.resolve('target/release/agent-relay');
+const bin = path.resolve(process.env.RELAY_BIN || 'target/release/agent-relay');
+const outPath = process.env.BENCH_OUT || 'docs/roadmaps/reports/v2-gateway-dashboard-bench.json';
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-gw-bench-'));
 const dbPath = path.join(tmpDir, 'relay.db');
 const udsPath = path.join(tmpDir, 'relay.sock');
-const port = 48921;
+const port = Number(process.env.BENCH_PORT || 48921);
 const baseUrl = ['http', '://127.0.0.1:', port].join('');
 
 function pct(arr, p) {
@@ -20,12 +21,14 @@ function pct(arr, p) {
   return Math.round(s[idx] * 1000) / 1000;
 }
 
+if (!fs.existsSync(bin)) throw new Error(`agent-relay binary not found at ${bin}; build it or set RELAY_BIN`);
 const daemon = spawn(bin, ['--db', dbPath, '--uds', udsPath, 'daemon', '--http', `127.0.0.1:${port}`, '--control'], {
   stdio: 'ignore',
 });
 
 async function waitHealth() {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 100; i++) {
+    if (daemon.exitCode !== null) throw new Error(`daemon exited early with code ${daemon.exitCode}`);
     try {
       const r = await fetch(`${baseUrl}/health`);
       if (r.ok) return;
@@ -96,12 +99,14 @@ try {
   const report = {
     engine: 'agent-relay-v2-rust-axum',
     measuredAt: new Date().toISOString(),
+    binary: bin,
+    nodeVersion: process.version,
     dashboardHtml: { count: N, p50Ms: pct(dashLat, 0.5), p99Ms: pct(dashLat, 0.99) },
     apiV1Snapshot: { count: N, p50Ms: pct(snapLat, 0.5), p99Ms: pct(snapLat, 0.99) },
     remoteRpcAuth: { count: M, p50Ms: pct(rpcLat, 0.5), p99Ms: pct(rpcLat, 0.99) },
   };
-  fs.mkdirSync('docs/roadmaps/reports', { recursive: true });
-  fs.writeFileSync('docs/roadmaps/reports/v2-gateway-dashboard-bench.json', JSON.stringify(report, null, 2) + '\n');
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.writeFileSync(outPath, JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report, null, 2));
 } finally {
   daemon.kill('SIGTERM');

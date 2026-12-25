@@ -1,0 +1,136 @@
+name: Benchmark (Linux)
+
+# Runs the side-by-side v2 benchmark on an Ubuntu runner:
+# - checks out the current commit for the Rust v2 release binary and benchmarks
+# - checks out a separate legacy Node baseline ref (default v0.9.1) so the Node
+#   baseline keeps working even after legacy lib/*.mjs modules are retired
+# - uploads raw JSON outputs and a combined target-vs-measured report artifact
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: Legacy Node baseline tag/ref to benchmark side-by-side
+        required: false
+        default: v0.9.1
+      node_version:
+        description: Node.js version for the benchmark scripts
+        required: false
+        default: '22'
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/bench-*.mjs'
+      - '.github/workflows/bench.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'scripts/bench-*.mjs'
+      - '.github/workflows/bench.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  benchmark:
+    name: Linux benchmark (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BASELINE_REF: ${{ inputs.baseline_ref || 'v0.9.1' }}
+    steps:
+      - name: Checkout current source (Rust v2)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout legacy Node baseline (${{ env.BASELINE_REF }})
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BASELINE_REF }}
+          path: baseline-v0.9.1
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ inputs.node_version || '22' }}
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Rust release binary and benchmark harness
+        run: cargo build --release --locked -p relay-cli -p relay-bench
+
+      - name: Install legacy baseline dependencies
+        working-directory: baseline-v0.9.1
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Run legacy Node broker benchmark (baseline)
+        working-directory: baseline-v0.9.1
+        run: |
+          node "$GITHUB_WORKSPACE/scripts/bench-run.mjs" \
+            --out "$GITHUB_WORKSPACE/bench-artifacts/v2-baseline-node.json" \
+            --meta "$GITHUB_WORKSPACE/bench-artifacts/v2-baseline-node.meta.json" \
+            --label "node-${BASELINE_REF}-bench-broker" \
+            -- node scripts/bench-broker.mjs --json
+
+      - name: Run Rust v2 relay-bench
+        run: |
+          mkdir -p bench-artifacts
+          node scripts/bench-run.mjs \
+            --out bench-artifacts/relay-bench.json \
+            --meta bench-artifacts/relay-bench.meta.json \
+            --label relay-bench \
+            -- target/release/relay-bench
+
+      - name: Run CLI, UDS RPC, idle RSS and Node CLI baseline benchmark
+        run: |
+          node scripts/bench-run.mjs \
+            --out bench-artifacts/bench-cli-v2.json \
+            --meta bench-artifacts/bench-cli-v2.meta.json \
+            --label bench-cli-v2 \
+            -- env \
+              RELAY_BIN="$PWD/target/release/agent-relay" \
+              BENCH_LEGACY_CLI="$PWD/baseline-v0.9.1/bin/agent-relay.mjs" \
+              node scripts/bench-cli-v2.mjs
+
+      - name: Run gateway and dashboard benchmark
+        run: |
+          env \
+            RELAY_BIN="$PWD/target/release/agent-relay" \
+            BENCH_OUT="$PWD/bench-artifacts/v2-gateway-dashboard-bench.json" \
+            node scripts/bench-gateway-dashboard.mjs > /dev/null
+
+      - name: Build combined Linux benchmark report
+        run: |
+          node scripts/bench-v2-report.mjs \
+            --out bench-artifacts/v2-linux-benchmark.json \
+            --baseline bench-artifacts/v2-baseline-node.json \
+            --baseline-meta bench-artifacts/v2-baseline-node.meta.json \
+            --rust bench-artifacts/relay-bench.json \
+            --rust-meta bench-artifacts/relay-bench.meta.json \
+            --cli bench-artifacts/bench-cli-v2.json \
+            --cli-meta bench-artifacts/bench-cli-v2.meta.json \
+            --gateway bench-artifacts/v2-gateway-dashboard-bench.json \
+            --binary target/release/agent-relay \
+            --baseline-ref "$BASELINE_REF"
+
+      - name: Upload benchmark artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-linux-benchmark
+          path: bench-artifacts/
+          if-no-files-found: error
+          retention-days: 30

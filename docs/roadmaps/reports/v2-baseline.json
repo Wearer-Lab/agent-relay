@@ -1,0 +1,250 @@
+{
+  "schema": "agent-relay-baseline/v1",
+  "measuredAt": "2026-12-25T22:18:33Z",
+  "command": "node scripts/bench-broker.mjs --json",
+  "runtime": "Legacy Node runtime in worktree HEAD 5dffa6d (lib/broker.mjs, lib/ledger.mjs); package 2.1.0 wrapper running the legacy Node broker path.",
+  "provenance": {
+    "sourceCommit": "5dffa6d53aeeb2a70a41ca1cc63d4441a560ece5",
+    "sourceBranch": "bench/v2-final-metrics",
+    "nodeVersion": "v26.5.0",
+    "platform": "darwin-arm64",
+    "osVersion": "macOS 27.3 26C60",
+    "kernel": "Darwin 27.3.0 arm64"
+  },
+  "run": {
+    "label": "legacy-node-bench-broker-worktree-HEAD",
+    "command": [
+      "node",
+      "scripts/bench-broker.mjs",
+      "--json"
+    ],
+    "startedAt": "2026-12-25T22:17:54Z",
+    "endedAt": "2026-12-25T22:18:33Z",
+    "durationSeconds": 38.5,
+    "nodeVersion": "v26.5.0",
+    "platform": "darwin-arm64",
+    "exitCode": 0,
+    "signal": null,
+    "peakRssKb": 626144,
+    "peakRssMb": 611.47,
+    "peakMemoryFootprintBytes": 757322352,
+    "peakMemoryFootprintMb": 722.24,
+    "rssSource": "/usr/bin/time -l maximum resident set size",
+    "note": "/usr/bin/time -l reported 641171456 bytes maximum resident set size (611.47 MiB) and 757322352 bytes peak memory footprint (722.24 MiB)."
+  },
+  "environment": {
+    "sharedMachine": true,
+    "loadContext": "Other concurrent builds/tests ran on this Mac during measurement; observed 1-minute load averages around this run were ~10-19.",
+    "note": "Peak RSS is /usr/bin/time -l maximum resident set size for the whole Node bench-broker process (fixtures + in-process broker + traffic), not idle daemon RSS."
+  },
+  "raw": {
+    "stateBytes": 17129174,
+    "agents": 1400,
+    "messages": 9000,
+    "previousWrite": {
+      "cloneMs": 102.8,
+      "validateMs": 59.6,
+      "stringifyMs": 55.9,
+      "writeMs": 190.3
+    },
+    "currentWrite": {
+      "mutateMs": 0.4,
+      "validateMs": 1.6,
+      "sizeMs": 3.6,
+      "encodeMs": 11.4
+    },
+    "load": {
+      "ops": {
+        "wait": {
+          "count": 158,
+          "p50Ms": 2110.4,
+          "p99Ms": 3502.3
+        },
+        "send": {
+          "count": 56,
+          "p50Ms": 410.1,
+          "p99Ms": 1995.8
+        },
+        "ack": {
+          "count": 52,
+          "p50Ms": 472.1,
+          "p99Ms": 2113.7
+        },
+        "status": {
+          "count": 29,
+          "p50Ms": 432.7,
+          "p99Ms": 1885.4
+        },
+        "claim": {
+          "count": 28,
+          "p50Ms": 411.7,
+          "p99Ms": 1990.1
+        },
+        "inbox": {
+          "count": 28,
+          "p50Ms": 412.1,
+          "p99Ms": 1987.9
+        }
+      },
+      "throughputOpsPerSec": 23.4,
+      "errors": {}
+    },
+    "compaction": {
+      "prunedIdentities": 917,
+      "archivedMessages": 5544,
+      "bytesBefore": 17187927,
+      "bytesAfter": 12547915
+    },
+    "loadAfterCompaction": {
+      "ops": {
+        "wait": {
+          "count": 237,
+          "p50Ms": 1150.8,
+          "p99Ms": 2111.8
+        },
+        "send": {
+          "count": 134,
+          "p50Ms": 194.9,
+          "p99Ms": 640.8
+        },
+        "ack": {
+          "count": 130,
+          "p50Ms": 223.5,
+          "p99Ms": 661.8
+        },
+        "status": {
+          "count": 68,
+          "p50Ms": 194.8,
+          "p99Ms": 639.5
+        },
+        "claim": {
+          "count": 68,
+          "p50Ms": 194.6,
+          "p99Ms": 628.2
+        },
+        "inbox": {
+          "count": 68,
+          "p50Ms": 194.7,
+          "p99Ms": 639.7
+        }
+      },
+      "throughputOpsPerSec": 47,
+      "errors": {
+        "fetch failed": 2
+      }
+    },
+    "finalStateBytes": 12633699
+  },
+  "replicate": {
+    "label": "legacy-node-bench-broker-repeat",
+    "startedAt": "2026-12-25T22:47:10.457Z",
+    "endedAt": "2026-12-25T22:47:55.293Z",
+    "durationSeconds": 44.835,
+    "peakRssMb": 443.97,
+    "loadAverageBefore": "13.11 9.31 10.43",
+    "loadAverageAfter": "33.32 14.75 12.35",
+    "raw": {
+      "stateBytes": 17129174,
+      "agents": 1400,
+      "messages": 9000,
+      "previousWrite": {
+        "cloneMs": 257.3,
+        "validateMs": 164.7,
+        "stringifyMs": 118.3,
+        "writeMs": 101.6
+      },
+      "currentWrite": {
+        "mutateMs": 0.4,
+        "validateMs": 1.5,
+        "sizeMs": 5.3,
+        "encodeMs": 14.7
+      },
+      "load": {
+        "ops": {
+          "wait": {
+            "count": 148,
+            "p50Ms": 2208.3,
+            "p99Ms": 4074.8
+          },
+          "send": {
+            "count": 30,
+            "p50Ms": 872.5,
+            "p99Ms": 1913.9
+          },
+          "ack": {
+            "count": 26,
+            "p50Ms": 953.6,
+            "p99Ms": 1986.8
+          },
+          "status": {
+            "count": 15,
+            "p50Ms": 957.7,
+            "p99Ms": 1524.6
+          },
+          "claim": {
+            "count": 15,
+            "p50Ms": 873.1,
+            "p99Ms": 1914.4
+          },
+          "inbox": {
+            "count": 15,
+            "p50Ms": 873.8,
+            "p99Ms": 1915.8
+          }
+        },
+        "throughputOpsPerSec": 16.6,
+        "errors": {}
+      },
+      "compaction": {
+        "prunedIdentities": 917,
+        "archivedMessages": 5544,
+        "bytesBefore": 17170659,
+        "bytesAfter": 12530647
+      },
+      "loadAfterCompaction": {
+        "ops": {
+          "wait": {
+            "count": 167,
+            "p50Ms": 2124.2,
+            "p99Ms": 2886.9
+          },
+          "send": {
+            "count": 36,
+            "p50Ms": 865.6,
+            "p99Ms": 1139.2
+          },
+          "ack": {
+            "count": 32,
+            "p50Ms": 931.2,
+            "p99Ms": 1274.7
+          },
+          "status": {
+            "count": 19,
+            "p50Ms": 805,
+            "p99Ms": 1222.8
+          },
+          "claim": {
+            "count": 18,
+            "p50Ms": 804.8,
+            "p99Ms": 1194.3
+          },
+          "inbox": {
+            "count": 19,
+            "p50Ms": 782.7,
+            "p99Ms": 1216.3
+          }
+        },
+        "throughputOpsPerSec": 19.4,
+        "errors": {
+          "BROKER_UNAVAILABLE": 1
+        }
+      },
+      "finalStateBytes": 12552214
+    }
+  },
+  "historicalReference": {
+    "legacyNodeBaselineOpsPerSecApprox": 118,
+    "legacyNodeBaselineSendP99MsApprox": 170,
+    "source": "CHANGELOG.md / docs/roadmaps/v2-rust-sqlite-migration.md"
+  }
+}

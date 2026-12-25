@@ -1,0 +1,1627 @@
+{
+  "schema": "agent-relay-benchmark-report/v1",
+  "generatedAt": "2026-12-25T22:52:37.448Z",
+  "provenance": {
+    "platform": "darwin-arm64",
+    "os": "Darwin 27.3.0 arm64",
+    "osVersion": "macOS 27.3 26C60",
+    "kernel": "Darwin 27.3.0 arm64",
+    "nodeVersion": "v26.5.0",
+    "rustcVersion": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "cargoVersion": "cargo 1.99.1 (5f94df478 2026-08-27)",
+    "sourceCommit": "5dffa6d53aeeb2a70a41ca1cc63d4441a560ece5",
+    "sourceBranch": "bench/v2-final-metrics",
+    "binary": {
+      "path": "/Volumes/Hard Drive/agent-relay/target/release/agent-relay",
+      "sizeBytes": 8777024,
+      "sha256": "7b08bbf532782fd6fe89f1d46e577304a8d9f1017f23a8c42ab33a2d1801e466",
+      "version": "agent-relay 2.1.0",
+      "mtimeUtc": "2026-12-25T19:58:26.360Z"
+    },
+    "baseline": {
+      "label": "legacy Node runtime (worktree HEAD 5dffa6d)",
+      "ref": "worktree HEAD 5dffa6d",
+      "nodeVersion": "v26.5.0"
+    },
+    "ci": null
+  },
+  "notes": [
+    "All fresh measurements were taken on a shared Apple Silicon macOS developer machine while other builds/tests were running; load averages observed around the benchmark windows ranged from ~8 to ~33 (1-minute). Treat these as contended-machine measurements, not solo benchmarks.",
+    "Primary fresh Node legacy baseline: run 2026-12-25T22:17:54Z to 22:18:33Z (38.5 s wall) from worktree HEAD 5dffa6d using its legacy lib/broker.mjs and lib/ledger.mjs (scripts/bench-broker.mjs --json). Load average was observed around 10-19 during this window. 0 errors; mixed throughput 23.4 ops/s before compaction and 47.0 ops/s after compaction.",
+    "Primary fresh Rust v2 relay-bench: run 2026-12-25T22:18:43Z to 22:18:58Z using /Volumes/Hard Drive/agent-relay/target/release/relay-bench (binary at /Volumes/Hard Drive/agent-relay/target/release/agent-relay version agent-relay 2.1.0; Rust crate source unchanged between 1fede89 and worktree HEAD 5dffa6d). Same shared-machine background load as above.",
+    "Fresh CLI/UDS/RSS benchmark: 2026-12-25T22:31:32Z to 22:33:41Z with RELAY_BIN=/Volumes/Hard Drive/agent-relay/target/release/agent-relay; 1-minute load average at start 10.44 9.92 13.23 and after 8.92 9.24 12.11. Process-spawn latencies were heavily inflated by shared-machine contention; values are reported as measured. Daemon idle RSS was sampled via ps before any UDS RPC traffic (8.88 MiB) and after the 200 RPC requests (10.81 MiB).",
+    "Fresh gateway/dashboard benchmark: 2026-12-25T22:43:34Z to 22:43:38Z with the same release binary; 1-minute load average around 8.7.",
+    "Live installed daemon RSS: sampled with ps from the user's running /opt/homebrew/bin/agent-relay (version agent-relay 2.1.0) daemon processes; no process was killed or restarted. See freshMeasurements.v2Rust.liveRss for PIDs, commands, five samples and totals.",
+    "Fresh side-by-side results show load sensitivity and must not be presented as solo benchmark capacity: replicate runs under higher load (see freshMeasurements.replicates) produced 16.6/19.4 ops/s with one BROKER_UNAVAILABLE error for the Node baseline (2026-12-25T22:47:10Z-22:47:55Z, load 13->33) and 7,272.7 group-commit ops/s / 1,553.1 mixed ops/s for Rust relay-bench (2026-12-25T22:48:31Z-22:48:45Z, load 28-31). Historical solo roadmap figures remain in historicalReference only.",
+    "The benchmark binary was executed from /Volumes/Hard Drive/agent-relay/target/release/agent-relay, which resides on the exfat volume /dev/disk4s1 mounted at /Volumes/Hard Drive; the host was under concurrent build/test load (observed load averages up to ~15-30 during surrounding windows). CLI process spawn timings measured from that path under contention are not directly comparable to the roadmap's historical solo figures."
+  ],
+  "freshMeasurements": {
+    "legacyNodeBaseline": {
+      "raw": {
+        "stateBytes": 17129174,
+        "agents": 1400,
+        "messages": 9000,
+        "previousWrite": {
+          "cloneMs": 102.8,
+          "validateMs": 59.6,
+          "stringifyMs": 55.9,
+          "writeMs": 190.3
+        },
+        "currentWrite": {
+          "mutateMs": 0.4,
+          "validateMs": 1.6,
+          "sizeMs": 3.6,
+          "encodeMs": 11.4
+        },
+        "load": {
+          "ops": {
+            "wait": {
+              "count": 158,
+              "p50Ms": 2110.4,
+              "p99Ms": 3502.3
+            },
+            "send": {
+              "count": 56,
+              "p50Ms": 410.1,
+              "p99Ms": 1995.8
+            },
+            "ack": {
+              "count": 52,
+              "p50Ms": 472.1,
+              "p99Ms": 2113.7
+            },
+            "status": {
+              "count": 29,
+              "p50Ms": 432.7,
+              "p99Ms": 1885.4
+            },
+            "claim": {
+              "count": 28,
+              "p50Ms": 411.7,
+              "p99Ms": 1990.1
+            },
+            "inbox": {
+              "count": 28,
+              "p50Ms": 412.1,
+              "p99Ms": 1987.9
+            }
+          },
+          "throughputOpsPerSec": 23.4,
+          "errors": {}
+        },
+        "compaction": {
+          "prunedIdentities": 917,
+          "archivedMessages": 5544,
+          "bytesBefore": 17187927,
+          "bytesAfter": 12547915
+        },
+        "loadAfterCompaction": {
+          "ops": {
+            "wait": {
+              "count": 237,
+              "p50Ms": 1150.8,
+              "p99Ms": 2111.8
+            },
+            "send": {
+              "count": 134,
+              "p50Ms": 194.9,
+              "p99Ms": 640.8
+            },
+            "ack": {
+              "count": 130,
+              "p50Ms": 223.5,
+              "p99Ms": 661.8
+            },
+            "status": {
+              "count": 68,
+              "p50Ms": 194.8,
+              "p99Ms": 639.5
+            },
+            "claim": {
+              "count": 68,
+              "p50Ms": 194.6,
+              "p99Ms": 628.2
+            },
+            "inbox": {
+              "count": 68,
+              "p50Ms": 194.7,
+              "p99Ms": 639.7
+            }
+          },
+          "throughputOpsPerSec": 47,
+          "errors": {
+            "fetch failed": 2
+          }
+        },
+        "finalStateBytes": 12633699
+      },
+      "meta": {
+        "label": "legacy-node-bench-broker-worktree-HEAD",
+        "command": [
+          "node",
+          "scripts/bench-broker.mjs",
+          "--json"
+        ],
+        "startedAt": "2026-12-25T22:17:54Z",
+        "endedAt": "2026-12-25T22:18:33Z",
+        "durationSeconds": 38.5,
+        "nodeVersion": "v26.5.0",
+        "platform": "darwin-arm64",
+        "exitCode": 0,
+        "signal": null,
+        "peakRssKb": 626144,
+        "peakRssMb": 611.47,
+        "peakMemoryFootprintBytes": 757322352,
+        "peakMemoryFootprintMb": 722.24,
+        "rssSource": "/usr/bin/time -l maximum resident set size",
+        "note": "/usr/bin/time -l reported 641171456 bytes maximum resident set size (611.47 MiB) and 757322352 bytes peak memory footprint (722.24 MiB)."
+      }
+    },
+    "v2Rust": {
+      "relayBench": {
+        "raw": {
+          "agents": 1400,
+          "dbBytes": 8421376,
+          "engine": "rust-sqlite-wal",
+          "groupCommit": {
+            "count": 2000,
+            "p50Ms": 37.712,
+            "p99Ms": 87.918,
+            "throughputOpsPerSec": 21738.7
+          },
+          "ops": {
+            "ack": {
+              "count": 2000,
+              "p50Ms": 0.089,
+              "p99Ms": 4.395
+            },
+            "claim": {
+              "count": 400,
+              "p50Ms": 0.095,
+              "p99Ms": 0.389
+            },
+            "inbox": {
+              "count": 2000,
+              "p50Ms": 0.091,
+              "p99Ms": 0.544
+            },
+            "pending": {
+              "count": 400,
+              "p50Ms": 1.405,
+              "p99Ms": 2.786
+            },
+            "send": {
+              "count": 2000,
+              "p50Ms": 0.141,
+              "p99Ms": 0.437
+            }
+          },
+          "seedMessages": 9000,
+          "seedMs": 1709.1,
+          "throughputOpsPerSec": 4179.5,
+          "totalOps": 6800
+        },
+        "meta": null
+      },
+      "cli": {
+        "raw": {
+          "measuredAt": "2026-12-25T22:33:41.843Z",
+          "binary": "/Volumes/Hard Drive/agent-relay/target/release/agent-relay",
+          "nodeVersion": "v26.5.0",
+          "nodeHelp": {
+            "label": "v0.9 Node CLI (--help)",
+            "iterations": 50,
+            "p50Ms": 234.89,
+            "p99Ms": 1544.88
+          },
+          "rustHelp": {
+            "label": "v2.0 Rust CLI (--help)",
+            "iterations": 50,
+            "p50Ms": 43.47,
+            "p99Ms": 661.89
+          },
+          "coldStartSpeedup": 5.4,
+          "cliDirectSqlite": {
+            "send": {
+              "label": "v2.0 Rust CLI send (SQLite WAL)",
+              "iterations": 50,
+              "p50Ms": 43.75,
+              "p99Ms": 194.72
+            },
+            "inbox": {
+              "label": "v2.0 Rust CLI inbox (SQLite WAL)",
+              "iterations": 50,
+              "p50Ms": 332.45,
+              "p99Ms": 3006.76
+            },
+            "ack": {
+              "label": "v2.0 Rust CLI ack (SQLite WAL)",
+              "iterations": 50,
+              "p50Ms": 544.45,
+              "p99Ms": 4190.08
+            },
+            "agents": {
+              "label": "v2.0 Rust CLI agents (SQLite WAL)",
+              "iterations": 50,
+              "p50Ms": 414.78,
+              "p99Ms": 2602.34
+            }
+          },
+          "udsDaemonRpc": {
+            "send": {
+              "label": "v2.0 UDS RPC send",
+              "iterations": 50,
+              "p50Ms": 0.54,
+              "p99Ms": 655.58
+            },
+            "inbox": {
+              "label": "v2.0 UDS RPC inbox",
+              "iterations": 50,
+              "p50Ms": 0.48,
+              "p99Ms": 1.28
+            },
+            "ack": {
+              "label": "v2.0 UDS RPC ack",
+              "iterations": 50,
+              "p50Ms": 0.23,
+              "p99Ms": 118.37
+            },
+            "agents": {
+              "label": "v2.0 UDS RPC agents",
+              "iterations": 50,
+              "p50Ms": 0.26,
+              "p99Ms": 47.77
+            }
+          },
+          "daemonIdleRssMb": 8.88,
+          "daemonPostBenchRssMb": 10.81,
+          "daemonRssSource": "ps",
+          "daemonPidObserved": 59332
+        },
+        "meta": null
+      },
+      "gatewayDashboard": {
+        "raw": {
+          "engine": "agent-relay-v2-rust-axum",
+          "measuredAt": "2026-12-25T22:43:38.240Z",
+          "binary": "/Volumes/Hard Drive/agent-relay/target/release/agent-relay",
+          "nodeVersion": "v26.5.0",
+          "dashboardHtml": {
+            "count": 200,
+            "p50Ms": 1.968,
+            "p99Ms": 5.035
+          },
+          "apiV1Snapshot": {
+            "count": 200,
+            "p50Ms": 3.901,
+            "p99Ms": 9.369
+          },
+          "remoteRpcAuth": {
+            "count": 40,
+            "p50Ms": 2.419,
+            "p99Ms": 6.659
+          }
+        },
+        "meta": null
+      },
+      "liveRss": {
+        "schema": "agent-relay-live-rss/v1",
+        "measuredAt": "2026-12-25T22:47:00Z",
+        "sampleWindowStart": "2026-12-25T22:46:56Z",
+        "sourceCommand": "ps -o pid=,ppid=,rss=,vsz=,etime=,lstart=,args= -p 44612,44670,44659,44468",
+        "units": "ps RSS/VSZ are in KiB; rssMb = rssKb / 1024",
+        "liveInstalledBinary": {
+          "path": "/opt/homebrew/bin/agent-relay",
+          "version": "agent-relay 2.1.0",
+          "sha256": "bf7ce45e03f455e6cb634ef6d305bcf4889dc1431593224d7d6ee3ba82318ae6",
+          "sizeBytes": 8726112,
+          "mtimeUtc": "2026-12-25T19:58:31Z"
+        },
+        "daemonRssTargetMaxMb": 15,
+        "latestSample": {
+          "sampledAt": "2026-12-25T22:47:00Z",
+          "rows": [
+            {
+              "pid": 44612,
+              "ppid": 1,
+              "role": "live-installed-daemon-http-control",
+              "rssKb": 4224,
+              "rssMb": 4.12,
+              "vszKb": 488810784,
+              "etime": "02:47:58",
+              "lstart": "Fri Dec 25 14:59:02 2026",
+              "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+              "isAgentRelayDaemon": true
+            },
+            {
+              "pid": 44670,
+              "ppid": 44659,
+              "role": "live-installed-daemon-portless-hub",
+              "rssKb": 6176,
+              "rssMb": 6.03,
+              "vszKb": 488814704,
+              "etime": "02:47:56",
+              "lstart": "Fri Dec 25 14:59:04 2026",
+              "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+              "isAgentRelayDaemon": true
+            },
+            {
+              "pid": 44468,
+              "ppid": 1,
+              "role": "npm-exec-portless-wrapper",
+              "rssKb": 6736,
+              "rssMb": 6.58,
+              "vszKb": 489744944,
+              "etime": "02:48:07",
+              "lstart": "Fri Dec 25 14:58:53 2026",
+              "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+              "isAgentRelayDaemon": false
+            },
+            {
+              "pid": 44659,
+              "ppid": 44468,
+              "role": "portless-node-wrapper",
+              "rssKb": 6544,
+              "rssMb": 6.39,
+              "vszKb": 489659840,
+              "etime": "02:47:57",
+              "lstart": "Fri Dec 25 14:59:03 2026",
+              "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+              "isAgentRelayDaemon": false
+            }
+          ]
+        },
+        "samples": [
+          {
+            "sampledAt": "2026-12-25T22:46:56Z",
+            "rows": [
+              {
+                "pid": 44612,
+                "ppid": 1,
+                "role": "live-installed-daemon-http-control",
+                "rssKb": 4224,
+                "rssMb": 4.12,
+                "vszKb": 488810784,
+                "etime": "02:47:54",
+                "lstart": "Fri Dec 25 14:59:02 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44670,
+                "ppid": 44659,
+                "role": "live-installed-daemon-portless-hub",
+                "rssKb": 7136,
+                "rssMb": 6.97,
+                "vszKb": 488814704,
+                "etime": "02:47:52",
+                "lstart": "Fri Dec 25 14:59:04 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44468,
+                "ppid": 1,
+                "role": "npm-exec-portless-wrapper",
+                "rssKb": 6736,
+                "rssMb": 6.58,
+                "vszKb": 489744944,
+                "etime": "02:48:03",
+                "lstart": "Fri Dec 25 14:58:53 2026",
+                "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                "isAgentRelayDaemon": false
+              },
+              {
+                "pid": 44659,
+                "ppid": 44468,
+                "role": "portless-node-wrapper",
+                "rssKb": 6560,
+                "rssMb": 6.41,
+                "vszKb": 489659840,
+                "etime": "02:47:53",
+                "lstart": "Fri Dec 25 14:59:03 2026",
+                "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": false
+              }
+            ]
+          },
+          {
+            "sampledAt": "2026-12-25T22:46:57Z",
+            "rows": [
+              {
+                "pid": 44612,
+                "ppid": 1,
+                "role": "live-installed-daemon-http-control",
+                "rssKb": 4224,
+                "rssMb": 4.12,
+                "vszKb": 488810784,
+                "etime": "02:47:55",
+                "lstart": "Fri Dec 25 14:59:02 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44670,
+                "ppid": 44659,
+                "role": "live-installed-daemon-portless-hub",
+                "rssKb": 7136,
+                "rssMb": 6.97,
+                "vszKb": 488814704,
+                "etime": "02:47:53",
+                "lstart": "Fri Dec 25 14:59:04 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44468,
+                "ppid": 1,
+                "role": "npm-exec-portless-wrapper",
+                "rssKb": 6736,
+                "rssMb": 6.58,
+                "vszKb": 489744944,
+                "etime": "02:48:04",
+                "lstart": "Fri Dec 25 14:58:53 2026",
+                "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                "isAgentRelayDaemon": false
+              },
+              {
+                "pid": 44659,
+                "ppid": 44468,
+                "role": "portless-node-wrapper",
+                "rssKb": 6560,
+                "rssMb": 6.41,
+                "vszKb": 489659840,
+                "etime": "02:47:54",
+                "lstart": "Fri Dec 25 14:59:03 2026",
+                "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": false
+              }
+            ]
+          },
+          {
+            "sampledAt": "2026-12-25T22:46:58Z",
+            "rows": [
+              {
+                "pid": 44612,
+                "ppid": 1,
+                "role": "live-installed-daemon-http-control",
+                "rssKb": 4224,
+                "rssMb": 4.12,
+                "vszKb": 488810784,
+                "etime": "02:47:56",
+                "lstart": "Fri Dec 25 14:59:02 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44670,
+                "ppid": 44659,
+                "role": "live-installed-daemon-portless-hub",
+                "rssKb": 6000,
+                "rssMb": 5.86,
+                "vszKb": 488814704,
+                "etime": "02:47:54",
+                "lstart": "Fri Dec 25 14:59:04 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44468,
+                "ppid": 1,
+                "role": "npm-exec-portless-wrapper",
+                "rssKb": 6736,
+                "rssMb": 6.58,
+                "vszKb": 489744944,
+                "etime": "02:48:05",
+                "lstart": "Fri Dec 25 14:58:53 2026",
+                "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                "isAgentRelayDaemon": false
+              },
+              {
+                "pid": 44659,
+                "ppid": 44468,
+                "role": "portless-node-wrapper",
+                "rssKb": 6544,
+                "rssMb": 6.39,
+                "vszKb": 489659840,
+                "etime": "02:47:55",
+                "lstart": "Fri Dec 25 14:59:03 2026",
+                "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": false
+              }
+            ]
+          },
+          {
+            "sampledAt": "2026-12-25T22:46:59Z",
+            "rows": [
+              {
+                "pid": 44612,
+                "ppid": 1,
+                "role": "live-installed-daemon-http-control",
+                "rssKb": 4400,
+                "rssMb": 4.3,
+                "vszKb": 488810784,
+                "etime": "02:47:57",
+                "lstart": "Fri Dec 25 14:59:02 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44670,
+                "ppid": 44659,
+                "role": "live-installed-daemon-portless-hub",
+                "rssKb": 6000,
+                "rssMb": 5.86,
+                "vszKb": 488814704,
+                "etime": "02:47:55",
+                "lstart": "Fri Dec 25 14:59:04 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44468,
+                "ppid": 1,
+                "role": "npm-exec-portless-wrapper",
+                "rssKb": 6736,
+                "rssMb": 6.58,
+                "vszKb": 489744944,
+                "etime": "02:48:06",
+                "lstart": "Fri Dec 25 14:58:53 2026",
+                "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                "isAgentRelayDaemon": false
+              },
+              {
+                "pid": 44659,
+                "ppid": 44468,
+                "role": "portless-node-wrapper",
+                "rssKb": 6544,
+                "rssMb": 6.39,
+                "vszKb": 489659840,
+                "etime": "02:47:56",
+                "lstart": "Fri Dec 25 14:59:03 2026",
+                "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": false
+              }
+            ]
+          },
+          {
+            "sampledAt": "2026-12-25T22:47:00Z",
+            "rows": [
+              {
+                "pid": 44612,
+                "ppid": 1,
+                "role": "live-installed-daemon-http-control",
+                "rssKb": 4224,
+                "rssMb": 4.12,
+                "vszKb": 488810784,
+                "etime": "02:47:58",
+                "lstart": "Fri Dec 25 14:59:02 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44670,
+                "ppid": 44659,
+                "role": "live-installed-daemon-portless-hub",
+                "rssKb": 6176,
+                "rssMb": 6.03,
+                "vszKb": 488814704,
+                "etime": "02:47:56",
+                "lstart": "Fri Dec 25 14:59:04 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44468,
+                "ppid": 1,
+                "role": "npm-exec-portless-wrapper",
+                "rssKb": 6736,
+                "rssMb": 6.58,
+                "vszKb": 489744944,
+                "etime": "02:48:07",
+                "lstart": "Fri Dec 25 14:58:53 2026",
+                "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                "isAgentRelayDaemon": false
+              },
+              {
+                "pid": 44659,
+                "ppid": 44468,
+                "role": "portless-node-wrapper",
+                "rssKb": 6544,
+                "rssMb": 6.39,
+                "vszKb": 489659840,
+                "etime": "02:47:57",
+                "lstart": "Fri Dec 25 14:59:03 2026",
+                "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": false
+              }
+            ]
+          }
+        ],
+        "summary": {
+          "daemonProcesses": 2,
+          "daemonRssKbTotal": 10400,
+          "daemonRssMbTotal": 10.16,
+          "maxSingleDaemonRssMb": 6.03,
+          "allObservedDaemonProcessesUnder15Mb": true,
+          "note": "Includes all agent-relay daemon processes observed for the live installed binary; portless/npm Node wrappers are listed separately and are not Rust daemons. No process was killed or restarted.",
+          "targetStatus": "met",
+          "daemonRssRangeMbByPid": {
+            "44612": {
+              "pid": 44612,
+              "role": "live-installed-daemon-http-control",
+              "samplesMb": [
+                4.12,
+                4.12,
+                4.12,
+                4.3,
+                4.12
+              ],
+              "minMb": 4.12,
+              "maxMb": 4.3,
+              "latestMb": 4.12
+            },
+            "44670": {
+              "pid": 44670,
+              "role": "live-installed-daemon-portless-hub",
+              "samplesMb": [
+                6.97,
+                6.97,
+                5.86,
+                5.86,
+                6.03
+              ],
+              "minMb": 5.86,
+              "maxMb": 6.97,
+              "latestMb": 6.03
+            }
+          }
+        }
+      }
+    },
+    "replicates": {
+      "note": "Additional fresh replicate runs on the same shared machine under heavier background load; included to show run-to-run variance.",
+      "runs": [
+        {
+          "label": "legacy-node-bench-broker-repeat",
+          "startedAt": "2026-12-25T22:47:10.457Z",
+          "endedAt": "2026-12-25T22:47:55.293Z",
+          "durationSeconds": 44.835,
+          "peakRssMb": 443.97,
+          "loadAverageBefore": "13.11 9.31 10.43",
+          "loadAverageAfter": "33.32 14.75 12.35",
+          "raw": {
+            "stateBytes": 17129174,
+            "agents": 1400,
+            "messages": 9000,
+            "previousWrite": {
+              "cloneMs": 257.3,
+              "validateMs": 164.7,
+              "stringifyMs": 118.3,
+              "writeMs": 101.6
+            },
+            "currentWrite": {
+              "mutateMs": 0.4,
+              "validateMs": 1.5,
+              "sizeMs": 5.3,
+              "encodeMs": 14.7
+            },
+            "load": {
+              "ops": {
+                "wait": {
+                  "count": 148,
+                  "p50Ms": 2208.3,
+                  "p99Ms": 4074.8
+                },
+                "send": {
+                  "count": 30,
+                  "p50Ms": 872.5,
+                  "p99Ms": 1913.9
+                },
+                "ack": {
+                  "count": 26,
+                  "p50Ms": 953.6,
+                  "p99Ms": 1986.8
+                },
+                "status": {
+                  "count": 15,
+                  "p50Ms": 957.7,
+                  "p99Ms": 1524.6
+                },
+                "claim": {
+                  "count": 15,
+                  "p50Ms": 873.1,
+                  "p99Ms": 1914.4
+                },
+                "inbox": {
+                  "count": 15,
+                  "p50Ms": 873.8,
+                  "p99Ms": 1915.8
+                }
+              },
+              "throughputOpsPerSec": 16.6,
+              "errors": {}
+            },
+            "compaction": {
+              "prunedIdentities": 917,
+              "archivedMessages": 5544,
+              "bytesBefore": 17170659,
+              "bytesAfter": 12530647
+            },
+            "loadAfterCompaction": {
+              "ops": {
+                "wait": {
+                  "count": 167,
+                  "p50Ms": 2124.2,
+                  "p99Ms": 2886.9
+                },
+                "send": {
+                  "count": 36,
+                  "p50Ms": 865.6,
+                  "p99Ms": 1139.2
+                },
+                "ack": {
+                  "count": 32,
+                  "p50Ms": 931.2,
+                  "p99Ms": 1274.7
+                },
+                "status": {
+                  "count": 19,
+                  "p50Ms": 805,
+                  "p99Ms": 1222.8
+                },
+                "claim": {
+                  "count": 18,
+                  "p50Ms": 804.8,
+                  "p99Ms": 1194.3
+                },
+                "inbox": {
+                  "count": 19,
+                  "p50Ms": 782.7,
+                  "p99Ms": 1216.3
+                }
+              },
+              "throughputOpsPerSec": 19.4,
+              "errors": {
+                "BROKER_UNAVAILABLE": 1
+              }
+            },
+            "finalStateBytes": 12552214
+          }
+        },
+        {
+          "label": "rust-relay-bench-repeat",
+          "startedAt": "2026-12-25T22:48:31.693Z",
+          "endedAt": "2026-12-25T22:48:45.154Z",
+          "durationSeconds": 13.459,
+          "peakRssMb": 22.39,
+          "loadAverageBefore": "30.65 16.05 12.91",
+          "loadAverageAfter": "28.63 16.28 13.04",
+          "raw": {
+            "agents": 1400,
+            "dbBytes": 8142848,
+            "engine": "rust-sqlite-wal",
+            "groupCommit": {
+              "count": 2000,
+              "p50Ms": 58.831,
+              "p99Ms": 134.976,
+              "throughputOpsPerSec": 7272.7
+            },
+            "ops": {
+              "ack": {
+                "count": 2000,
+                "p50Ms": 0.087,
+                "p99Ms": 10.666
+              },
+              "claim": {
+                "count": 400,
+                "p50Ms": 0.091,
+                "p99Ms": 3.001
+              },
+              "inbox": {
+                "count": 2000,
+                "p50Ms": 0.131,
+                "p99Ms": 3.075
+              },
+              "pending": {
+                "count": 400,
+                "p50Ms": 1.616,
+                "p99Ms": 33.876
+              },
+              "send": {
+                "count": 2000,
+                "p50Ms": 0.156,
+                "p99Ms": 5.616
+              }
+            },
+            "seedMessages": 9000,
+            "seedMs": 3597.9,
+            "throughputOpsPerSec": 1553.1,
+            "totalOps": 6800
+          }
+        }
+      ]
+    }
+  },
+  "sideBySide": {
+    "targets": {
+      "groupCommitOpsPerSec": 20000,
+      "mixedOpsPerSec": 10000,
+      "writeP99Ms": 0.5,
+      "pendingP99Ms": 2,
+      "cliColdStartHelpP50Ms": 4,
+      "udsRpcP50Ms": 0.1,
+      "idleDaemonRssMb": 15
+    },
+    "freshNodeBaseline": {
+      "mixedOpsPerSecBeforeCompaction": 23.4,
+      "mixedOpsPerSecAfterCompaction": 47,
+      "ops": {
+        "wait": {
+          "count": 158,
+          "p50Ms": 2110.4,
+          "p99Ms": 3502.3
+        },
+        "send": {
+          "count": 56,
+          "p50Ms": 410.1,
+          "p99Ms": 1995.8
+        },
+        "ack": {
+          "count": 52,
+          "p50Ms": 472.1,
+          "p99Ms": 2113.7
+        },
+        "status": {
+          "count": 29,
+          "p50Ms": 432.7,
+          "p99Ms": 1885.4
+        },
+        "claim": {
+          "count": 28,
+          "p50Ms": 411.7,
+          "p99Ms": 1990.1
+        },
+        "inbox": {
+          "count": 28,
+          "p50Ms": 412.1,
+          "p99Ms": 1987.9
+        }
+      },
+      "afterCompactionOps": {
+        "wait": {
+          "count": 237,
+          "p50Ms": 1150.8,
+          "p99Ms": 2111.8
+        },
+        "send": {
+          "count": 134,
+          "p50Ms": 194.9,
+          "p99Ms": 640.8
+        },
+        "ack": {
+          "count": 130,
+          "p50Ms": 223.5,
+          "p99Ms": 661.8
+        },
+        "status": {
+          "count": 68,
+          "p50Ms": 194.8,
+          "p99Ms": 639.5
+        },
+        "claim": {
+          "count": 68,
+          "p50Ms": 194.6,
+          "p99Ms": 628.2
+        },
+        "inbox": {
+          "count": 68,
+          "p50Ms": 194.7,
+          "p99Ms": 639.7
+        }
+      },
+      "errors": {},
+      "afterCompactionErrors": {
+        "fetch failed": 2
+      },
+      "peakRssMb": 611.47,
+      "durationSeconds": 38.5,
+      "measuredAt": "2026-12-25T22:17:54Z",
+      "note": "Node baseline load is the legacy broker mixed-load bench (15 s, 25 long-pollers); throughput is total ops/s over that window. Peak RSS is the whole Node bench-broker process (fixture build, in-process broker and client traffic), not a steady-state idle daemon RSS."
+    },
+    "freshV2": {
+      "relayBench": {
+        "agents": 1400,
+        "dbBytes": 8421376,
+        "engine": "rust-sqlite-wal",
+        "groupCommit": {
+          "count": 2000,
+          "p50Ms": 37.712,
+          "p99Ms": 87.918,
+          "throughputOpsPerSec": 21738.7
+        },
+        "ops": {
+          "ack": {
+            "count": 2000,
+            "p50Ms": 0.089,
+            "p99Ms": 4.395
+          },
+          "claim": {
+            "count": 400,
+            "p50Ms": 0.095,
+            "p99Ms": 0.389
+          },
+          "inbox": {
+            "count": 2000,
+            "p50Ms": 0.091,
+            "p99Ms": 0.544
+          },
+          "pending": {
+            "count": 400,
+            "p50Ms": 1.405,
+            "p99Ms": 2.786
+          },
+          "send": {
+            "count": 2000,
+            "p50Ms": 0.141,
+            "p99Ms": 0.437
+          }
+        },
+        "seedMessages": 9000,
+        "seedMs": 1709.1,
+        "throughputOpsPerSec": 4179.5,
+        "totalOps": 6800
+      },
+      "cli": {
+        "measuredAt": "2026-12-25T22:33:41.843Z",
+        "binary": "/Volumes/Hard Drive/agent-relay/target/release/agent-relay",
+        "nodeVersion": "v26.5.0",
+        "nodeHelp": {
+          "label": "v0.9 Node CLI (--help)",
+          "iterations": 50,
+          "p50Ms": 234.89,
+          "p99Ms": 1544.88
+        },
+        "rustHelp": {
+          "label": "v2.0 Rust CLI (--help)",
+          "iterations": 50,
+          "p50Ms": 43.47,
+          "p99Ms": 661.89
+        },
+        "coldStartSpeedup": 5.4,
+        "cliDirectSqlite": {
+          "send": {
+            "label": "v2.0 Rust CLI send (SQLite WAL)",
+            "iterations": 50,
+            "p50Ms": 43.75,
+            "p99Ms": 194.72
+          },
+          "inbox": {
+            "label": "v2.0 Rust CLI inbox (SQLite WAL)",
+            "iterations": 50,
+            "p50Ms": 332.45,
+            "p99Ms": 3006.76
+          },
+          "ack": {
+            "label": "v2.0 Rust CLI ack (SQLite WAL)",
+            "iterations": 50,
+            "p50Ms": 544.45,
+            "p99Ms": 4190.08
+          },
+          "agents": {
+            "label": "v2.0 Rust CLI agents (SQLite WAL)",
+            "iterations": 50,
+            "p50Ms": 414.78,
+            "p99Ms": 2602.34
+          }
+        },
+        "udsDaemonRpc": {
+          "send": {
+            "label": "v2.0 UDS RPC send",
+            "iterations": 50,
+            "p50Ms": 0.54,
+            "p99Ms": 655.58
+          },
+          "inbox": {
+            "label": "v2.0 UDS RPC inbox",
+            "iterations": 50,
+            "p50Ms": 0.48,
+            "p99Ms": 1.28
+          },
+          "ack": {
+            "label": "v2.0 UDS RPC ack",
+            "iterations": 50,
+            "p50Ms": 0.23,
+            "p99Ms": 118.37
+          },
+          "agents": {
+            "label": "v2.0 UDS RPC agents",
+            "iterations": 50,
+            "p50Ms": 0.26,
+            "p99Ms": 47.77
+          }
+        },
+        "daemonIdleRssMb": 8.88,
+        "daemonPostBenchRssMb": 10.81,
+        "daemonRssSource": "ps",
+        "daemonPidObserved": 59332
+      },
+      "gatewayDashboard": {
+        "engine": "agent-relay-v2-rust-axum",
+        "measuredAt": "2026-12-25T22:43:38.240Z",
+        "binary": "/Volumes/Hard Drive/agent-relay/target/release/agent-relay",
+        "nodeVersion": "v26.5.0",
+        "dashboardHtml": {
+          "count": 200,
+          "p50Ms": 1.968,
+          "p99Ms": 5.035
+        },
+        "apiV1Snapshot": {
+          "count": 200,
+          "p50Ms": 3.901,
+          "p99Ms": 9.369
+        },
+        "remoteRpcAuth": {
+          "count": 40,
+          "p50Ms": 2.419,
+          "p99Ms": 6.659
+        }
+      },
+      "idleDaemonRss": {
+        "benchmarkDaemon": {
+          "daemonIdleRssMb": 8.88,
+          "daemonPostBenchRssMb": 10.81,
+          "rssSource": "ps",
+          "targetMaxMb": 15,
+          "idleStatus": "met"
+        },
+        "liveInstalledDaemon": {
+          "schema": "agent-relay-live-rss/v1",
+          "measuredAt": "2026-12-25T22:47:00Z",
+          "sampleWindowStart": "2026-12-25T22:46:56Z",
+          "sourceCommand": "ps -o pid=,ppid=,rss=,vsz=,etime=,lstart=,args= -p 44612,44670,44659,44468",
+          "units": "ps RSS/VSZ are in KiB; rssMb = rssKb / 1024",
+          "liveInstalledBinary": {
+            "path": "/opt/homebrew/bin/agent-relay",
+            "version": "agent-relay 2.1.0",
+            "sha256": "bf7ce45e03f455e6cb634ef6d305bcf4889dc1431593224d7d6ee3ba82318ae6",
+            "sizeBytes": 8726112,
+            "mtimeUtc": "2026-12-25T19:58:31Z"
+          },
+          "daemonRssTargetMaxMb": 15,
+          "latestSample": {
+            "sampledAt": "2026-12-25T22:47:00Z",
+            "rows": [
+              {
+                "pid": 44612,
+                "ppid": 1,
+                "role": "live-installed-daemon-http-control",
+                "rssKb": 4224,
+                "rssMb": 4.12,
+                "vszKb": 488810784,
+                "etime": "02:47:58",
+                "lstart": "Fri Dec 25 14:59:02 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44670,
+                "ppid": 44659,
+                "role": "live-installed-daemon-portless-hub",
+                "rssKb": 6176,
+                "rssMb": 6.03,
+                "vszKb": 488814704,
+                "etime": "02:47:56",
+                "lstart": "Fri Dec 25 14:59:04 2026",
+                "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": true
+              },
+              {
+                "pid": 44468,
+                "ppid": 1,
+                "role": "npm-exec-portless-wrapper",
+                "rssKb": 6736,
+                "rssMb": 6.58,
+                "vszKb": 489744944,
+                "etime": "02:48:07",
+                "lstart": "Fri Dec 25 14:58:53 2026",
+                "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                "isAgentRelayDaemon": false
+              },
+              {
+                "pid": 44659,
+                "ppid": 44468,
+                "role": "portless-node-wrapper",
+                "rssKb": 6544,
+                "rssMb": 6.39,
+                "vszKb": 489659840,
+                "etime": "02:47:57",
+                "lstart": "Fri Dec 25 14:59:03 2026",
+                "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                "isAgentRelayDaemon": false
+              }
+            ]
+          },
+          "samples": [
+            {
+              "sampledAt": "2026-12-25T22:46:56Z",
+              "rows": [
+                {
+                  "pid": 44612,
+                  "ppid": 1,
+                  "role": "live-installed-daemon-http-control",
+                  "rssKb": 4224,
+                  "rssMb": 4.12,
+                  "vszKb": 488810784,
+                  "etime": "02:47:54",
+                  "lstart": "Fri Dec 25 14:59:02 2026",
+                  "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                  "isAgentRelayDaemon": true
+                },
+                {
+                  "pid": 44670,
+                  "ppid": 44659,
+                  "role": "live-installed-daemon-portless-hub",
+                  "rssKb": 7136,
+                  "rssMb": 6.97,
+                  "vszKb": 488814704,
+                  "etime": "02:47:52",
+                  "lstart": "Fri Dec 25 14:59:04 2026",
+                  "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                  "isAgentRelayDaemon": true
+                },
+                {
+                  "pid": 44468,
+                  "ppid": 1,
+                  "role": "npm-exec-portless-wrapper",
+                  "rssKb": 6736,
+                  "rssMb": 6.58,
+                  "vszKb": 489744944,
+                  "etime": "02:48:03",
+                  "lstart": "Fri Dec 25 14:58:53 2026",
+                  "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                  "isAgentRelayDaemon": false
+                },
+                {
+                  "pid": 44659,
+                  "ppid": 44468,
+                  "role": "portless-node-wrapper",
+                  "rssKb": 6560,
+                  "rssMb": 6.41,
+                  "vszKb": 489659840,
+                  "etime": "02:47:53",
+                  "lstart": "Fri Dec 25 14:59:03 2026",
+                  "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                  "isAgentRelayDaemon": false
+                }
+              ]
+            },
+            {
+              "sampledAt": "2026-12-25T22:46:57Z",
+              "rows": [
+                {
+                  "pid": 44612,
+                  "ppid": 1,
+                  "role": "live-installed-daemon-http-control",
+                  "rssKb": 4224,
+                  "rssMb": 4.12,
+                  "vszKb": 488810784,
+                  "etime": "02:47:55",
+                  "lstart": "Fri Dec 25 14:59:02 2026",
+                  "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                  "isAgentRelayDaemon": true
+                },
+                {
+                  "pid": 44670,
+                  "ppid": 44659,
+                  "role": "live-installed-daemon-portless-hub",
+                  "rssKb": 7136,
+                  "rssMb": 6.97,
+                  "vszKb": 488814704,
+                  "etime": "02:47:53",
+                  "lstart": "Fri Dec 25 14:59:04 2026",
+                  "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                  "isAgentRelayDaemon": true
+                },
+                {
+                  "pid": 44468,
+                  "ppid": 1,
+                  "role": "npm-exec-portless-wrapper",
+                  "rssKb": 6736,
+                  "rssMb": 6.58,
+                  "vszKb": 489744944,
+                  "etime": "02:48:04",
+                  "lstart": "Fri Dec 25 14:58:53 2026",
+                  "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                  "isAgentRelayDaemon": false
+                },
+                {
+                  "pid": 44659,
+                  "ppid": 44468,
+                  "role": "portless-node-wrapper",
+                  "rssKb": 6560,
+                  "rssMb": 6.41,
+                  "vszKb": 489659840,
+                  "etime": "02:47:54",
+                  "lstart": "Fri Dec 25 14:59:03 2026",
+                  "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                  "isAgentRelayDaemon": false
+                }
+              ]
+            },
+            {
+              "sampledAt": "2026-12-25T22:46:58Z",
+              "rows": [
+                {
+                  "pid": 44612,
+                  "ppid": 1,
+                  "role": "live-installed-daemon-http-control",
+                  "rssKb": 4224,
+                  "rssMb": 4.12,
+                  "vszKb": 488810784,
+                  "etime": "02:47:56",
+                  "lstart": "Fri Dec 25 14:59:02 2026",
+                  "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                  "isAgentRelayDaemon": true
+                },
+                {
+                  "pid": 44670,
+                  "ppid": 44659,
+                  "role": "live-installed-daemon-portless-hub",
+                  "rssKb": 6000,
+                  "rssMb": 5.86,
+                  "vszKb": 488814704,
+                  "etime": "02:47:54",
+                  "lstart": "Fri Dec 25 14:59:04 2026",
+                  "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                  "isAgentRelayDaemon": true
+                },
+                {
+                  "pid": 44468,
+                  "ppid": 1,
+                  "role": "npm-exec-portless-wrapper",
+                  "rssKb": 6736,
+                  "rssMb": 6.58,
+                  "vszKb": 489744944,
+                  "etime": "02:48:05",
+                  "lstart": "Fri Dec 25 14:58:53 2026",
+                  "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                  "isAgentRelayDaemon": false
+                },
+                {
+                  "pid": 44659,
+                  "ppid": 44468,
+                  "role": "portless-node-wrapper",
+                  "rssKb": 6544,
+                  "rssMb": 6.39,
+                  "vszKb": 489659840,
+                  "etime": "02:47:55",
+                  "lstart": "Fri Dec 25 14:59:03 2026",
+                  "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                  "isAgentRelayDaemon": false
+                }
+              ]
+            },
+            {
+              "sampledAt": "2026-12-25T22:46:59Z",
+              "rows": [
+                {
+                  "pid": 44612,
+                  "ppid": 1,
+                  "role": "live-installed-daemon-http-control",
+                  "rssKb": 4400,
+                  "rssMb": 4.3,
+                  "vszKb": 488810784,
+                  "etime": "02:47:57",
+                  "lstart": "Fri Dec 25 14:59:02 2026",
+                  "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                  "isAgentRelayDaemon": true
+                },
+                {
+                  "pid": 44670,
+                  "ppid": 44659,
+                  "role": "live-installed-daemon-portless-hub",
+                  "rssKb": 6000,
+                  "rssMb": 5.86,
+                  "vszKb": 488814704,
+                  "etime": "02:47:55",
+                  "lstart": "Fri Dec 25 14:59:04 2026",
+                  "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                  "isAgentRelayDaemon": true
+                },
+                {
+                  "pid": 44468,
+                  "ppid": 1,
+                  "role": "npm-exec-portless-wrapper",
+                  "rssKb": 6736,
+                  "rssMb": 6.58,
+                  "vszKb": 489744944,
+                  "etime": "02:48:06",
+                  "lstart": "Fri Dec 25 14:58:53 2026",
+                  "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                  "isAgentRelayDaemon": false
+                },
+                {
+                  "pid": 44659,
+                  "ppid": 44468,
+                  "role": "portless-node-wrapper",
+                  "rssKb": 6544,
+                  "rssMb": 6.39,
+                  "vszKb": 489659840,
+                  "etime": "02:47:56",
+                  "lstart": "Fri Dec 25 14:59:03 2026",
+                  "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                  "isAgentRelayDaemon": false
+                }
+              ]
+            },
+            {
+              "sampledAt": "2026-12-25T22:47:00Z",
+              "rows": [
+                {
+                  "pid": 44612,
+                  "ppid": 1,
+                  "role": "live-installed-daemon-http-control",
+                  "rssKb": 4224,
+                  "rssMb": 4.12,
+                  "vszKb": 488810784,
+                  "etime": "02:47:58",
+                  "lstart": "Fri Dec 25 14:59:02 2026",
+                  "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --http 127.0.0.1:47820 --control",
+                  "isAgentRelayDaemon": true
+                },
+                {
+                  "pid": 44670,
+                  "ppid": 44659,
+                  "role": "live-installed-daemon-portless-hub",
+                  "rssKb": 6176,
+                  "rssMb": 6.03,
+                  "vszKb": 488814704,
+                  "etime": "02:47:56",
+                  "lstart": "Fri Dec 25 14:59:04 2026",
+                  "command": "/opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                  "isAgentRelayDaemon": true
+                },
+                {
+                  "pid": 44468,
+                  "ppid": 1,
+                  "role": "npm-exec-portless-wrapper",
+                  "rssKb": 6736,
+                  "rssMb": 6.58,
+                  "vszKb": 489744944,
+                  "etime": "02:48:07",
+                  "lstart": "Fri Dec 25 14:58:53 2026",
+                  "command": "npm exec portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com             ",
+                  "isAgentRelayDaemon": false
+                },
+                {
+                  "pid": 44659,
+                  "ppid": 44468,
+                  "role": "portless-node-wrapper",
+                  "rssKb": 6544,
+                  "rssMb": 6.39,
+                  "vszKb": 489659840,
+                  "etime": "02:47:57",
+                  "lstart": "Fri Dec 25 14:59:03 2026",
+                  "command": "node /Users/sergekadjo/.npm/_npx/ae62f8a082de4b24/node_modules/.bin/portless relay /opt/homebrew/bin/agent-relay --db /Users/sergekadjo/.agent-relay/relay.db --uds /Users/sergekadjo/.agent-relay/relay.sock daemon --control --hub relay.next-notes.com",
+                  "isAgentRelayDaemon": false
+                }
+              ]
+            }
+          ],
+          "summary": {
+            "daemonProcesses": 2,
+            "daemonRssKbTotal": 10400,
+            "daemonRssMbTotal": 10.16,
+            "maxSingleDaemonRssMb": 6.03,
+            "allObservedDaemonProcessesUnder15Mb": true,
+            "note": "Includes all agent-relay daemon processes observed for the live installed binary; portless/npm Node wrappers are listed separately and are not Rust daemons. No process was killed or restarted.",
+            "targetStatus": "met",
+            "daemonRssRangeMbByPid": {
+              "44612": {
+                "pid": 44612,
+                "role": "live-installed-daemon-http-control",
+                "samplesMb": [
+                  4.12,
+                  4.12,
+                  4.12,
+                  4.3,
+                  4.12
+                ],
+                "minMb": 4.12,
+                "maxMb": 4.3,
+                "latestMb": 4.12
+              },
+              "44670": {
+                "pid": 44670,
+                "role": "live-installed-daemon-portless-hub",
+                "samplesMb": [
+                  6.97,
+                  6.97,
+                  5.86,
+                  5.86,
+                  6.03
+                ],
+                "minMb": 5.86,
+                "maxMb": 6.97,
+                "latestMb": 6.03
+              }
+            }
+          }
+        }
+      },
+      "relayBenchMeta": null,
+      "cliMeta": null,
+      "gatewayMeta": null
+    },
+    "comparison": {
+      "mixedOpsPerSec": {
+        "nodeBaselineBeforeCompaction": 23.4,
+        "nodeBaselineAfterCompaction": 47,
+        "rustRelayBench": 4179.5,
+        "nodeBaselineNote": "Legacy Node bench-broker reports mixed workload total ops/s over its 15 s window; Rust relay-bench throughputOpsPerSec is the sequential 6,800-op mixed loop average.",
+        "targetMin": 10000,
+        "status": "missed",
+        "speedupVsNodeBeforeCompaction": 178.6,
+        "speedupVsNodeAfterCompaction": 88.9
+      },
+      "writeLatencyP99Ms": {
+        "send": {
+          "node": 1995.8,
+          "rust": 0.437,
+          "targetMax": 0.5,
+          "status": "met"
+        },
+        "claim": {
+          "node": 1990.1,
+          "rust": 0.389,
+          "targetMax": 0.5,
+          "status": "met"
+        },
+        "ack": {
+          "node": 2113.7,
+          "rust": 4.395,
+          "targetMax": 0.5,
+          "status": "missed"
+        },
+        "pending": {
+          "node": null,
+          "rust": 2.786,
+          "targetMax": 2,
+          "status": "missed",
+          "nodeNote": "Legacy bench-broker does not expose a standalone pending aggregation op; the full JS scan is part of its mixed workload."
+        }
+      },
+      "cliHelp": {
+        "nodeP50Ms": 234.89,
+        "rustP50Ms": 43.47,
+        "speedup": 5.4,
+        "targetMaxMs": 4,
+        "status": "missed"
+      },
+      "idleRssMb": {
+        "nodeBaselinePeakMb": 611.47,
+        "rustBenchmarkDaemonIdleMb": 8.88,
+        "rustBenchmarkDaemonPostBenchMb": 10.81,
+        "targetMaxMb": 15,
+        "status": "met"
+      }
+    },
+    "statuses": {
+      "groupCommitOpsPerSec": {
+        "target": ">= 20000",
+        "fresh": 21738.7,
+        "status": "met"
+      },
+      "mixedOpsPerSec": {
+        "target": ">= 10000",
+        "fresh": 4179.5,
+        "status": "missed"
+      },
+      "sendP99Ms": {
+        "target": "<= 0.5",
+        "fresh": 0.437,
+        "status": "met"
+      },
+      "claimP99Ms": {
+        "target": "<= 0.5",
+        "fresh": 0.389,
+        "status": "met"
+      },
+      "ackP99Ms": {
+        "target": "<= 0.5",
+        "fresh": 4.395,
+        "status": "missed"
+      },
+      "pendingP99Ms": {
+        "target": "<= 2",
+        "fresh": 2.786,
+        "status": "missed"
+      },
+      "cliHelpP50Ms": {
+        "target": "< 4",
+        "fresh": 43.47,
+        "status": "missed"
+      },
+      "cliHelpSpeedup": {
+        "fresh": 5.4,
+        "nodeHelpP50Ms": 234.89,
+        "rustHelpP50Ms": 43.47,
+        "status": "informational"
+      },
+      "cliDirectSqliteP50Ms": {
+        "send": 43.75,
+        "inbox": 332.45,
+        "ack": 544.45,
+        "agents": 414.78,
+        "target": "spawn + 1 SQLite operation; no fixed numeric target",
+        "status": "informational"
+      },
+      "udsRpcP50Ms": {
+        "send": {
+          "fresh": 0.54,
+          "p99": 655.58,
+          "target": "< 0.1",
+          "status": "missed"
+        },
+        "inbox": {
+          "fresh": 0.48,
+          "p99": 1.28,
+          "target": "< 0.1",
+          "status": "missed"
+        },
+        "ack": {
+          "fresh": 0.23,
+          "p99": 118.37,
+          "target": "< 0.1",
+          "status": "missed"
+        },
+        "agents": {
+          "fresh": 0.26,
+          "p99": 47.77,
+          "target": "< 0.1",
+          "status": "missed"
+        }
+      },
+      "idleDaemonRssMb": {
+        "daemonIdleRssMb": 8.88,
+        "daemonPostBenchRssMb": 10.81,
+        "rssSource": "ps",
+        "targetMaxMb": 15,
+        "idleStatus": "met"
+      }
+    }
+  },
+  "historicalReference": {
+    "source": "docs/roadmaps/v2-rust-sqlite-migration.md (Target Metrics table) and CHANGELOG.md",
+    "note": "Historical solo Apple Silicon figures recorded in the roadmap/CHANGELOG. Not measurements from this run; kept for comparison only.",
+    "legacyNodeBaselineOpsPerSecApprox": 118,
+    "legacyNodeBaselineSendP99MsApprox": 170,
+    "groupCommitOpsPerSec": 73809.5,
+    "groupCommitP50Ms": 10.357,
+    "groupCommitP99Ms": 25.978,
+    "mixedOpsPerSec": 13422.7,
+    "sendP50Ms": 0.045,
+    "sendP99Ms": 0.148,
+    "claimP99Ms": 0.112,
+    "ackP50Ms": 0.026,
+    "ackP99Ms": 1.403,
+    "pendingP50Ms": 0.396,
+    "pendingP99Ms": 0.874,
+    "cliHelpNodeP50Ms": 45.83,
+    "cliHelpRustP50Ms": 4.87,
+    "cliHelpSpeedup": 9.4,
+    "cliDirectSqliteP50RangeMs": [
+      6.14,
+      6.55
+    ],
+    "udsRpcP50Ms": {
+      "agents": 0.05,
+      "ack": 0.06,
+      "inbox": 0.08,
+      "send": 0.12
+    },
+    "idleDaemonRssMb": null,
+    "linuxBenchmark": "pending CI runner"
+  }
+}
