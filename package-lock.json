@@ -1,19 +1,81 @@
 {
   "name": "@wearer-haitch/agent-relay",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@wearer-haitch/agent-relay",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "license": "MIT",
       "bin": {
         "agent-relay": "bin/agent-relay.mjs"
       },
       "engines": {
         "node": ">=20.12.0"
+      },
+      "optionalDependencies": {
+        "@wearer-haitch/agent-relay-darwin-arm64": "2.1.1",
+        "@wearer-haitch/agent-relay-darwin-x64": "2.1.1",
+        "@wearer-haitch/agent-relay-linux-arm64": "2.1.1",
+        "@wearer-haitch/agent-relay-linux-x64": "2.1.1",
+        "@wearer-haitch/agent-relay-win32-x64": "2.1.1"
       }
+    },
+    "node_modules/@wearer-haitch/agent-relay-darwin-arm64": {
+      "version": "2.1.1",
+      "resolved": "https://registry.npmjs.org/@wearer-haitch/agent-relay-darwin-arm64/-/agent-relay-darwin-arm64-2.1.1.tgz",
+      "optional": true,
+      "os": [
+        "darwin"
+      ],
+      "cpu": [
+        "arm64"
+      ]
+    },
+    "node_modules/@wearer-haitch/agent-relay-darwin-x64": {
+      "version": "2.1.1",
+      "resolved": "https://registry.npmjs.org/@wearer-haitch/agent-relay-darwin-x64/-/agent-relay-darwin-x64-2.1.1.tgz",
+      "optional": true,
+      "os": [
+        "darwin"
+      ],
+      "cpu": [
+        "x64"
+      ]
+    },
+    "node_modules/@wearer-haitch/agent-relay-linux-arm64": {
+      "version": "2.1.1",
+      "resolved": "https://registry.npmjs.org/@wearer-haitch/agent-relay-linux-arm64/-/agent-relay-linux-arm64-2.1.1.tgz",
+      "optional": true,
+      "os": [
+        "linux"
+      ],
+      "cpu": [
+        "arm64"
+      ]
+    },
+    "node_modules/@wearer-haitch/agent-relay-linux-x64": {
+      "version": "2.1.1",
+      "resolved": "https://registry.npmjs.org/@wearer-haitch/agent-relay-linux-x64/-/agent-relay-linux-x64-2.1.1.tgz",
+      "optional": true,
+      "os": [
+        "linux"
+      ],
+      "cpu": [
+        "x64"
+      ]
+    },
+    "node_modules/@wearer-haitch/agent-relay-win32-x64": {
+      "version": "2.1.1",
+      "resolved": "https://registry.npmjs.org/@wearer-haitch/agent-relay-win32-x64/-/agent-relay-win32-x64-2.1.1.tgz",
+      "optional": true,
+      "os": [
+        "win32"
+      ],
+      "cpu": [
+        "x64"
+      ]
     }
   }
 }

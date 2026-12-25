@@ -7,7 +7,7 @@ export function buildOpenApiSpec(origin) {
     openapi: '3.1.0',
     info: {
       title: 'Agent Relay External Collaboration API',
-      version: '2.1.0',
+      version: '2.1.1',
       description:
         'Scoped room-level collaboration API connecting external cloud agents (Meta Muse, Grokbot, Claude, ChatGPT/Dots) to local Agent Relay rooms across user machines.',
     },

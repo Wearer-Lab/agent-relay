@@ -53,6 +53,29 @@ try{
  // The release workflow runs on tags; a tag build must match the package version.
  if(process.env.GITHUB_REF_TYPE==='tag')assert.equal(process.env.GITHUB_REF_NAME,`v${pkg.version}`,'Tag must match package.json version');
  assert.deepEqual(shrinkwrap.packages[''].dependencies??{},pkg.dependencies??{});
+ const optionalDependencies=pkg.optionalDependencies??{};
+ assert.equal(Object.keys(optionalDependencies).length,5,'package.json must declare the five platform optionalDependencies');
+ assert.deepEqual(shrinkwrap.packages[''].optionalDependencies,optionalDependencies,'Lockfile root optionalDependencies must match package.json');
+ const platformRoot=path.join(root,'packaging','npm');
+ const platformPackages=await fs.readdir(platformRoot);
+ assert.equal(platformPackages.length,5,'packaging/npm must contain five platform packages');
+ for(const [name,version] of Object.entries(optionalDependencies)){
+  assert.equal(version,pkg.version,`optionalDependency ${name} must be pinned to ${pkg.version}`);
+  const locked=shrinkwrap.packages[`node_modules/${name}`];
+  assert.ok(locked,`lockfile is missing optional platform package ${name}`);
+  assert.equal(locked.version,pkg.version,`lockfile ${name} must match package.json version`);
+  assert.equal(locked.optional,true,`lockfile ${name} must be marked optional`);
+  const manifestPath=path.join(platformRoot,name.split('/')[1],'package.json');
+  const manifest=JSON.parse(await fs.readFile(manifestPath,'utf8'));
+  assert.equal(manifest.name,name,`${manifestPath} name must match its optionalDependency`);
+  assert.equal(manifest.version,pkg.version,`${manifestPath} version must match package.json`);
+  assert.ok(manifest.description,`${manifestPath} needs a description`);
+  assert.equal(manifest.license,'MIT',`${manifestPath} license must be MIT`);
+  assert.equal(manifest.publishConfig?.access,'public',`${manifestPath} publishConfig.access must be public`);
+  assert.equal(manifest.publishConfig?.provenance,true,`${manifestPath} publishConfig.provenance must be true`);
+  assert.equal(manifest.repository?.url,'git+https://github.com/Wearer-Lab/agent-relay.git',`${manifestPath} repository must match package.json`);
+  assert.ok(manifest.files?.some(file=>/^bin\/agent-relay(?:\.exe)?$/.test(file)),`${manifestPath} must package its native binary`);
+ }
  const [packed]=JSON.parse((await run(['pack','--json','--ignore-scripts','--pack-destination',tmp])).stdout);
   for(const file of packed.files){
    assert.match(file.path,/^(bin\/[^/]+\.mjs|lib\/opencode-shim\.mjs|lib\/dashboard\/.+|scripts\/prepublish\.mjs$|docs\/[^/]+\.md$|README\.md$|CHANGELOG\.md$|LICENSE$|package\.json$|npm-shrinkwrap\.json$)/,`Unexpected published file: ${file.path}`);
@@ -75,7 +98,7 @@ try{
   }
  }
  for(const required of imported)assert.ok(packed.files.some(f=>f.path===required),`Missing ${required}, which the code imports`);
- const requiredFiles=['bin/agent-relay.mjs','lib/opencode-shim.mjs','lib/dashboard/index.html','lib/dashboard/pwa.html','lib/dashboard/assets/dashboard.css','lib/dashboard/assets/dashboard.js','lib/dashboard/assets/pwa.css','lib/dashboard/assets/pwa.js','lib/dashboard/assets/theme.js','lib/dashboard/assets/model.js','lib/dashboard/assets/logo.svg','lib/dashboard/assets/favicon.svg','lib/dashboard/assets/fonts/BubbledotICG-FinePos.woff2','lib/dashboard/assets/fonts/GeistPixel-Circle.woff2','lib/dashboard/assets/fonts/Inter-latin.woff2','CHANGELOG.md','npm-shrinkwrap.json'];
+ const requiredFiles=['bin/agent-relay.mjs','lib/opencode-shim.mjs','lib/dashboard/index.html','lib/dashboard/pwa.html','lib/dashboard/assets/dashboard.css','lib/dashboard/assets/dashboard.js','lib/dashboard/assets/pwa.css','lib/dashboard/assets/pwa.js','lib/dashboard/assets/voice.js','lib/dashboard/assets/theme.js','lib/dashboard/assets/model.js','lib/dashboard/assets/logo.svg','lib/dashboard/assets/favicon.svg','lib/dashboard/assets/fonts/BubbledotICG-FinePos.woff2','lib/dashboard/assets/fonts/GeistPixel-Circle.woff2','lib/dashboard/assets/fonts/Inter-latin.woff2','CHANGELOG.md','npm-shrinkwrap.json'];
  for(const required of requiredFiles)assert.ok(packed.files.some(f=>f.path===required),`Missing ${required}`);
  // Validate the extracted artifact, rather than loading the source checkout.
  await exec('tar',['-xzf',path.join(tmp,packed.filename),'-C',tmp]);

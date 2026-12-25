@@ -1,6 +1,6 @@
 {
   "name": "@wearer-haitch/agent-relay-darwin-x64",
-  "version": "2.0.0",
+  "version": "2.1.1",
   "description": "Prebuilt native Rust binary for @wearer-haitch/agent-relay (darwin-x64)",
   "license": "MIT",
   "os": [
@@ -14,6 +14,15 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/Wearer-Lab/agent-relay.git"
+    "url": "git+https://github.com/Wearer-Lab/agent-relay.git"
+  },
+  "homepage": "https://relay.next-notes.com/",
+  "bugs": {
+    "url": "https://github.com/Wearer-Lab/agent-relay/issues"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/",
+    "provenance": true
   }
 }

@@ -4,6 +4,17 @@ All notable changes to `@wearer-haitch/agent-relay` are recorded here. The forma
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-25
+
+### Added
+
+- **Platform npm binary packages (`optionalDependencies`)**: `@wearer-haitch/agent-relay` now pins five platform packages (`@wearer-haitch/agent-relay-{darwin-arm64,darwin-x64,linux-arm64,linux-x64,win32-x64}`) that carry the stripped native Rust binary for each target. `scripts/gen-platform-packages.mjs` reads the version from the root `package.json` and generates public/provenance publish metadata for every package. `release-v2.yml` stages each built binary into its package with executable permissions and publishes the platform packages before `release.yml` publishes the root package, skipping versions already on npm so reruns are safe.
+- **Release packaging documentation and validation**: `docs/publishing.md` now documents platform-package release order, the one-time npm trusted-publisher setup for the five new packages, and the manual fallback. Release automation validates the tag against `package.json` and `Cargo.toml`, regenerates the platform manifests, and uses the `npm` environment with `id-token: write` for trusted publishing and provenance.
+
+### Fixed
+
+- **Production hardening since 2.1.0**: Searchable room switcher, universal copy buttons, and hold-to-record voice dictation across the dashboard, PWA, and site; enriched `/health` plus `POST /api/v1/shutdown`, `~/.agent-relay/daemon.pid`, `agent-relay stop`, automatic stale-daemon replacement, and `--restart`; single-step cloud login and daemon token rotation; diff-only `rooms_sync` with quota backoff and quieter default daemon logging; and updated site/skills metadata for 2.1.1.
+
 ## [2.1.0] - 2026-12-25
 
 ### Added
@@ -266,7 +277,8 @@ The room on the machine where this was built held 4,016 pending deliveries befor
 - Last-seen presence, `agents --active`, and explicit `leave`.
 - Message summaries and durable attachments verified by SHA-256 on `fetch`.
 
-[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/Wearer-Lab/agent-relay/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.1.1
 [2.1.0]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.1.0
 [2.0.4]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.4
 [2.0.3]: https://github.com/Wearer-Lab/agent-relay/releases/tag/v2.0.3

@@ -20,7 +20,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     environment: npm
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
@@ -65,6 +65,34 @@ jobs:
             if [[ "$version" == *-* ]]; then echo "NPM_TAG=next"; echo "PRERELEASE=--prerelease"
             else echo "NPM_TAG=latest"; echo "PRERELEASE="; fi
           } >> "$GITHUB_ENV"
+      # Platform packages are published by release-v2.yml. Wait until every
+      # optionalDependency for this version exists before npm ci, tests, pack
+      # and root publish, so installs never resolve a missing native binary
+      # package and the launcher can resolve the matching binary during checks.
+      - name: Wait for platform packages to be published first
+        shell: bash
+        run: |
+          packages="$(node -e "for (const name of Object.keys(require('./package.json').optionalDependencies ?? {})) console.log(name)")"
+          if [ -z "$packages" ]; then
+            echo "No platform optionalDependencies declared; nothing to wait for."
+            exit 0
+          fi
+          for attempt in $(seq 1 60); do
+            pending=0
+            for name in $packages; do
+              if ! npm view "$name@$VERSION" version >/dev/null 2>&1; then
+                echo "Waiting for $name@$VERSION (attempt $attempt/60)..."
+                pending=1
+              fi
+            done
+            if [ "$pending" -eq 0 ]; then
+              echo "All platform packages for $VERSION are on npm."
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::Platform packages for $VERSION were not all published within 30 minutes. Re-run release-v2.yml, then re-run this workflow."
+          exit 1
       - run: npm ci --ignore-scripts --no-audit --no-fund
       # The suite runs twice on a failure: a busy runner can make a good test
       # fail, and a release should not be blocked by that.
@@ -105,9 +133,12 @@ jobs:
           done
           echo "::error::npm does not list $VERSION after 5 minutes; re-run this job to create the release"; exit 1
       - name: Create or update the GitHub release
+        shell: bash
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ARCHIVE" --clobber
           else
-            gh release create "$TAG" "$ARCHIVE" --title "$TAG" --generate-notes --verify-tag $PRERELEASE
+            gh release create "$TAG" "$ARCHIVE" --title "$TAG" --generate-notes --verify-tag $PRERELEASE || \
+              gh release view "$TAG" >/dev/null 2>&1 || exit 1
+            gh release upload "$TAG" "$ARCHIVE" --clobber
           fi

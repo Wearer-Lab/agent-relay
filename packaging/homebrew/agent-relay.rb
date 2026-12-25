@@ -1,6 +1,6 @@
 class AgentRelay < Formula
   desc "Agent Relay v2 — Rust + SQLite WAL + UDS/WS multi-agent coordination daemon"
-  version "2.0.0"
+  version "2.1.1"
   license "MIT"
 
   def install

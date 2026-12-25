@@ -1599,7 +1599,7 @@ export class HubDO {
           capabilities: { tools: { listChanged: false } },
           serverInfo: {
             name: 'agent-relay-external-gateway',
-            version: '2.1.0',
+            version: '2.1.1',
           },
         }),
         { status: 200, headers: baseHeaders },
