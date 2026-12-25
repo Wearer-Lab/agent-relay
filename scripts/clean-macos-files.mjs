@@ -7,11 +7,12 @@
 //   node scripts/clean-macos-files.mjs --dry-run  # list them, delete nothing
 //   node scripts/clean-macos-files.mjs <dir>      # clean another directory
 //
-// Only files are removed, never directories, and symbolic links are not followed.
-// macOS writes them again when it touches the files, so rerun this before tests
-// or a deploy from a drive that is not APFS.
+// Only untracked files are removed, never directories, and symbolic links are
+// not followed. macOS writes them again when it touches the files, so rerun
+// this before tests or a deploy from a drive that is not APFS.
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
 const args = process.argv.slice(2);
@@ -19,6 +20,15 @@ const dryRun = args.includes('--dry-run');
 const root = path.resolve(args.find(arg => !arg.startsWith('--')) ?? fileURLToPath(new URL('../', import.meta.url)));
 
 export const isMacJunk = name => name === '.DS_Store' || name.startsWith('._');
+
+function trackedPaths(dir) {
+  const top = spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], {encoding: 'utf8'});
+  if (top.status !== 0) return new Set();
+  const topLevel = top.stdout.trim();
+  const listed = spawnSync('git', ['-C', topLevel, 'ls-files', '-z'], {encoding: 'utf8'});
+  if (listed.status !== 0) return new Set();
+  return new Set(listed.stdout.split('\0').filter(Boolean).map(file => path.resolve(topLevel, file)));
+}
 
 async function* walk(dir) {
   let entries;
@@ -35,10 +45,19 @@ async function* walk(dir) {
   }
 }
 
+const tracked = trackedPaths(root);
 let count = 0;
+let skippedTracked = 0;
 for await (const file of walk(root)) {
+  if (tracked.has(path.resolve(file))) {
+    skippedTracked += 1;
+    continue;
+  }
   if (dryRun) console.log(path.relative(root, file));
   else await fs.rm(file, {force: true});
   count++;
+}
+if (skippedTracked > 0) {
+  console.log(`Skipped ${skippedTracked} tracked macOS-named file${skippedTracked === 1 ? '' : 's'} under ${root}`);
 }
 console.log(`${dryRun ? 'Would delete' : 'Deleted'} ${count} macOS hidden file${count === 1 ? '' : 's'} under ${root}`);

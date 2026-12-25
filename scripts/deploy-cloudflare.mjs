@@ -1,8 +1,16 @@
 #!/usr/bin/env node
 // Deploys site/ + worker/index.mjs to Cloudflare Workers using local Wrangler auth.
-// Invoked automatically by .githooks/pre-push on pushes to main, or manually via:
+//
+// Canonical production path: local `git push origin main` invokes this once via
+// .githooks/pre-push (enable with `npm run hooks:install`). The GitHub Actions
+// Cloudflare workflow validates on push and does not deploy, so a push cannot
+// trigger two deploys. Wrangler is retained for now; `cf` 1.0 migration is
+// deferred (no cf config files).
+//
+// Manual runs are for explicit recovery or verification (avoid running a real
+// deploy and then pushing the same commit):
+//   node scripts/deploy-cloudflare.mjs --dry-run
 //   npm run deploy:site
-//   node scripts/deploy-cloudflare.mjs [--dry-run]
 import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -17,8 +25,16 @@ if (process.env.SKIP_CLOUDFLARE_DEPLOY === '1' || process.env.SKIP_CLOUDFLARE_DE
   process.exit(0);
 }
 
+// Never remove a path git tracks, even if someone force-added a ._* file.
+const trackedFiles = (() => {
+  const listed = spawnSync('git', ['ls-files', '-z', '--', 'site', 'worker'], {cwd: root, encoding: 'utf8'});
+  if (listed.status !== 0 || typeof listed.stdout !== 'string') return new Set();
+  return new Set(listed.stdout.split('\0').filter(Boolean).map(file => path.resolve(root, file)));
+})();
+
 async function cleanAppleDouble(dir) {
   let removed = 0;
+  let skippedTracked = 0;
   async function walk(current) {
     let entries;
     try {
@@ -28,16 +44,20 @@ async function cleanAppleDouble(dir) {
     }
     for (const entry of entries) {
       const full = path.join(current, entry.name);
-      if (entry.name.startsWith('._')) {
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile() && entry.name.startsWith('._')) {
+        if (trackedFiles.has(path.resolve(full))) {
+          skippedTracked += 1;
+          continue;
+        }
         await fs.rm(full, {force: true});
         removed += 1;
-      } else if (entry.isDirectory()) {
-        await walk(full);
       }
     }
   }
   await walk(dir);
-  return removed;
+  return {removed, skippedTracked};
 }
 
 function run(cmd, cmdArgs, label) {
@@ -56,9 +76,18 @@ function run(cmd, cmdArgs, label) {
   }
 }
 
-const cleaned = await cleanAppleDouble(path.join(root, 'site'));
-if (cleaned > 0) {
-  console.log(`[cloudflare] Cleaned ${cleaned} macOS AppleDouble (._*) file(s) from site/.`);
+let cleaned = 0;
+let skippedTracked = 0;
+for (const area of ['site', 'worker']) {
+  const result = await cleanAppleDouble(path.join(root, area));
+  cleaned += result.removed;
+  skippedTracked += result.skippedTracked;
+  if (result.removed > 0) {
+    console.log(`[cloudflare] Cleaned ${result.removed} macOS AppleDouble (._*) file(s) from ${area}/.`);
+  }
+}
+if (skippedTracked > 0) {
+  console.log(`[cloudflare] Skipped ${skippedTracked} tracked macOS-named file(s) in deployed areas.`);
 }
 
 console.log('[cloudflare] Validating worker syntax and site tests...');

@@ -1,24 +1,32 @@
 name: Cloudflare
-# Publishes site/ to Cloudflare Workers static assets at https://relay.next-notes.com.
-# It runs in parallel with the GitHub Pages workflow: both read the same site/ directory,
-# and the Cloudflare copy is the canonical one.
+# Production Cloudflare Workers deployment for site/ + worker/index.mjs
+# (https://relay.next-notes.com) has ONE canonical path:
+#   local `git push origin main` -> .githooks/pre-push -> scripts/deploy-cloudflare.mjs
+# (enable once with `npm run hooks:install`; uses local Wrangler auth).
+#
+# This workflow is validation-only on push and never deploys there, so a push
+# cannot trigger two deploys even when CLOUDFLARE_API_TOKEN is configured.
+# Workflow_dispatch is an explicit manual fallback: set deploy=true (requires
+# CLOUDFLARE_API_TOKEN + CLOUDFLARE_ACCOUNT_ID repository secrets).
 on:
   push:
     branches: [main]
-    paths: ['site/**', 'worker/**', 'wrangler.jsonc', '.github/workflows/cloudflare.yml']
+    paths: ['site/**', 'worker/**', 'wrangler.jsonc', 'wrangler.team.jsonc', '.github/workflows/cloudflare.yml']
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Deploy to Cloudflare Workers (manual CI fallback; normal deploys run in the local pre-push hook)'
+        type: boolean
+        default: false
 concurrency:
   group: cloudflare-deploy
   cancel-in-progress: false
 permissions:
   contents: read
 jobs:
-  deploy:
+  validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -32,19 +40,29 @@ jobs:
           node --check worker/team-worker.mjs
           node --check worker/room-do.mjs
           node --test test/site.test.mjs
+  deploy:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy == true }}
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
       - name: Deploy the site
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::warning::No Cloudflare credentials in this repository, so nothing was deployed. The site at https://relay.next-notes.com still serves the last manual publish."
-            echo "Add them as repository secrets to publish on every push:"
-            echo "  CLOUDFLARE_API_TOKEN  an API token with Workers Scripts:Edit, Workers Routes:Edit and DNS:Edit for next-notes.com"
-            echo "  CLOUDFLARE_ACCOUNT_ID  d534728dd8656056d2feef1bf282724d"
-            echo "Until then, publish with: npx wrangler@4 deploy"
-            exit 0
+            echo "::error::Manual Cloudflare deploy requested but CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID repository secret is missing."
+            exit 1
           fi
           npx --yes wrangler@4 deploy
       - name: The custom domain answers
-        if: ${{ env.CLOUDFLARE_API_TOKEN != '' }}
         run: |
           for i in 1 2 3 4 5 6 7 8 9 10; do
             if curl --fail --silent --show-error --max-time 20 https://relay.next-notes.com/ > /dev/null; then

@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Canonical Cloudflare production deploy path: pushing main with this hook
+# installed (`npm run hooks:install`) runs scripts/deploy-cloudflare.mjs once
+# with the local Wrangler login. .github/workflows/cloudflare.yml validates on
+# push and never deploys there, so one push cannot deploy twice.
+#
+# macOS on external/network drives creates AppleDouble (._*) files beside real
+# files, including .git/objects/pack/._*, where they cause "non-monotonic
+# index" git warnings and break deploys. Clean them before deploy/push; the
+# cleaner skips tracked paths and ._* is ignored by .gitignore.
+GIT_PACK_DIR="$(git rev-parse --git-path objects/pack 2>/dev/null || printf '%s' .git/objects/pack)"
+rm -f "$GIT_PACK_DIR"/._* 2>/dev/null || true
+node scripts/clean-macos-files.mjs
+
 if [ "${SKIP_CLOUDFLARE_DEPLOY:-0}" = "1" ] || [ "${CI:-false}" = "true" ]; then
   exit 0
 fi
