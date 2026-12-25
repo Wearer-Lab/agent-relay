@@ -24,6 +24,8 @@ test('dashboard requires its own read-only token and trusted origin; refuses wri
  assert.equal((await h.request('/api/v1/projects',{headers:{authorization:''}})).status,401);
  assert.equal((await h.request('/api/v1/projects',{headers:{host:'attacker.example'}})).status,403);
  assert.equal((await h.request('/api/v1/projects',{headers:{origin:'https://attacker.example'}})).status,403);
+ assert.equal((await h.request('/api/v1/projects',{headers:{host:'relay.localhost:1234',origin:'http://relay.localhost:1234'}})).status,200);
+ assert.equal((await h.request('/api/v1/projects',{headers:{host:'relay.localhost',origin:'https://relay.localhost'}})).status,200);
  assert.equal((await h.request('/api/v1/snapshot',{method:'POST'})).status,405);
  assert.equal((await h.request('/api/v1/snapshot?project=%2Fprivate%2Funregistered')).status,404);assert.deepEqual(h.calls,[]);
  const projects=await h.request('/api/v1/projects');assert.equal(projects.status,200);assert.equal(JSON.parse(projects.body).rooms.length,2);

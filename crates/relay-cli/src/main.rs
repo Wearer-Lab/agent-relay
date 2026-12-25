@@ -54,6 +54,42 @@ fn default_uds_path() -> PathBuf {
     }
 }
 
+fn default_http_addr() -> SocketAddr {
+    if let Ok(raw) = std::env::var("AGENT_RELAY_HTTP") {
+        if let Ok(addr) = raw.trim().parse::<SocketAddr>() {
+            return addr;
+        }
+    }
+    if let Ok(port_str) = std::env::var("PORT") {
+        if let Ok(port) = port_str.trim().parse::<u16>() {
+            return SocketAddr::from(([127, 0, 0, 1], port));
+        }
+    }
+    SocketAddr::from(([127, 0, 0, 1], 47820))
+}
+
+fn friendly_local_origin(http: SocketAddr) -> String {
+    if let Some(url) = std::env::var("AGENT_RELAY_LOCAL_URL")
+        .ok()
+        .or_else(|| std::env::var("PORTLESS_URL").ok())
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+    {
+        return url;
+    }
+    let alias = std::env::var("AGENT_RELAY_LOCAL_HOST")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "relay.localhost".to_string());
+    let scheme = "http";
+    if http.port() == 80 {
+        format!("{scheme}://{alias}")
+    } else {
+        format!("{scheme}://{alias}:{}", http.port())
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "agent-relay",
@@ -93,7 +129,7 @@ struct Cli {
 enum Commands {
     /// Start the unified UDS + HTTP/WS + Embedded Dashboard + PWA daemon
     Daemon {
-        #[arg(long, default_value = "127.0.0.1:47820")]
+        #[arg(long, default_value_t = default_http_addr())]
         http: SocketAddr,
         /// Enable opt-in interactive Command Center controls
         #[arg(long, default_value_t = false)]
@@ -283,7 +319,7 @@ enum Commands {
     },
     /// Start the embedded Dashboard + PWA HTTP/WS server
     Dashboard {
-        #[arg(long, default_value = "127.0.0.1:47820")]
+        #[arg(long, default_value_t = default_http_addr())]
         http: SocketAddr,
         #[arg(long, default_value_t = false)]
         control: bool,
@@ -1006,13 +1042,15 @@ async fn main() -> anyhow::Result<()> {
                 });
             if let Some(fut) = already_running {
                 if fut.await {
+                    let friendly = friendly_local_origin(http);
                     let dash_url = match std::env::var("AGENT_RELAY_DASHBOARD_SECRET").ok() {
-                        Some(secret) if !secret.is_empty() => format!("{origin}/#{secret}"),
-                        _ => format!("{origin}/"),
+                        Some(secret) if !secret.is_empty() => format!("{friendly}/#{secret}"),
+                        _ => format!("{friendly}/"),
                     };
                     println!("Agent Relay dashboard is already running:");
                     println!("  Dashboard: {dash_url}");
-                    println!("  PWA:       {origin}/pwa");
+                    println!("  PWA:       {friendly}/pwa");
+                    println!("  Loopback:  {origin}/");
                     return Ok(());
                 }
             }

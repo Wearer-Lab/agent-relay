@@ -2545,8 +2545,27 @@ pub async fn run_daemon(
 
     let app = build_router(state);
     let scheme = "http";
-    eprintln!("Agent Relay listening on {scheme}://{http_addr}/ (PWA: {scheme}://{http_addr}/pwa, control={control_mode})");
-    info!("HTTP/WS daemon listening on {scheme}://{http_addr} (control_mode={control_mode})");
+    let display_origin = std::env::var("AGENT_RELAY_LOCAL_URL")
+        .ok()
+        .or_else(|| std::env::var("PORTLESS_URL").ok())
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let alias = std::env::var("AGENT_RELAY_LOCAL_HOST")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "relay.localhost".to_string());
+            if http_addr.port() == 80 {
+                format!("{scheme}://{alias}")
+            } else {
+                format!("{scheme}://{alias}:{}", http_addr.port())
+            }
+        });
+    eprintln!(
+        "Agent Relay listening on {display_origin}/ (PWA: {display_origin}/pwa, loopback: {scheme}://{http_addr}/, control={control_mode})"
+    );
+    info!("HTTP/WS daemon listening on {scheme}://{http_addr} (alias={display_origin}, control_mode={control_mode})");
     axum::serve(listener, app).await?;
     Ok(())
 }
