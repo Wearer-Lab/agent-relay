@@ -22,7 +22,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
-    "cross-spawn": "7.1.2",
+    "cross-spawn": "8.0.0",
     "immer": "11.2.9",
     "jsonc-parser": "3.3.1",
     "smol-toml": "1.9.1",
