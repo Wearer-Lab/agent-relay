@@ -17,6 +17,7 @@ import {
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
   sanitizeRoomAlias,
+  sha256Hex,
   validateRedirectUri,
 } from './hub-auth.mjs';
 import { buildOpenApiSpec } from './hub-openapi.mjs';
@@ -485,13 +486,33 @@ async function handleCloudApi(request, url, env) {
 
   if (sub === '/daemon-token' && request.method === 'POST') {
     const daemonToken = generateTenantToken('ar_dm', sess.tenantId);
+    if (env?.HUB_DO) {
+      try {
+        const tokenHash = await sha256Hex(daemonToken);
+        const stub = env.HUB_DO.get(env.HUB_DO.idFromName(`u:${sess.tenantId}`));
+        await stub.fetch(
+          new Request(`${origin}/cloud/daemon-tokens/register`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-tenant-id': sess.tenantId,
+              'x-cloud-user': sess.login || sess.tenantId,
+              'x-cloud-auth': 'session',
+            },
+            body: JSON.stringify({ token_hash: tokenHash }),
+          }),
+        );
+      } catch {
+        // Non-fatal: first-connect TOFU still works
+      }
+    }
     return Response.json(
       {
         ok: true,
         tenantId: sess.tenantId,
         daemon_token: daemonToken,
         cli_login: `agent-relay login --hub ${url.host} --token ${daemonToken}`,
-        cli_daemon: `agent-relay daemon --control --hub ${url.host}`,
+        cli_daemon: `agent-relay dashboard --control --hub ${url.host}`,
       },
       { headers: { 'cache-control': 'no-store' } },
     );
@@ -765,11 +786,14 @@ export default {
         const headers = new Headers(clonedRequest.headers);
         headers.set('x-tenant-id', tenantId);
         const hasBody = clonedRequest.method !== 'GET' && clonedRequest.method !== 'HEAD';
-        const forwarded = new Request(clonedRequest.url, {
-          method: clonedRequest.method,
-          headers,
-          ...(hasBody ? { body: clonedRequest.body, duplex: 'half' } : {}),
-        });
+        const forwarded = hasBody
+          ? new Request(clonedRequest.url, {
+              method: clonedRequest.method,
+              headers,
+              body: clonedRequest.body,
+              duplex: 'half',
+            })
+          : new Request(clonedRequest, { headers });
         const stub = env.HUB_DO.get(env.HUB_DO.idFromName(hubName));
         return await stub.fetch(forwarded);
       } catch (err) {

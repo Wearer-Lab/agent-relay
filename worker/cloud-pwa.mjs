@@ -171,7 +171,7 @@ ul.pts { margin: 0; padding: 0 0 0 18px; color: var(--muted); font-size: 13px; d
         <p>Keep every room, message, and claim strictly on <code>127.0.0.1</code> in your local SQLite WAL database. No login or cloud needed.</p>
         <pre class="cmd">npx @wearer-haitch/agent-relay@latest dashboard</pre>
         <p style="font-size:13px;color:var(--muted)">Or link your local machine to your Cloud Workspace later:</p>
-        <pre class="cmd">agent-relay daemon --control --hub ${esc(new URL(origin).host)}</pre>
+        <pre class="cmd">agent-relay dashboard --control --hub ${esc(new URL(origin).host)}</pre>
         <a class="cta alt" href="/start/">Read full local install guide →</a>
       </section>
     </div>
@@ -679,9 +679,9 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
         <p style="margin:0 0 12px;color:var(--muted);font-size:13.5px">Your local Rust daemon connects outbound to <code>${esc(host)}</code> with zero inbound ports and zero firewall changes. Solo rooms stay 100% in your local SQLite WAL database.</p>
         <button id="mintDaemonBtn" type="button" class="btn-primary">Generate Daemon Token &amp; CLI Commands</button>
         <div id="daemonTokenBox" style="margin-top:14px" hidden>
-          <span class="g-label">Step A · Save your tenant-bound login</span>
+          <span class="g-label">Step A · Save token and connect your local daemon automatically</span>
           <pre class="cmd" id="cliLoginCmd"></pre>
-          <span class="g-label" style="display:block;margin-top:10px">Step B · Start your local daemon connected to Cloud</span>
+          <span class="g-label" style="display:block;margin-top:10px">Step B (optional) · Restart or open local dashboard connected to Cloud</span>
           <pre class="cmd" id="cliDaemonCmd"></pre>
         </div>
       </section>
@@ -1212,6 +1212,12 @@ h2::before { content: ''; width: 7px; height: 7px; border-radius: 2px; backgroun
   attachCmdCopyButtons();
   showView(location.hash.slice(1) || 'overview');
   loadOverview();
+  setInterval(() => {
+    if (document.hidden) return;
+    if (location.hash === '#connect' || location.hash === '#overview' || !location.hash) {
+      loadOverview();
+    }
+  }, 5000);
 })();
 </script>
 </body>

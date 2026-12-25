@@ -48,6 +48,27 @@ struct TokenBucket {
 }
 
 #[derive(Clone)]
+pub struct DaemonRuntimeInfo {
+    pub pid: u32,
+    pub portless: bool,
+    pub display_origin: String,
+    pub loopback: String,
+    pub hub_status: Option<Arc<hub_bridge::HubBridgeStatus>>,
+}
+
+impl Default for DaemonRuntimeInfo {
+    fn default() -> Self {
+        Self {
+            pid: std::process::id(),
+            portless: false,
+            display_origin: "http://relay.localhost:47820".to_string(),
+            loopback: "http://127.0.0.1:47820".to_string(),
+            hub_status: None,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct DaemonState {
     pub store: RelayStore,
     pub group_commit: Option<GroupCommitWriter>,
@@ -70,6 +91,8 @@ pub struct DaemonState {
     pub dashboard_secret: Option<String>,
     pub cf_access_client_id: Option<String>,
     pub cf_access_client_secret: Option<String>,
+    pub runtime: DaemonRuntimeInfo,
+    pub shutdown_notify: Arc<tokio::sync::Notify>,
 }
 
 impl DaemonState {
@@ -90,6 +113,8 @@ impl DaemonState {
             dashboard_secret: std::env::var("AGENT_RELAY_DASHBOARD_SECRET").ok(),
             cf_access_client_id: std::env::var("AGENT_RELAY_CF_ACCESS_CLIENT_ID").ok(),
             cf_access_client_secret: std::env::var("AGENT_RELAY_CF_ACCESS_CLIENT_SECRET").ok(),
+            runtime: DaemonRuntimeInfo::default(),
+            shutdown_notify: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -100,6 +125,11 @@ impl DaemonState {
 
     pub fn with_control_mode(mut self, enabled: bool) -> Self {
         self.control_mode = enabled;
+        self
+    }
+
+    pub fn with_runtime_info(mut self, runtime: DaemonRuntimeInfo) -> Self {
+        self.runtime = runtime;
         self
     }
 
@@ -1342,8 +1372,51 @@ fn err_resp(code: &str, message: &str) -> RpcResponse {
     }
 }
 
-async fn health() -> impl IntoResponse {
-    Json(json!({ "ok": true, "engine": "agent-relay-v2-rust", "storage": "sqlite-wal" }))
+async fn health(State(state): State<DaemonState>) -> impl IntoResponse {
+    let (hub, hub_connected, hub_error, machine_id) = match &state.runtime.hub_status {
+        Some(st) => (
+            Some(st.hub_url.clone()),
+            st.is_connected(),
+            st.last_error(),
+            Some(st.machine_id.clone()),
+        ),
+        None => (None, false, None, None),
+    };
+    Json(json!({
+        "ok": true,
+        "engine": "agent-relay-v2-rust",
+        "storage": "sqlite-wal",
+        "pid": state.runtime.pid,
+        "control": state.control_mode,
+        "portless": state.runtime.portless,
+        "displayUrl": state.runtime.display_origin,
+        "loopback": state.runtime.loopback,
+        "hub": hub,
+        "machineId": machine_id,
+        "hubConnected": hub_connected,
+        "hubError": hub_error
+    }))
+}
+
+async fn api_shutdown(
+    State(state): State<DaemonState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !check_dashboard_auth(&state, &headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        );
+    }
+    let notify = state.shutdown_notify.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        notify.notify_one();
+    });
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "stopping": true, "pid": state.runtime.pid })),
+    )
 }
 
 fn serve_embedded_asset(path: &str, headers: &HeaderMap) -> Response<Body> {
@@ -2289,6 +2362,7 @@ pub fn build_router(state: DaemonState) -> Router {
         .route("/sw.js", get(sw_js))
         // Health & REST API v1
         .route("/health", get(health))
+        .route("/api/v1/shutdown", post(api_shutdown))
         .route("/api/v1/overview", get(api_overview))
         .route("/api/v1/captains", get(api_captains))
         .route("/api/v1/roadmap", get(api_roadmap))
@@ -2481,22 +2555,73 @@ pub async fn run_daemon(
     http_addr: SocketAddr,
     control_mode: bool,
 ) -> anyhow::Result<()> {
+    run_daemon_with_hub(db_path, uds_path, http_addr, control_mode, None).await
+}
+
+pub async fn run_daemon_with_hub(
+    db_path: PathBuf,
+    uds_path: PathBuf,
+    http_addr: SocketAddr,
+    control_mode: bool,
+    hub_status: Option<Arc<hub_bridge::HubBridgeStatus>>,
+) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(http_addr).await.map_err(|e| {
         let scheme = "http";
         let origin = format!("{scheme}://{http_addr}");
         if e.kind() == std::io::ErrorKind::AddrInUse {
             anyhow::anyhow!(
-                "address {origin}/ is already in use (dashboard: {origin}/, PWA: {origin}/pwa; stop the existing process with 'pkill -f agent-relay' or pass --http 127.0.0.1:<port>)"
+                "address {origin}/ is already in use; run 'agent-relay dashboard' to manage or restart the running daemon, or 'agent-relay stop' to stop it"
             )
         } else {
             anyhow::anyhow!("failed to bind {origin}/: {e}")
         }
     })?;
 
+    let scheme = "http";
+    let portless_env = std::env::var("PORTLESS_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty());
+    let portless = portless_env.is_some();
+    let display_origin = std::env::var("AGENT_RELAY_LOCAL_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .or(portless_env)
+        .unwrap_or_else(|| {
+            let alias = std::env::var("AGENT_RELAY_LOCAL_HOST")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "relay.localhost".to_string());
+            if http_addr.port() == 80 {
+                format!("{scheme}://{alias}")
+            } else {
+                format!("{scheme}://{alias}:{}", http_addr.port())
+            }
+        });
+
+    let pid = std::process::id();
+    let pid_file = db_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("daemon.pid");
+    if let Some(parent) = pid_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&pid_file, pid.to_string());
+
     let store = RelayStore::open(db_path)?;
     let state = DaemonState::new(store)
         .with_group_commit(128)
-        .with_control_mode(control_mode);
+        .with_control_mode(control_mode)
+        .with_runtime_info(DaemonRuntimeInfo {
+            pid,
+            portless,
+            display_origin: display_origin.clone(),
+            loopback: format!("{scheme}://{http_addr}"),
+            hub_status,
+        });
 
     // Phase 2 & 4 Background Maintenance Loop:
     // flushes debounced last_used_at, expires stale transports/agents, prunes safe retired/ephemeral agents,
@@ -2544,30 +2669,22 @@ pub async fn run_daemon(
         });
     }
 
+    let shutdown = state.shutdown_notify.clone();
     let app = build_router(state);
-    let scheme = "http";
-    let display_origin = std::env::var("AGENT_RELAY_LOCAL_URL")
-        .ok()
-        .or_else(|| std::env::var("PORTLESS_URL").ok())
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            let alias = std::env::var("AGENT_RELAY_LOCAL_HOST")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "relay.localhost".to_string());
-            if http_addr.port() == 80 {
-                format!("{scheme}://{alias}")
-            } else {
-                format!("{scheme}://{alias}:{}", http_addr.port())
-            }
-        });
     eprintln!(
-        "Agent Relay listening on {display_origin}/ (PWA: {display_origin}/pwa, loopback: {scheme}://{http_addr}/, control={control_mode})"
+        "Agent Relay listening on {display_origin}/ (PWA: {display_origin}/pwa, loopback: {scheme}://{http_addr}/, control={control_mode}, portless={portless}, pid={pid})"
     );
-    info!("HTTP/WS daemon listening on {scheme}://{http_addr} (alias={display_origin}, control_mode={control_mode})");
-    axum::serve(listener, app).await?;
+    info!("HTTP/WS daemon listening on {scheme}://{http_addr} (alias={display_origin}, control_mode={control_mode}, portless={portless}, pid={pid})");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown.notified().await;
+        })
+        .await?;
+    if let Ok(saved) = std::fs::read_to_string(&pid_file) {
+        if saved.trim() == pid.to_string() {
+            let _ = std::fs::remove_file(&pid_file);
+        }
+    }
     Ok(())
 }
 

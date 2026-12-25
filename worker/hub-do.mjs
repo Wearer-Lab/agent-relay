@@ -178,6 +178,10 @@ export class HubDO {
         expires_at TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS daemon_tokens (
+        token_hash TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS audit_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         actor TEXT NOT NULL,
@@ -270,7 +274,7 @@ export class HubDO {
         ok: false,
         status: 503,
         code: 'MACHINE_OFFLINE',
-        message: `Machine '${machineId}' is currently offline. Keep 'agent-relay daemon --hub' running on that machine.`,
+        message: `Machine '${machineId}' is currently offline. Keep 'agent-relay dashboard --control --hub' running on that machine.`,
       };
     }
     const requestId = crypto.randomUUID();
@@ -413,13 +417,27 @@ export class HubDO {
     const existing = this.sql
       .exec(`SELECT daemon_token_hash FROM machines WHERE machine_id = ?`, cleanMachine)
       .toArray();
-    if (existing.length && !timingSafeEqualStr(existing[0].daemon_token_hash, tokenHash)) {
-      return { ok: false, status: 403, error: `Daemon token mismatch for machine '${cleanMachine}'` };
-    }
-
     const now = new Date().toISOString();
     const cipher = this.getCipher();
-    if (!existing.length) {
+    if (existing.length && !timingSafeEqualStr(existing[0].daemon_token_hash, tokenHash)) {
+      const minted = this.sql
+        .exec(`SELECT token_hash FROM daemon_tokens WHERE token_hash = ?`, tokenHash)
+        .toArray();
+      if (minted.length) {
+        this.sql.exec(
+          `UPDATE machines SET daemon_token_hash = ?, last_seen_at = ? WHERE machine_id = ?`,
+          tokenHash,
+          now,
+          cleanMachine,
+        );
+      } else {
+        return {
+          ok: false,
+          status: 403,
+          error: `Daemon token mismatch for machine '${cleanMachine}'. Generate a fresh token in Connect and run agent-relay login.`,
+        };
+      }
+    } else if (!existing.length) {
       const encHostname = await cipher.encrypt(request.headers.get('x-hostname') || cleanMachine);
       this.sql.exec(
         `INSERT INTO machines (machine_id, hostname, platform, daemon_token_hash, last_seen_at, created_at)
@@ -444,6 +462,16 @@ export class HubDO {
     const auth = await this.authenticateDaemon(request, url);
     if (!auth.ok) {
       return Response.json({ ok: false, error: auth.error }, { status: auth.status });
+    }
+
+    // Close any stale socket for the same machine so reconnects stay clean
+    const prevWs = this.findDaemonSocket(auth.machineId);
+    if (prevWs) {
+      try {
+        prevWs.close(1000, 'replaced by newer connection');
+      } catch {
+        // Ignore stale close error
+      }
     }
 
     const pair = new WebSocketPair();
@@ -1918,6 +1946,23 @@ export class HubDO {
         tier,
         expiresAt,
       });
+    }
+
+    // POST /cloud/daemon-tokens/register — record a freshly minted owner daemon token hash so machines can rotate seamlessly
+    if (sub === '/daemon-tokens/register' && method === 'POST') {
+      const parsed = await this.readJsonBody(request);
+      if (!parsed.ok) return Response.json({ ok: false, error: parsed.error }, { status: parsed.status });
+      const tokenHash = String(parsed.data.token_hash || '').trim();
+      if (!tokenHash || tokenHash.length < 32) {
+        return Response.json({ ok: false, error: 'Valid token_hash is required' }, { status: 400 });
+      }
+      this.sql.exec(
+        `INSERT OR REPLACE INTO daemon_tokens (token_hash, created_at) VALUES (?, ?)`,
+        tokenHash,
+        new Date().toISOString(),
+      );
+      await this.audit(`human:${cloudUser}`, 'daemon_token_minted', tokenHash.slice(0, 12));
+      return Response.json({ ok: true, registered: true });
     }
 
     // POST /cloud/grants/revoke — revoke an external agent grant from the browser UI

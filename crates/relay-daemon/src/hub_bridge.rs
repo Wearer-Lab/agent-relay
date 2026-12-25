@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -10,6 +12,49 @@ use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 use tracing::{info, warn};
+
+#[derive(Debug)]
+pub struct HubBridgeStatus {
+    pub hub_url: String,
+    pub machine_id: String,
+    connected: AtomicBool,
+    last_error: RwLock<Option<String>>,
+}
+
+impl HubBridgeStatus {
+    pub fn new(hub_url: impl Into<String>, machine_id: impl Into<String>) -> Self {
+        Self {
+            hub_url: hub_url.into(),
+            machine_id: machine_id.into(),
+            connected: AtomicBool::new(false),
+            last_error: RwLock::new(None),
+        }
+    }
+
+    pub fn set_connected(&self, connected: bool) {
+        self.connected.store(connected, Ordering::SeqCst);
+        if connected {
+            if let Ok(mut guard) = self.last_error.write() {
+                *guard = None;
+            }
+        }
+    }
+
+    pub fn set_error(&self, err: impl Into<String>) {
+        self.connected.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = self.last_error.write() {
+            *guard = Some(err.into());
+        }
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::SeqCst)
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error.read().ok().and_then(|g| g.clone())
+    }
+}
 
 /// Converts a local project path into an opaque, DNS-safe room alias (`^[a-z0-9][a-z0-9-]{0,39}$`).
 /// Never leaks parent directories (e.g. `/Users/...` or `/Volumes/...`).
@@ -602,13 +647,46 @@ pub async fn run_hub_bridge(
     platform: &str,
     store: RelayStore,
 ) -> anyhow::Result<()> {
+    run_hub_bridge_with_status(
+        hub_base,
+        machine_id,
+        daemon_token,
+        hostname,
+        platform,
+        store,
+        None,
+        None,
+    )
+    .await
+}
+
+/// Runs the outbound Cloud Hub bridge while updating shared `HubBridgeStatus` and reloading
+/// `token_path` on reconnect so newly saved tokens take effect automatically.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_hub_bridge_with_status(
+    hub_base: &str,
+    machine_id: &str,
+    daemon_token: &str,
+    hostname: &str,
+    platform: &str,
+    store: RelayStore,
+    token_path: Option<PathBuf>,
+    status: Option<Arc<HubBridgeStatus>>,
+) -> anyhow::Result<()> {
     let ws_url = hub_ws_url(hub_base, machine_id);
     let mut backoff_secs = 1u64;
 
     loop {
+        let active_token = token_path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.len() >= 16)
+            .unwrap_or_else(|| daemon_token.to_string());
+
         let mut req = ws_url.clone().into_client_request()?;
         req.headers_mut()
-            .insert("Authorization", format!("Bearer {daemon_token}").parse()?);
+            .insert("Authorization", format!("Bearer {active_token}").parse()?);
         req.headers_mut()
             .insert("X-Machine-Id", machine_id.parse()?);
         req.headers_mut().insert("X-Hostname", hostname.parse()?);
@@ -617,12 +695,19 @@ pub async fn run_hub_bridge(
         match tokio_tungstenite::connect_async(req).await {
             Ok((ws_stream, _)) => {
                 backoff_secs = 1;
+                if let Some(ref st) = status {
+                    st.set_connected(true);
+                }
+                eprintln!("[hub-bridge] connected: machine={machine_id} url={ws_url}");
                 info!("hub bridge connected: machine={machine_id} url={ws_url}");
                 let (mut write, mut read) = ws_stream.split();
 
                 let mut alias_map = build_room_alias_map(&store);
                 let sync_frame = build_rooms_sync_frame(&alias_map);
                 if write.send(WsMsg::Text(sync_frame)).await.is_err() {
+                    if let Some(ref st) = status {
+                        st.set_error("failed to send initial rooms_sync frame");
+                    }
                     continue;
                 }
 
@@ -634,27 +719,46 @@ pub async fn run_hub_bridge(
                 loop {
                     tokio::select! {
                         maybe_msg = read.next() => {
-                            let Some(Ok(msg)) = maybe_msg else { break; };
-                            if let WsMsg::Text(txt) = msg {
-                                if txt == "pong" {
-                                    continue;
-                                }
-                                if let Ok(val) = serde_json::from_str::<Value>(&txt) {
-                                    if val.get("type").and_then(Value::as_str) == Some("rpc_request") {
-                                        let req_id = val.get("requestId").and_then(Value::as_str).unwrap_or("").to_string();
-                                        let started = Instant::now();
-                                        alias_map = build_room_alias_map(&store);
-                                        let payload = handle_external_tool(&store, &alias_map, &val);
-                                        let resp_frame = json!({
-                                            "type": "rpc_response",
-                                            "requestId": req_id,
-                                            "latencyMs": started.elapsed().as_millis() as u64,
-                                            "payload": payload
-                                        });
-                                        if write.send(WsMsg::Text(resp_frame.to_string())).await.is_err() {
-                                            break;
+                            match maybe_msg {
+                                Some(Ok(WsMsg::Text(txt))) => {
+                                    if txt == "pong" {
+                                        continue;
+                                    }
+                                    if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                                        if val.get("type").and_then(Value::as_str) == Some("rpc_request") {
+                                            let req_id = val.get("requestId").and_then(Value::as_str).unwrap_or("").to_string();
+                                            let started = Instant::now();
+                                            alias_map = build_room_alias_map(&store);
+                                            let payload = handle_external_tool(&store, &alias_map, &val);
+                                            let resp_frame = json!({
+                                                "type": "rpc_response",
+                                                "requestId": req_id,
+                                                "latencyMs": started.elapsed().as_millis() as u64,
+                                                "payload": payload
+                                            });
+                                            if write.send(WsMsg::Text(resp_frame.to_string())).await.is_err() {
+                                                break;
+                                            }
                                         }
                                     }
+                                }
+                                Some(Ok(WsMsg::Ping(p))) => {
+                                    if write.send(WsMsg::Pong(p)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(WsMsg::Close(frame))) => {
+                                    eprintln!("[hub-bridge] closed by hub: {frame:?}");
+                                    break;
+                                }
+                                Some(Ok(_)) => {}
+                                Some(Err(e)) => {
+                                    eprintln!("[hub-bridge] read error: {e}");
+                                    break;
+                                }
+                                None => {
+                                    eprintln!("[hub-bridge] stream ended; reconnecting");
+                                    break;
                                 }
                             }
                         }
@@ -672,9 +776,31 @@ pub async fn run_hub_bridge(
                         }
                     }
                 }
+                if let Some(ref st) = status {
+                    st.set_connected(false);
+                }
             }
             Err(e) => {
-                warn!("hub bridge connect failed ({e}); retrying in {backoff_secs}s");
+                let err_msg = match &e {
+                    tokio_tungstenite::tungstenite::Error::Http(resp) => {
+                        let body = resp
+                            .body()
+                            .as_ref()
+                            .map(|b| String::from_utf8_lossy(b).trim().to_string())
+                            .unwrap_or_default();
+                        if body.is_empty() {
+                            format!("HTTP {}", resp.status())
+                        } else {
+                            format!("HTTP {}: {body}", resp.status())
+                        }
+                    }
+                    _ => e.to_string(),
+                };
+                if let Some(ref st) = status {
+                    st.set_error(&err_msg);
+                }
+                eprintln!("[hub-bridge] connect failed ({err_msg}); retrying in {backoff_secs}s");
+                warn!("hub bridge connect failed ({err_msg}); retrying in {backoff_secs}s");
             }
         }
 

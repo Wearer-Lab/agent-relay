@@ -3,6 +3,7 @@ mod setup;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
@@ -99,24 +100,440 @@ fn format_dashboard_url(origin: &str) -> String {
     }
 }
 
-async fn probe_local_health(origin: &str) -> bool {
+async fn probe_health_json(origin: &str) -> Option<Value> {
     let health_url = format!("{}/health", origin.trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(600))
+        .danger_accept_invalid_certs(true)
+        .build()
+        .ok()?;
+    let resp = client.get(&health_url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val = resp.json::<Value>().await.ok()?;
+    if val.get("ok").and_then(Value::as_bool) == Some(true) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+fn daemon_pid_path(db: &Path) -> PathBuf {
+    db.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("daemon.pid")
+}
+
+async fn request_graceful_shutdown(origin: &str) {
+    let url = format!("{}/api/v1/shutdown", origin.trim_end_matches('/'));
     let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_millis(500))
+        .timeout(Duration::from_millis(600))
         .danger_accept_invalid_certs(true)
         .build()
     else {
-        return false;
+        return;
     };
-    match client.get(&health_url).send().await {
-        Ok(resp) if resp.status().is_success() => resp
-            .json::<Value>()
-            .await
-            .ok()
-            .and_then(|v| v.get("ok").and_then(Value::as_bool))
-            .unwrap_or(false),
-        _ => false,
+    let mut req = client.post(&url);
+    if let Ok(secret) = std::env::var("AGENT_RELAY_DASHBOARD_SECRET") {
+        if !secret.is_empty() {
+            req = req.bearer_auth(secret);
+        }
     }
+    let _ = req.send().await;
+}
+
+fn terminate_pid(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+fn find_listening_pid_for_port(port: u16) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        let out = Command::new("lsof")
+            .args(["-nP", &format!("-tiTCP:{port}"), "-sTCP:LISTEN"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|line| line.trim().parse::<u32>().ok())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = port;
+        None
+    }
+}
+
+async fn stop_existing_daemon(db: &Path, http: SocketAddr, name: &str) -> bool {
+    let loopback_origin = format!("http://{http}");
+    let portless_https = format!("https://{name}.localhost");
+    let portless_http = format!("http://{name}.localhost:1355");
+    let origins = [portless_https, portless_http, loopback_origin];
+
+    let mut found_any = false;
+    let mut pids: Vec<u32> = Vec::new();
+
+    for origin in &origins {
+        if let Some(health) = probe_health_json(origin).await {
+            found_any = true;
+            if let Some(pid) = health.get("pid").and_then(Value::as_u64) {
+                pids.push(pid as u32);
+            } else if origin.starts_with("http://127.0.0.1:")
+                && health.get("engine").and_then(Value::as_str) == Some("agent-relay-v2-rust")
+            {
+                if let Some(pid) = find_listening_pid_for_port(http.port()) {
+                    pids.push(pid);
+                }
+            }
+            request_graceful_shutdown(origin).await;
+        }
+    }
+
+    let pid_file = daemon_pid_path(db);
+    if let Ok(raw) = std::fs::read_to_string(&pid_file) {
+        if let Ok(pid) = raw.trim().parse::<u32>() {
+            if !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+    }
+
+    if !found_any && pids.is_empty() {
+        return false;
+    }
+
+    // Wait briefly for graceful HTTP shutdown before sending SIGTERM
+    for step in 0..16 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let mut still_up = false;
+        for origin in &origins {
+            if probe_health_json(origin).await.is_some() {
+                still_up = true;
+                break;
+            }
+        }
+        if !still_up {
+            let _ = std::fs::remove_file(&pid_file);
+            return true;
+        }
+        if step == 3 {
+            for &pid in &pids {
+                terminate_pid(pid);
+            }
+        }
+    }
+
+    for &pid in &pids {
+        terminate_pid(pid);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let _ = std::fs::remove_file(&pid_file);
+    true
+}
+
+fn daemon_matches(
+    health: &Value,
+    want_portless: bool,
+    want_control: bool,
+    want_hub: Option<&str>,
+) -> bool {
+    if health.get("pid").and_then(Value::as_u64).is_none() {
+        return false;
+    }
+    if health.get("portless").and_then(Value::as_bool).unwrap_or(false) != want_portless {
+        return false;
+    }
+    if health.get("control").and_then(Value::as_bool).unwrap_or(false) != want_control {
+        return false;
+    }
+    match want_hub {
+        Some(expected_hub) => {
+            let expected = relay_daemon::hub_bridge::hub_http_base(expected_hub);
+            let current = health
+                .get("hub")
+                .and_then(Value::as_str)
+                .map(relay_daemon::hub_bridge::hub_http_base);
+            let connected = health
+                .get("hubConnected")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            current.as_deref() == Some(expected.as_str()) && connected
+        }
+        None => true,
+    }
+}
+
+async fn wait_for_hub_status(origin: &str) -> Option<Value> {
+    let mut latest = probe_health_json(origin).await;
+    for _ in 0..14 {
+        if let Some(ref h) = latest {
+            if h.get("hubConnected").and_then(Value::as_bool) == Some(true) {
+                return latest;
+            }
+            if h.get("hubError").and_then(Value::as_str).is_some() {
+                return latest;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        latest = probe_health_json(origin).await;
+    }
+    latest
+}
+
+fn print_hub_status(hub: &str, health: Option<&Value>) {
+    let connected = health
+        .and_then(|h| h.get("hubConnected"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let err = health
+        .and_then(|h| h.get("hubError"))
+        .and_then(Value::as_str);
+    if connected {
+        println!("  Cloud Hub: {hub} (connected)");
+    } else if let Some(msg) = err {
+        println!("  Cloud Hub: {hub} (error: {msg})");
+    } else {
+        println!("  Cloud Hub: {hub} (connecting...)");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_or_ensure_dashboard(
+    db: &Path,
+    uds: &Path,
+    http: SocketAddr,
+    control: bool,
+    foreground: bool,
+    no_portless: bool,
+    restart: bool,
+    name: &str,
+    hub: Option<String>,
+    machine_id: Option<String>,
+    hub_token: Option<String>,
+) -> anyhow::Result<()> {
+    let loopback_origin = format!("http://{http}");
+    let portless_https = format!("https://{name}.localhost");
+    let portless_http = format!("http://{name}.localhost:1355");
+    let portless_cmd = if no_portless {
+        None
+    } else {
+        find_portless_cmd()
+    };
+    let want_portless = portless_cmd.is_some();
+
+    let mut running_origin: Option<(String, Value)> = None;
+    for candidate in [&portless_https, &portless_http, &loopback_origin] {
+        if let Some(health) = probe_health_json(candidate).await {
+            running_origin = Some((candidate.clone(), health));
+            break;
+        }
+    }
+
+    if let Some((ref origin, ref health)) = running_origin {
+        if !restart && daemon_matches(health, want_portless, control, hub.as_deref()) {
+            let display = if origin.starts_with("http://127.0.0.1:") {
+                friendly_local_origin(http)
+            } else {
+                origin.clone()
+            };
+            println!("Agent Relay dashboard is already running:");
+            println!("  Dashboard: {}", format_dashboard_url(&display));
+            println!("  PWA:       {display}/pwa");
+            if let Some(ref h) = hub {
+                print_hub_status(h, Some(health));
+            }
+            if origin.starts_with("http://127.0.0.1:") {
+                println!("  Loopback:  {loopback_origin}/");
+            }
+            return Ok(());
+        }
+        let _ = stop_existing_daemon(db, http, name).await;
+    }
+
+    let self_exe = std::env::current_exe()?.display().to_string();
+    if foreground {
+        if let Some((prog, mut args)) = portless_cmd {
+            args.push(name.to_string());
+            args.push(self_exe);
+            args.extend(build_daemon_args(
+                db,
+                uds,
+                None,
+                control,
+                hub.as_deref(),
+                machine_id.as_deref(),
+                hub_token.as_deref(),
+            ));
+            let status = Command::new(&prog).args(&args).status()?;
+            if !status.success() {
+                std::process::exit(status.code().unwrap_or(1));
+            }
+            return Ok(());
+        }
+        let hub_status = if let Some(hub_url) = hub {
+            let mid = machine_id.unwrap_or_else(default_machine_id);
+            let tok = load_or_create_hub_token(db, hub_token)?;
+            let host = System::host_name().unwrap_or_else(|| mid.clone());
+            let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+            let bridge_store = RelayStore::open(db)?;
+            let status = Arc::new(relay_daemon::hub_bridge::HubBridgeStatus::new(
+                relay_daemon::hub_bridge::hub_http_base(&hub_url),
+                mid.clone(),
+            ));
+            let status_clone = status.clone();
+            let tok_path = hub_token_path(db);
+            tokio::spawn(async move {
+                if let Err(e) = relay_daemon::hub_bridge::run_hub_bridge_with_status(
+                    &hub_url,
+                    &mid,
+                    &tok,
+                    &host,
+                    &platform,
+                    bridge_store,
+                    Some(tok_path),
+                    Some(status_clone),
+                )
+                .await
+                {
+                    eprintln!("[hub-bridge] stopped: {e}");
+                }
+            });
+            Some(status)
+        } else {
+            None
+        };
+        relay_daemon::run_daemon_with_hub(
+            db.to_path_buf(),
+            uds.to_path_buf(),
+            http,
+            control,
+            hub_status,
+        )
+        .await?;
+        return Ok(());
+    }
+
+    let log_path = daemon_log_path(db);
+    if let Some((prog, prefix_args)) = portless_cmd {
+        if !portless_proxy_running() {
+            let mut proxy_args = prefix_args.clone();
+            proxy_args.extend(["proxy".to_string(), "start".to_string()]);
+            let _ = Command::new(&prog).args(&proxy_args).status();
+        }
+        let mut args = prefix_args;
+        args.push(name.to_string());
+        args.push(self_exe.clone());
+        args.extend(build_daemon_args(
+            db,
+            uds,
+            None,
+            control,
+            hub.as_deref(),
+            machine_id.as_deref(),
+            hub_token.as_deref(),
+        ));
+        let mut child = spawn_detached(&prog, &args, &log_path)?;
+        let pid = child.id();
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            for candidate in [&portless_https, &portless_http] {
+                if probe_health_json(candidate).await.is_some() {
+                    let final_health = if hub.is_some() {
+                        wait_for_hub_status(candidate).await
+                    } else {
+                        probe_health_json(candidate).await
+                    };
+                    let daemon_pid = final_health
+                        .as_ref()
+                        .and_then(|h| h.get("pid"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(pid as u64);
+                    println!("Agent Relay dashboard started in background (portless):");
+                    println!("  Dashboard: {}", format_dashboard_url(candidate));
+                    println!("  PWA:       {candidate}/pwa");
+                    if let Some(ref h) = hub {
+                        print_hub_status(h, final_health.as_ref());
+                    }
+                    println!("  PID:       {daemon_pid}");
+                    println!("  Log:       {}", log_path.display());
+                    return Ok(());
+                }
+            }
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+        }
+        let _ = child.kill();
+        eprintln!(
+            "Note: portless did not become ready at {portless_https} (see {}); falling back to direct loopback daemon.",
+            log_path.display()
+        );
+    } else if !no_portless {
+        eprintln!("Note: portless/npx not found on PATH; starting direct loopback daemon.");
+    }
+
+    let direct_args = build_daemon_args(
+        db,
+        uds,
+        Some(http),
+        control,
+        hub.as_deref(),
+        machine_id.as_deref(),
+        hub_token.as_deref(),
+    );
+    let mut child = spawn_detached(&self_exe, &direct_args, &log_path)?;
+    let pid = child.id();
+    for _ in 0..34 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if probe_health_json(&loopback_origin).await.is_some() {
+            break;
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+    }
+    let final_health = if hub.is_some() {
+        wait_for_hub_status(&loopback_origin).await
+    } else {
+        probe_health_json(&loopback_origin).await
+    };
+    let friendly = friendly_local_origin(http);
+    println!("Agent Relay dashboard started in background:");
+    println!("  Dashboard: {}", format_dashboard_url(&friendly));
+    println!("  PWA:       {friendly}/pwa");
+    if let Some(ref h) = hub {
+        print_hub_status(h, final_health.as_ref());
+    }
+    println!("  Loopback:  {loopback_origin}/");
+    println!("  PID:       {pid}");
+    println!("  Log:       {}", log_path.display());
+    Ok(())
 }
 
 fn portless_proxy_running() -> bool {
@@ -530,6 +947,9 @@ enum Commands {
         /// Skip portless and bind directly to --http
         #[arg(long, default_value_t = false)]
         no_portless: bool,
+        /// Restart the running local daemon even if it is already up
+        #[arg(long, default_value_t = false)]
+        restart: bool,
         /// Local subdomain name for portless (<name>.localhost)
         #[arg(long, default_value = "relay")]
         name: String,
@@ -542,6 +962,14 @@ enum Commands {
         /// Optional daemon token for authenticating with the public Hub
         #[arg(long, env = "AGENT_RELAY_HUB_TOKEN")]
         hub_token: Option<String>,
+    },
+    /// Stop the running background Agent Relay daemon cleanly
+    Stop {
+        #[arg(long, default_value_t = default_http_addr())]
+        http: SocketAddr,
+        /// Local subdomain name for portless (<name>.localhost)
+        #[arg(long, default_value = "relay")]
+        name: String,
     },
     /// View, update, or acknowledge the room bulletin
     Bulletin {
@@ -864,8 +1292,10 @@ async fn main() -> anyhow::Result<()> {
             Commands::Daemon { .. } | Commands::Dashboard { .. }
         )
     {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
         let _ = tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_env_filter(filter)
             .with_writer(std::io::stderr)
             .try_init();
     }
@@ -976,28 +1406,39 @@ async fn main() -> anyhow::Result<()> {
             machine_id,
             hub_token,
         } => {
-            if let Some(hub_url) = hub {
+            let hub_status = if let Some(hub_url) = hub {
                 let mid = machine_id.unwrap_or_else(default_machine_id);
                 let tok = load_or_create_hub_token(&cli.db, hub_token)?;
                 let host = System::host_name().unwrap_or_else(|| mid.clone());
                 let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
                 let bridge_store = RelayStore::open(&cli.db)?;
+                let status = Arc::new(relay_daemon::hub_bridge::HubBridgeStatus::new(
+                    relay_daemon::hub_bridge::hub_http_base(&hub_url),
+                    mid.clone(),
+                ));
+                let status_clone = status.clone();
+                let tok_path = hub_token_path(&cli.db);
                 tokio::spawn(async move {
-                    if let Err(e) = relay_daemon::hub_bridge::run_hub_bridge(
+                    if let Err(e) = relay_daemon::hub_bridge::run_hub_bridge_with_status(
                         &hub_url,
                         &mid,
                         &tok,
                         &host,
                         &platform,
                         bridge_store,
+                        Some(tok_path),
+                        Some(status_clone),
                     )
                     .await
                     {
-                        eprintln!("hub bridge stopped: {e}");
+                        eprintln!("[hub-bridge] stopped: {e}");
                     }
                 });
-            }
-            relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
+                Some(status)
+            } else {
+                None
+            };
+            relay_daemon::run_daemon_with_hub(cli.db, cli.uds, http, control, hub_status).await?;
         }
         Commands::Login { hub, token } => {
             let base = relay_daemon::hub_bridge::hub_http_base(&hub);
@@ -1015,6 +1456,20 @@ async fn main() -> anyhow::Result<()> {
                         "hub": base
                     }))?
                 );
+                start_or_ensure_dashboard(
+                    &cli.db,
+                    &cli.uds,
+                    default_http_addr(),
+                    true,
+                    false,
+                    false,
+                    true,
+                    "relay",
+                    Some(hub),
+                    None,
+                    Some(trimmed.to_string()),
+                )
+                .await?;
             } else {
                 println!("Open {base}/login in your browser to sign in with GitHub or Google, then run:");
                 println!("  agent-relay login --hub {hub} --token <daemon_token>");
@@ -1426,164 +1881,34 @@ async fn main() -> anyhow::Result<()> {
             control,
             foreground,
             no_portless,
+            restart,
             name,
             hub,
             machine_id,
             hub_token,
         } => {
-            let loopback_origin = format!("http://{http}");
-            let portless_https = format!("https://{name}.localhost");
-            let portless_http = format!("http://{name}.localhost:1355");
-
-            if !no_portless {
-                for candidate in [&portless_https, &portless_http] {
-                    if probe_local_health(candidate).await {
-                        println!("Agent Relay dashboard is already running:");
-                        println!("  Dashboard: {}", format_dashboard_url(candidate));
-                        println!("  PWA:       {candidate}/pwa");
-                        return Ok(());
-                    }
-                }
-            }
-            if probe_local_health(&loopback_origin).await {
-                let friendly = friendly_local_origin(http);
-                println!("Agent Relay dashboard is already running:");
-                println!("  Dashboard: {}", format_dashboard_url(&friendly));
-                println!("  PWA:       {friendly}/pwa");
-                println!("  Loopback:  {loopback_origin}/");
-                return Ok(());
-            }
-
-            let self_exe = std::env::current_exe()?.display().to_string();
-            if foreground {
-                if !no_portless {
-                    if let Some((prog, mut args)) = find_portless_cmd() {
-                        args.push(name);
-                        args.push(self_exe);
-                        args.extend(build_daemon_args(
-                            &cli.db,
-                            &cli.uds,
-                            None,
-                            control,
-                            hub.as_deref(),
-                            machine_id.as_deref(),
-                            hub_token.as_deref(),
-                        ));
-                        let status = Command::new(&prog).args(&args).status()?;
-                        if !status.success() {
-                            std::process::exit(status.code().unwrap_or(1));
-                        }
-                        return Ok(());
-                    }
-                }
-                if let Some(hub_url) = hub {
-                    let mid = machine_id.unwrap_or_else(default_machine_id);
-                    let tok = load_or_create_hub_token(&cli.db, hub_token)?;
-                    let host = System::host_name().unwrap_or_else(|| mid.clone());
-                    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-                    let bridge_store = RelayStore::open(&cli.db)?;
-                    tokio::spawn(async move {
-                        if let Err(e) = relay_daemon::hub_bridge::run_hub_bridge(
-                            &hub_url,
-                            &mid,
-                            &tok,
-                            &host,
-                            &platform,
-                            bridge_store,
-                        )
-                        .await
-                        {
-                            eprintln!("hub bridge stopped: {e}");
-                        }
-                    });
-                }
-                relay_daemon::run_daemon(cli.db, cli.uds, http, control).await?;
-                return Ok(());
-            }
-
-            let log_path = daemon_log_path(&cli.db);
-            if !no_portless {
-                if let Some((prog, prefix_args)) = find_portless_cmd() {
-                    if !portless_proxy_running() {
-                        let mut proxy_args = prefix_args.clone();
-                        proxy_args.extend(["proxy".to_string(), "start".to_string()]);
-                        let _ = Command::new(&prog).args(&proxy_args).status();
-                    }
-                    let mut args = prefix_args;
-                    args.push(name.clone());
-                    args.push(self_exe.clone());
-                    args.extend(build_daemon_args(
-                        &cli.db,
-                        &cli.uds,
-                        None,
-                        control,
-                        hub.as_deref(),
-                        machine_id.as_deref(),
-                        hub_token.as_deref(),
-                    ));
-                    let mut child = spawn_detached(&prog, &args, &log_path)?;
-                    let pid = child.id();
-                    for _ in 0..40 {
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                        for candidate in [&portless_https, &portless_http] {
-                            if probe_local_health(candidate).await {
-                                println!("Agent Relay dashboard started in background (portless):");
-                                println!("  Dashboard: {}", format_dashboard_url(candidate));
-                                println!("  PWA:       {candidate}/pwa");
-                                if let Some(ref h) = hub {
-                                    println!("  Cloud Hub: {h}");
-                                }
-                                println!("  PID:       {pid}");
-                                println!("  Log:       {}", log_path.display());
-                                return Ok(());
-                            }
-                        }
-                        if let Ok(Some(_)) = child.try_wait() {
-                            break;
-                        }
-                    }
-                    let _ = child.kill();
-                    eprintln!(
-                        "Note: portless did not become ready at {portless_https} (see {}); falling back to direct loopback daemon.",
-                        log_path.display()
-                    );
-                } else {
-                    eprintln!(
-                        "Note: portless/npx not found on PATH; starting direct loopback daemon."
-                    );
-                }
-            }
-
-            let direct_args = build_daemon_args(
+            start_or_ensure_dashboard(
                 &cli.db,
                 &cli.uds,
-                Some(http),
+                http,
                 control,
-                hub.as_deref(),
-                machine_id.as_deref(),
-                hub_token.as_deref(),
-            );
-            let mut child = spawn_detached(&self_exe, &direct_args, &log_path)?;
-            let pid = child.id();
-            for _ in 0..34 {
-                tokio::time::sleep(Duration::from_millis(150)).await;
-                if probe_local_health(&loopback_origin).await {
-                    break;
-                }
-                if let Ok(Some(_)) = child.try_wait() {
-                    break;
-                }
+                foreground,
+                no_portless,
+                restart,
+                &name,
+                hub,
+                machine_id,
+                hub_token,
+            )
+            .await?;
+        }
+        Commands::Stop { http, name } => {
+            let stopped = stop_existing_daemon(&cli.db, http, &name).await;
+            if stopped {
+                println!("Agent Relay daemon stopped.");
+            } else {
+                println!("No running Agent Relay daemon found.");
             }
-            let friendly = friendly_local_origin(http);
-            println!("Agent Relay dashboard started in background:");
-            println!("  Dashboard: {}", format_dashboard_url(&friendly));
-            println!("  PWA:       {friendly}/pwa");
-            if let Some(ref h) = hub {
-                println!("  Cloud Hub: {h}");
-            }
-            println!("  Loopback:  {loopback_origin}/");
-            println!("  PID:       {pid}");
-            println!("  Log:       {}", log_path.display());
         }
         Commands::Bulletin { set, author, ack_agent, revision } => {
             let store = RelayStore::open_cli(&cli.db)?;

@@ -434,3 +434,49 @@ test('Team Plan strict room-by-room isolation: invite link, encrypted sync, zero
   });
   assert.equal(bobMintInvite.status, 403);
 });
+
+test('Daemon token rotation: minting a new token from Cloud PWA rotates cleanly without 403 lockout', async () => {
+  const { callWorker, loginBrowser } = createCloudHarness();
+  const alice = await loginBrowser('code_alice');
+
+  // 1. Mint first token & authenticate machine
+  const dt1 = await (await callWorker('/api/cloud/daemon-token', {
+    method: 'POST',
+    headers: { cookie: alice.sessionCookie },
+  })).json();
+  assert.equal(dt1.ok, true);
+  assert.ok(dt1.cli_daemon.includes('agent-relay dashboard --control --hub'));
+
+  const g1 = await callWorker('/bridge/grants', {
+    headers: {
+      authorization: `Bearer ${dt1.daemon_token}`,
+      'x-machine-id': 'sergemcair-2',
+    },
+  });
+  assert.equal(g1.status, 200);
+
+  // 2. Mint second token from Cloud PWA -> same machine rotates cleanly without 403
+  const dt2 = await (await callWorker('/api/cloud/daemon-token', {
+    method: 'POST',
+    headers: { cookie: alice.sessionCookie },
+  })).json();
+  assert.equal(dt2.ok, true);
+  assert.notEqual(dt2.daemon_token, dt1.daemon_token);
+
+  const g2 = await callWorker('/bridge/grants', {
+    headers: {
+      authorization: `Bearer ${dt2.daemon_token}`,
+      'x-machine-id': 'sergemcair-2',
+    },
+  });
+  assert.equal(g2.status, 200);
+
+  // 3. Unregistered rogue token for the same tenant & machine is still rejected with 403
+  const rogue = await callWorker('/bridge/grants', {
+    headers: {
+      authorization: `Bearer ar_dm_${alice.tenantId}_unregisteredRogueToken123456`,
+      'x-machine-id': 'sergemcair-2',
+    },
+  });
+  assert.equal(rogue.status, 403);
+});
