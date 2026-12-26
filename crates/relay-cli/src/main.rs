@@ -1588,11 +1588,43 @@ async fn main() -> anyhow::Result<()> {
             let cpus = sys.cpus().len();
 
             let canon = std::fs::canonicalize(&path).unwrap_or(path.clone());
+            let canon_display = {
+                let raw = canon.to_string_lossy();
+                #[cfg(windows)]
+                {
+                    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+                        format!(r"\\{rest}")
+                    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+                        rest.to_string()
+                    } else {
+                        raw.into_owned()
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    raw.into_owned()
+                }
+            };
             let disks = Disks::new_with_refreshed_list();
             let free_disk_gb = disks
                 .list()
                 .iter()
-                .filter(|d| canon.starts_with(d.mount_point()))
+                .filter(|d| {
+                    #[cfg(windows)]
+                    {
+                        let mount = d
+                            .mount_point()
+                            .to_string_lossy()
+                            .replace('/', "\\")
+                            .to_ascii_lowercase();
+                        let target = canon_display.replace('/', "\\").to_ascii_lowercase();
+                        !mount.is_empty() && target.starts_with(&mount)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        canon.starts_with(d.mount_point())
+                    }
+                })
                 .max_by_key(|d| d.mount_point().as_os_str().len())
                 .map(|d| d.available_space() as f64 / (1024.0 * 1024.0 * 1024.0))
                 .unwrap_or(0.0);
@@ -1626,7 +1658,7 @@ async fn main() -> anyhow::Result<()> {
                     "usedSwapGb": (used_swap_gb * 100.0).round() / 100.0,
                     "loadAvg1m": (load_avg * 100.0).round() / 100.0,
                     "freeDiskGb": (free_disk_gb * 100.0).round() / 100.0,
-                    "path": canon.display().to_string(),
+                    "path": canon_display,
                     "recommendCloudSpillover": recommend_cloud,
                     "breaches": reasons
                 })
@@ -1794,7 +1826,13 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&rows)?);
         }
         Commands::WorkImport { file } => {
-            let md = std::fs::read_to_string(&file)?;
+            let md = std::fs::read_to_string(&file).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    anyhow::anyhow!("No such file or directory: {}", file.display())
+                } else {
+                    anyhow::anyhow!("Could not read {}: {e}", file.display())
+                }
+            })?;
             let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
             let count = store.import_markdown_roadmap(&room.id, &md)?;
@@ -2235,7 +2273,25 @@ async fn main() -> anyhow::Result<()> {
         }
         Commands::DiagnoseCodex { socket } => {
             let target = socket.unwrap_or_else(|| cli.uds.clone());
-            let exists = target.exists();
+            let exists = {
+                #[cfg(windows)]
+                {
+                    let raw = target.to_string_lossy();
+                    if raw.to_ascii_lowercase().starts_with(r"\\.\pipe\") {
+                        std::fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .open(&target)
+                            .is_ok()
+                    } else {
+                        target.exists()
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    target.exists()
+                }
+            };
             println!("{}", serde_json::to_string_pretty(&json!({
                 "ok": exists,
                 "socket": target.display().to_string(),

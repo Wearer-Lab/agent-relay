@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
-import {SKIP_NO_BIN, cliJson, runCli, startDaemon, startMcp, tempDir} from './support/v2-client.mjs';
+import {SKIP_NO_BIN, cliJson, runCli, socketPath, startDaemon, startMcp, tempDir} from './support/v2-client.mjs';
 
 test('diagnose-codex reports a missing socket as ENOENT with next steps and an existing socket as ok', {skip: SKIP_NO_BIN}, async t => {
   const dir = await tempDir(t, 'relay-codex-');
@@ -17,7 +17,7 @@ test('diagnose-codex reports a missing socket as ENOENT with next steps and an e
   assert.ok(report.nextSteps.some(step => /relay_attach_codex/.test(step)));
 
   const server = net.createServer();
-  const sock = path.join(dir, 'present.sock');
+  const sock = socketPath(path.join(dir, 'present.sock'));
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(sock, resolve); });
   t.after(() => new Promise(resolve => server.close(resolve)));
   const present = cliJson(['diagnose-codex', '--socket', sock]);

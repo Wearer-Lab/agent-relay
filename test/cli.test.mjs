@@ -29,7 +29,7 @@ test('real CLI starts one database under concurrent clients and reuses an isolat
     let stdout = '', stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
-    child.once('exit', code => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr)));
+    child.once('close', code => code === 0 ? resolve(JSON.parse(stdout)) : reject(new Error(stderr)));
   })));
   assert.equal(joined.length, 4);
   const agents = f.run('agents');

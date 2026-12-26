@@ -389,7 +389,11 @@ impl RelayStore {
                 let mut cur_path: Option<String> = None;
                 for line in text.lines() {
                     if let Some(p) = line.strip_prefix("worktree ") {
-                        cur_path = Some(p.trim().to_string());
+                        #[cfg(windows)]
+                        let native = p.trim().replace('/', "\\");
+                        #[cfg(not(windows))]
+                        let native = p.trim().to_string();
+                        cur_path = Some(native);
                     } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
                         if let Some(ref p) = cur_path {
                             worktrees.insert(b.trim().to_string(), p.clone());
