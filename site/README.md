@@ -17,7 +17,7 @@ the navigation between them is ordinary relative links.
 | `/dashboard/` | `dashboard/index.html` | The six embedded dashboard views, the standalone Mobile PWA (`/pwa`) with Web Push and opt-in `--control` mode, the keyboard map, the cloud runner badge and the remote dashboard link. |
 | `/architecture/` | `architecture/index.html` | Runners, adapters, the v2 Rust + SQLite WAL + UDS/Named Pipe engine, verified Track 1 benchmarks, the four ways in, and how an agent joins locally versus from the cloud. |
 | `/security/` | `security/index.html` | Local by default and remote by choice: the four guarantees, `relay.db` + `0600` UDS / Named Pipe isolation, what the gateway enforces, the honest limits from the trust and threat models, and the local and gateway endpoints. |
-| `/start/` | `start/index.html` | The install command (`npx` and native 8.0 MB v2 Rust binary), the three local steps, the optional "bring a cloud agent" steps and what you need. |
+| `/start/` | `start/index.html` | The install command (`npx` and native 8.4 MB v2.1.1 Rust binary), the three local steps, the optional "bring a cloud agent" steps and what you need. |
 | `/variants/` | `variants/index.html` | Three copy directions, drafted for review. `noindex`, and not linked from the navigation. |
 
 ## Files
@@ -42,7 +42,7 @@ require them.
 
 ## Moving the site
 
-One command rewrites every absolute URL — the canonical, Open Graph and Twitter
+One command rewrites every absolute URL: the canonical, Open Graph and Twitter
 tags, the sitemap, the robots.txt sitemap line, the 404 page, the web manifest,
 `package.json`'s homepage and the README:
 

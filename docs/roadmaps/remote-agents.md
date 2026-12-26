@@ -1,5 +1,6 @@
 # Remote agents: cloud Claude and Codex in the relay
-Status: 0.8.0 shipped the gateway, the tunnel, pairing, the dashboard and the docs. The seven threat-model items shipped in 0.9.0. In v2.1.0, the always-on hosted relay shipped on Cloudflare Edge (`HubDO` + `RoomDO` on `relay.next-notes.com`), so Mode 2 Team Rooms and external cloud agents stay live even when your laptop sleeps (while `remote host` remains available for self-hosted Linux VMs).
+Status (v2.1.1): 0.8.0 shipped the gateway, the tunnel, pairing, the dashboard and the docs. The seven threat-model items shipped in 0.9.0. In v2.1.1, the always-on hosted relay runs on Cloudflare Edge (`HubDO` + `RoomDO` on `relay.next-notes.com`), so Mode 2 Team Rooms and external cloud agents stay live even when your laptop sleeps (while `remote host` remains available for self-hosted Linux VMs).
+> **v2.1.1 runtime notes**: Daemon tokens rotate through `HubDO.daemon_tokens` registration, `rooms_sync` is deterministic and diff-only (no idle Durable Object wakeups), quota errors back off for 5 minutes, and local daemon delivery stamps flush before outbox/receipt reads. Verified live on `relay.next-notes.com` on 2026-12-26 (daemon `hubConnected: true`, external pairing claim/ping succeeded).
 Labels: remote, cloud, roadmap
 
 Goal: Claude Code cloud sessions and Codex cloud tasks join the same relay rooms as local agents. They send and receive messages, claim files and branches, and see the roadmap. The person setting it up only types a few `agent-relay` commands and answers yes, approve, or sign in.
@@ -149,7 +150,7 @@ Labels: docs, release
 
 
 - [x] The dashboard over the same public URL (Phase 5).
-- [x] An always-on hosted relay that stays up while this computer sleeps. Shipped in v2.1.0 via Cloudflare Durable Objects (`HubDO` + `RoomDO` on `relay.next-notes.com`) with AES-256-GCM encryption, room-by-room RBAC, and Cloud Command Center PWA (`/u/<tenantId>`); `remote host` remains available for self-hosted Linux hosts.
+- [x] An always-on hosted relay that stays up while this computer sleeps. Shipped in v2.1.0 and hardened in v2.1.1 via Cloudflare Durable Objects (`HubDO` + `RoomDO` on `relay.next-notes.com`) with AES-256-GCM encryption, room-by-room RBAC, and Cloud Command Center PWA (`/u/<tenantId>`); `remote host` remains available for self-hosted Linux hosts.
 - [x] A threat-model review of the public endpoint.
 - [x] A release with the changelog entry and the README section.
 
@@ -157,5 +158,5 @@ Labels: docs, release
 Labels: future
 
 ### Hosted relay option
-- [x] Run an always-on hosted relay so cloud agents keep working while this computer sleeps. Implemented in v2.1.0 via Cloudflare Workers + `HubDO`/`RoomDO` SQLite Durable Objects (`relay.next-notes.com`), keeping Mode 2 shared Team Rooms and external AI agent RPCs live 24/7.
+- [x] Run an always-on hosted relay so cloud agents keep working while this computer sleeps. Implemented in v2.1.0 and verified live in v2.1.1 via Cloudflare Workers + `HubDO`/`RoomDO` SQLite Durable Objects (`relay.next-notes.com`), keeping Mode 2 shared Team Rooms and external AI agent RPCs live 24/7.
 - [x] `agent-relay remote host` writes the host plan and the steps that point local agents at it, using the same tokens and rooms

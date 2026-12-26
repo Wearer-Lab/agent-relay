@@ -63,6 +63,12 @@ jobs:
         run: |
           node scripts/gen-platform-packages.mjs "${{ steps.meta.outputs.version }}"
           git diff --exit-code -- packaging/npm
+      - name: Validate Homebrew formula generator
+        run: |
+          node scripts/update-homebrew-formula.mjs --version "${{ steps.meta.outputs.version }}" --out "$RUNNER_TEMP/agent-relay.rb"
+          test -s "$RUNNER_TEMP/agent-relay.rb"
+          grep -q "on_macos" "$RUNNER_TEMP/agent-relay.rb"
+          grep -q "on_linux" "$RUNNER_TEMP/agent-relay.rb"
 
   build:
     name: Build (${{ matrix.pkg }})
@@ -244,6 +250,9 @@ jobs:
         with:
           ref: refs/tags/${{ needs.prepare.outputs.tag }}
           persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
       - name: Download all platform archives
         uses: actions/download-artifact@v4
         with:
@@ -255,7 +264,11 @@ jobs:
         run: |
           sha256sum agent-relay-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - name: Attach binaries and checksums to GitHub Release
+      - name: Update Homebrew formula from release checksums
+        run: |
+          node scripts/update-homebrew-formula.mjs --version "${TAG#v}" --checksums release-assets/SHA256SUMS.txt --out release-assets/agent-relay.rb
+          cat release-assets/agent-relay.rb
+      - name: Attach binaries, checksums and formula to GitHub Release
         shell: bash
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
@@ -265,3 +278,37 @@ jobs:
               gh release view "$TAG" >/dev/null 2>&1 || exit 1
           fi
           gh release upload "$TAG" release-assets/* --clobber
+      - name: Publish Homebrew formula to Wearer-Lab/homebrew-tap
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        shell: bash
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ] && [ -z "$HOMEBREW_TAP_DEPLOY_KEY" ]; then
+            echo "::warning::Neither HOMEBREW_TAP_TOKEN nor HOMEBREW_TAP_DEPLOY_KEY is configured; the generated formula is attached to the GitHub release, but Wearer-Lab/homebrew-tap was not updated."
+            exit 0
+          fi
+          tap_dir="$RUNNER_TEMP/homebrew-tap"
+          rm -rf "$tap_dir"
+          if [ -n "$HOMEBREW_TAP_TOKEN" ]; then
+            git clone --depth 1 "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/Wearer-Lab/homebrew-tap.git" "$tap_dir"
+          else
+            key_file="$RUNNER_TEMP/homebrew-tap-deploy-key"
+            printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$key_file"
+            chmod 600 "$key_file"
+            export GIT_SSH_COMMAND="ssh -i '$key_file' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+            git clone --depth 1 "git@github.com:Wearer-Lab/homebrew-tap.git" "$tap_dir"
+          fi
+          mkdir -p "$tap_dir/Formula"
+          cp release-assets/agent-relay.rb "$tap_dir/Formula/agent-relay.rb"
+          cd "$tap_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/agent-relay.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew formula already up to date"
+          else
+            git commit -m "agent-relay ${TAG}"
+            git push
+          fi
+          rm -f "$RUNNER_TEMP/homebrew-tap-deploy-key"

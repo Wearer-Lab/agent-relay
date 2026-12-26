@@ -9,15 +9,18 @@ const SKIP_NO_SQLITE = !DatabaseSync ? 'node:sqlite requires Node 22.5+' : false
 import { CloudflareSandboxProvider } from '../worker/sandbox-provider.mjs';
 import teamWorker, { authorizeRequest, dispatchSlackWebhook, verifyTeamJwt } from '../worker/team-worker.mjs';
 import { RoomDO } from '../worker/room-do.mjs';
-import { injectEgressAuth } from '../worker/outbound-proxy.mjs';
+import { injectEgressAuth, createOutboundHandler } from '../worker/outbound-proxy.mjs';
+import { webcrypto } from 'node:crypto';
 
 const httpsUrl = (hostAndPath) => ['https', '://', hostAndPath].join('');
 const wssUrl = (hostAndPath) => ['wss', '://', hostAndPath].join('');
 
-function makeSqliteRoomDO() {
+function makeSqliteRoomDO(env = {}) {
   const db = new DatabaseSync(':memory:');
   const sockets = [];
   const sentEvents = [];
+  const alarms = [];
+  const waits = [];
   sockets.push({ send: (msg) => sentEvents.push(JSON.parse(msg)) });
   const sql = {
     exec(query, ...params) {
@@ -36,11 +39,12 @@ function makeSqliteRoomDO() {
     },
   };
   const ctx = {
-    storage: { sql },
+    storage: { sql, setAlarm: async (at) => { alarms.push(at); } },
     getWebSockets: () => sockets,
     acceptWebSocket: (ws) => sockets.push(ws),
+    waitUntil: (promise) => { waits.push(promise); },
   };
-  return { room: new RoomDO(ctx, {}), sentEvents };
+  return { room: new RoomDO(ctx, env), sentEvents, alarms, waits };
 }
 
 test('CloudflareSandboxProvider lifecycle: spawn -> exec -> snapshot -> resume -> kill', async () => {
@@ -119,7 +123,7 @@ test('Team worker RBAC authorization and Slack webhook dispatch', async () => {
   assert.match(sentBody.text, /Blocker/);
 });
 
-test('Outbound Worker injects BYO API keys only for allowed hosts', () => {
+test('Outbound Worker injects BYO API keys only for allowed hosts', async () => {
   const req = new Request(httpsUrl('api.anthropic.com/v1/messages'));
   const authed = injectEgressAuth(req, { ANTHROPIC_API_KEY: 'sk-ant-test' });
   assert.equal(authed.headers.get('x-api-key'), 'sk-ant-test');
@@ -127,6 +131,75 @@ test('Outbound Worker injects BYO API keys only for allowed hosts', () => {
   const untrusted = new Request(httpsUrl('evil.example.com/steal'));
   const untouched = injectEgressAuth(untrusted, { ANTHROPIC_API_KEY: 'sk-ant-test' });
   assert.equal(untouched.headers.get('x-api-key'), null);
+
+  let forwarded = null;
+  const handler = createOutboundHandler(async (request) => {
+    forwarded = request;
+    return new Response('ok');
+  });
+  const response = await handler(new Request(httpsUrl('api.openai.com/v1/chat')), { OPENAI_API_KEY: 'sk-openai-test' });
+  assert.equal(response.status, 200);
+  assert.equal(forwarded.headers.get('authorization'), 'Bearer sk-openai-test');
+  const blocked = new Request(httpsUrl('api.github.com/user'));
+  const unchanged = await createOutboundHandler(async (request) => request)(blocked, {});
+  assert.equal(unchanged.headers.get('authorization'), null);
+});
+
+test('Team Worker /sandboxes dispatch enforces RBAC, adapter configuration and experimental status', async () => {
+  const ownerHeaders = { authorization: 'Bearer team-token', 'x-relay-role': 'owner', 'content-type': 'application/json' };
+  const baseEnv = { TEAM_MASTER_TOKEN: 'team-token' };
+  const unauthenticated = await teamWorker.fetch(new Request(httpsUrl('team.example/sandboxes/spawn'), { method: 'POST', body: '{}' }), baseEnv);
+  assert.equal(unauthenticated.status, 401);
+  const observer = await teamWorker.fetch(new Request(httpsUrl('team.example/sandboxes/spawn'), {
+    method: 'POST',
+    headers: { authorization: 'Bearer team-token', 'x-relay-role': 'observer', 'content-type': 'application/json' },
+    body: JSON.stringify({ tier: 'blaxel' }),
+  }), baseEnv);
+  assert.equal(observer.status, 403);
+
+  const cloudflareUnavailable = await teamWorker.fetch(new Request(httpsUrl('team.example/sandboxes/spawn'), {
+    method: 'POST', headers: ownerHeaders, body: JSON.stringify({ tier: 'cloudflare-container', sandboxId: 'sbx-cf' }),
+  }), baseEnv);
+  assert.equal(cloudflareUnavailable.status, 501);
+  const cloudflareBody = await cloudflareUnavailable.json();
+  assert.equal(cloudflareBody.error.code, 'SANDBOX_RUNTIME_UNAVAILABLE');
+  assert.match(cloudflareBody.error.message, /experimental|not configured/i);
+
+  const lifoUnavailable = await teamWorker.fetch(new Request(httpsUrl('team.example/sandboxes/spawn'), {
+    method: 'POST', headers: ownerHeaders, body: JSON.stringify({ tier: 'lifo-node', sandboxId: 'sbx-lifo' }),
+  }), baseEnv);
+  assert.equal(lifoUnavailable.status, 501);
+  assert.match((await lifoUnavailable.json()).error.message, /experimental|not bundled/i);
+
+  const missingBlaxel = await teamWorker.fetch(new Request(httpsUrl('team.example/sandboxes/spawn'), {
+    method: 'POST', headers: ownerHeaders, body: JSON.stringify({ tier: 'blaxel', sandboxId: 'sbx-none' }),
+  }), baseEnv);
+  assert.equal(missingBlaxel.status, 501);
+  assert.match((await missingBlaxel.json()).error.message, /BLAXEL_API_KEY/);
+  const missingFly = await teamWorker.fetch(new Request(httpsUrl('team.example/sandboxes/spawn'), {
+    method: 'POST', headers: ownerHeaders, body: JSON.stringify({ tier: 'fly-sprites', sandboxId: 'sbx-none' }),
+  }), baseEnv);
+  assert.equal(missingFly.status, 501);
+  assert.match((await missingFly.json()).error.message, /FLY_API_TOKEN/);
+
+  const calls = [];
+  const blaxelEnv = {
+    ...baseEnv,
+    BLAXEL_API_KEY: 'blk_test',
+    FETCH_FN: async (url, init) => {
+      calls.push({ url, init });
+      return { ok: true, status: 200, json: async () => ({ id: 'sbx-b1', state: 'running' }) };
+    },
+  };
+  const spawned = await teamWorker.fetch(new Request(httpsUrl('team.example/sandboxes/spawn'), {
+    method: 'POST', headers: ownerHeaders, body: JSON.stringify({ tier: 'blaxel', sandboxId: 'sbx-b1', instanceType: 'standard-1' }),
+  }), blaxelEnv);
+  assert.equal(spawned.status, 200);
+  const spawnedBody = await spawned.json();
+  assert.equal(spawnedBody.ok, true);
+  assert.equal(spawnedBody.result.tier, 'blaxel');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.headers.authorization, 'Bearer blk_test');
 });
 
 test('BlaxelSandboxProvider and FlySpritesSandboxProvider lifecycle', async () => {
@@ -365,6 +438,11 @@ test('RoomDO supports lifo_exec, lifo_snapshot, lifo_restore, and sandbox_fork b
   const snapRes = room.handleRpc({ op: 'lifo_snapshot', params: { boxId: 'b1' } });
   assert.equal(snapRes.ok, true);
   assert.equal(snapRes.result.fileCount, 1);
+  assert.equal(snapRes.result.format, 'lifo-sqlite-json-v1');
+  assert.equal(snapRes.result.experimental, true);
+  const listed = room.handleRpc({ op: 'lifo_exec', params: { boxId: 'b1', action: 'ls' } });
+  assert.equal(listed.result.experimental, true);
+  assert.match(listed.result.note, /no QuickJS/i);
 
   const restoreRes = room.handleRpc({ op: 'lifo_restore', params: { snapshotId: snapRes.result.snapshotId, targetBoxId: 'b2' } });
   assert.equal(restoreRes.result.restoredFiles, 1);
@@ -380,4 +458,139 @@ test('RoomDO supports lifo_exec, lifo_snapshot, lifo_restore, and sandbox_fork b
   assert.equal(forkRes.ok, true);
   assert.equal(forkRes.result.forkedCount, 2);
   assert.ok(sentEvents.some((e) => e.type === 'sandbox_forked' && e.children.length === 2));
+});
+
+async function hmacHex(secret, text) {
+  const key = await webcrypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const sig = await webcrypto.subtle.sign('HMAC', key, new TextEncoder().encode(text));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+test('RoomDO queues signed webhook and Slack notifications with event filtering, HMAC and retry backoff', { skip: SKIP_NO_SQLITE }, async () => {
+  const calls = [];
+  let failGenericOnce = true;
+  const env = {
+    WEBHOOK_RETRY_BASE_MS: 1000,
+    WEBHOOK_RETRY_MAX_MS: 300000,
+    FETCH_FN: async (url, init) => {
+      calls.push({ url, init });
+      if (url.includes('hooks.example/generic') && failGenericOnce) {
+        failGenericOnce = false;
+        return { ok: false, status: 500 };
+      }
+      return { ok: true, status: 204 };
+    },
+  };
+  const { room, waits, alarms } = makeSqliteRoomDO(env);
+
+  const generic = room.handleRpc({
+    op: 'webhook_set',
+    params: { id: 'generic', url: 'https://hooks.example/generic', kind: 'generic', secret: 'whsec_test', events: ['message'] },
+  });
+  assert.equal(generic.ok, true);
+  assert.equal(generic.result.secret, 'whsec_test');
+  const slack = room.handleRpc({
+    op: 'webhook_set',
+    params: { id: 'slack', url: 'https://hooks.slack.example/services/T/B/X', kind: 'slack', secret: 'slack_test', events: ['message', 'human_escalation'] },
+  });
+  assert.equal(slack.ok, true);
+  const claimHook = room.handleRpc({
+    op: 'webhook_set',
+    params: { id: 'claim', url: 'https://hooks.example/claim', kind: 'generic', secret: 'claim_test', events: ['claim'] },
+  });
+  assert.equal(claimHook.ok, true);
+  for (const blockedUrl of [
+    'http://127.0.0.1/hook',
+    'http://10.0.0.8/hook',
+    'http://192.168.1.4/hook',
+    'http://169.254.169.254/latest/meta-data',
+    'http://localhost/hook',
+    'http://api.internal/hook',
+    'http://[::1]/hook',
+    'http://[fd00::1]/hook',
+    'http://[fe80::1]/hook',
+    'http://[::ffff:127.0.0.1]/hook',
+    'http://[::ffff:10.0.0.1]/hook',
+    'http://[::ffff:192.168.1.1]/hook',
+    'http://[::ffff:169.254.169.254]/hook',
+  ]) {
+    const invalid = room.handleRpc({ op: 'webhook_set', params: { url: blockedUrl } });
+    assert.equal(invalid.ok, false, `webhook URL should be rejected: ${blockedUrl}`);
+    assert.match(invalid.error.message, /private|loopback|credentials|valid/i);
+  }
+
+  const listed = room.handleRpc({ op: 'webhook_list' });
+  assert.equal(listed.result.webhooks.length, 3);
+  assert.ok(listed.result.webhooks.every((webhook) => !('secret' in webhook)), 'webhook_list must not leak signing secrets');
+
+  const sent = room.handleRpc({
+    op: 'send',
+    params: { from: 'atlas', to: '*', body: 'ship v2', summary: 'Release', messageId: 'msg-1' },
+  });
+  assert.equal(sent.ok, true);
+  assert.equal(waits.length, 1, 'one coalesced flush is scheduled for the message');
+  await waits[0];
+
+  assert.equal(calls.length, 2, 'message event notifies generic and Slack, not the claim-only webhook');
+  const genericCall = calls.find((call) => call.url.includes('hooks.example/generic'));
+  const slackCall = calls.find((call) => call.url.includes('hooks.slack.example'));
+  assert.ok(genericCall && slackCall);
+  assert.equal(genericCall.init.headers['x-agent-relay-event'], 'message');
+  assert.equal(slackCall.init.headers['x-agent-relay-event'], 'message');
+  const timestamp = genericCall.init.headers['x-agent-relay-timestamp'];
+  const expectedSig = `sha256=${await hmacHex('whsec_test', `${timestamp}.${genericCall.init.body}`)}`;
+  assert.equal(genericCall.init.headers['x-agent-relay-signature'], expectedSig);
+  const genericPayload = JSON.parse(genericCall.init.body);
+  assert.equal(genericPayload.event, 'message');
+  assert.equal(genericPayload.data.from, 'atlas');
+  assert.equal(genericPayload.data.body, 'ship v2');
+  const slackPayload = JSON.parse(slackCall.init.body);
+  assert.match(slackPayload.text, /Agent Relay/);
+  assert.match(slackPayload.text, /Release/);
+  assert.match(slackPayload.text, /ship v2/);
+
+  const deliveries = room.handleRpc({ op: 'webhook_deliveries', params: { webhookId: 'generic' } }).result.deliveries;
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0].attempts, 1);
+  assert.equal(deliveries[0].delivered_at, null);
+  assert.equal(deliveries[0].last_status, 500);
+  assert.ok(Date.parse(deliveries[0].next_attempt_at) > Date.parse(deliveries[0].last_attempt_at));
+  assert.ok(alarms.length >= 1, 'failed delivery schedules a Durable Object alarm for backoff');
+
+  const retryAt = Date.parse(deliveries[0].next_attempt_at) + 1;
+  const retried = await room.flushWebhookDeliveries(retryAt);
+  assert.equal(retried.delivered, 1);
+  const afterRetry = room.handleRpc({ op: 'webhook_deliveries', params: { webhookId: 'generic' } }).result.deliveries[0];
+  assert.ok(afterRetry.delivered_at);
+  assert.equal(afterRetry.attempts, 2);
+  assert.equal(afterRetry.last_status, 204);
+
+  const claimed = room.handleRpc({ op: 'claim', params: { agentId: 'atlas', resource: 'src/a.ts', note: 'owner' } });
+  assert.equal(claimed.ok, true);
+  await waits[waits.length - 1];
+  const claimCalls = calls.filter((call) => call.url.includes('hooks.example/claim'));
+  assert.equal(claimCalls.length, 1, 'claim event only reaches the claim-filtered webhook');
+  const claimPayload = JSON.parse(claimCalls[0].init.body);
+  assert.equal(claimPayload.event, 'claim');
+  assert.equal(claimPayload.data.resource, 'src/a.ts');
+
+  room.handleRpc({ op: 'ask_human', params: { from: 'atlas', urgency: 'blocker', title: 'Need approval', body: 'Ship it?' } });
+  await waits[waits.length - 1];
+  const humanCall = calls.find((call) => call.url.includes('hooks.slack.example') && call.init.headers['x-agent-relay-event'] === 'human_escalation');
+  assert.ok(humanCall);
+  const humanPayload = JSON.parse(humanCall.init.body);
+  assert.match(humanPayload.text, /BLOCKER/);
+  assert.match(humanPayload.text, /Need approval/);
+  assert.equal(humanPayload.delivery_id.length > 0, true);
+
+  const deleted = room.handleRpc({ op: 'webhook_delete', params: { id: 'claim' } });
+  assert.equal(deleted.ok, true);
+  assert.equal(room.handleRpc({ op: 'webhook_list' }).result.webhooks.length, 2);
+  assert.equal(room.handleRpc({ op: 'webhook_deliveries', params: { webhookId: 'claim' } }).result.deliveries.length, 0);
 });

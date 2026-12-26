@@ -76,7 +76,7 @@
         <li><span>Start a runner in the project</span><code>agent-relay launch claude</code></li>
         <li><span>Enable interactive PWA control</span><code>agent-relay daemon --control</code></li>
       </ol>
-      <p class="note">Captains, escalations, remote pairing codes, claims, and 3-tier sandboxes appear automatically as agents check in.</p>
+      <p class="note">Captains, escalations, remote pairing codes, claims, and sandboxes appear automatically as agents check in.</p>
     </section>
 
     <div class="gauges" id="gauges">
@@ -84,7 +84,7 @@
       <button type="button" class="gauge rise" data-go="inbox" id="g-inbox"><span class="g-label">Human Inbox</span><strong id="kpi-inbox">0</strong><span class="g-sub" id="kpi-inbox-sub">open escalations</span></button>
       <button type="button" class="gauge rise" data-go="pairings" id="g-pairings"><span class="g-label">Pairing Queue</span><strong id="kpi-pairings">0</strong><span class="g-sub" id="kpi-pairings-sub">pending remote approvals</span></button>
       <button type="button" class="gauge rise" data-go="stream" id="g-claims"><span class="g-label">Active Claims</span><strong id="kpi-claims">0</strong><span class="g-sub" id="kpi-claims-sub">files and resources</span></button>
-      <button type="button" class="gauge rise" data-go="sandboxes" id="g-sandboxes"><span class="g-label">Sandboxes</span><strong id="kpi-sandboxes">0</strong><span class="g-sub" id="kpi-sandboxes-sub">Lifo · Unkernel · Cloud</span></button>
+      <button type="button" class="gauge rise" data-go="sandboxes" id="g-sandboxes"><span class="g-label">Sandboxes</span><strong id="kpi-sandboxes">0</strong><span class="g-sub" id="kpi-sandboxes-sub">Docker · SSH · Team Cloud</span></button>
       <button type="button" class="gauge rise" data-go="stream" id="g-events"><span class="g-label">Live Events</span><strong id="kpi-events">0</strong><span class="g-sub" id="kpi-events-sub">local + fleet push</span></button>
     </div>
 
@@ -209,28 +209,24 @@
   <section id="view-sandboxes" class="view" data-view="sandboxes" aria-labelledby="h-sandboxes" hidden>
     <header class="view-head rise">
       <div>
-        <p class="kicker">3-Tier Execution</p>
+        <p class="kicker">Sandbox Execution</p>
         <h1 id="h-sandboxes">Sandboxes</h1>
       </div>
-      <p id="sandboxes-meta" class="project">Lifo · Unkernel · Cloudflare</p>
+      <p id="sandboxes-meta" class="project">Docker · SSH · Team Cloud adapters (Lifo/Unkernel/Containers experimental)</p>
     </header>
 
     <div class="toolbar rise">
-      <button id="lifoBtn" class="btn-primary" type="button">Launch Lifo Browser Preview</button>
       <button id="pushBtnCard" type="button">Test Web Push Subscription</button>
       <span class="spacer"></span>
       <span class="chip ok">ToS-safe · local-brain-remote-hands</span>
     </div>
 
-    <section id="lifoPanel" class="panel lifo-panel rise" hidden>
+    <section id="experimentalSandboxes" class="panel rise">
       <div class="panel-head">
-        <h2>Lifo Tier 1 Browser Sandbox</h2>
-        <span class="note">@lifo-sh/ui preview · client-side only · &lt; 1 ms VFS</span>
+        <h2>Experimental sandbox tiers</h2>
+        <span class="note">not bundled in v2.1.1</span>
       </div>
-      <div class="lifo-frame-wrap">
-        <div class="lifo-frame-bar"><i></i><i></i><i></i><span>lifo --tier browser-preview · /workspace</span></div>
-        <iframe id="lifoFrame" title="Lifo Browser Sandbox" sandbox="allow-scripts"></iframe>
-      </div>
+      <p class="note">Local <code>docker:&lt;id&gt;</code> / <code>ssh:&lt;host&gt;</code> execution and configured Team Cloud Blaxel/Fly.io Sprites adapters are supported. Lifo, Unkernel and Cloudflare Containers require optional runtimes or bindings and are planned/experimental.</p>
     </section>
 
     <div id="sandboxes" class="runways"><p class="empty">No active sandboxes registered in this room.</p></div>

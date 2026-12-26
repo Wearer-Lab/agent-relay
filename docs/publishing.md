@@ -119,6 +119,14 @@ hours and after every Cloudflare deploy.
    automation token with publish permission on all six packages (root plus the five
    platform packages). Both release workflows use it only when the secret exists.
    Remove it once trusted publishing works for every package.
+5. **Homebrew tap.** Keep the public `Wearer-Lab/homebrew-tap` repository present and
+   configure ONE of these repository secrets for `release-v2.yml`:
+   - `HOMEBREW_TAP_DEPLOY_KEY`: a write-enabled SSH deploy key on
+     `Wearer-Lab/homebrew-tap` (preferred; no broad account token), or
+   - `HOMEBREW_TAP_TOKEN`: a fine-grained token with contents write access to that
+     tap repository.
+   Without either secret the release still uploads the generated formula and
+   `SHA256SUMS.txt` to the GitHub release, but cannot push to the tap.
 
 The publish jobs need npm 11.5.1 or later for trusted publishing; both workflows
 install it. Provenance (`--provenance`, also set by `publishConfig.provenance`)
@@ -181,6 +189,23 @@ version.
 
 CI (`.github/workflows/ci.yml`) runs on pull requests and `main` and should be
 green before tagging; the release workflow does not wait for it.
+
+## Homebrew formula
+
+`packaging/homebrew/agent-relay.rb` is a multi-arch Homebrew formula for macOS
+(`on_macos` with `on_arm` and `on_intel`) and Linux (`on_linux` with `on_intel`
+and `on_arm`). It downloads the versioned GitHub Release archive for the host
+and verifies its SHA-256 checksum. `scripts/update-homebrew-formula.mjs`
+regenerates the formula from the release job's `SHA256SUMS.txt`.
+
+`release-v2.yml` runs that generator after building all five platform archives,
+verifies every archive has a checksum, attaches the generated formula to the GitHub
+release, and pushes `Formula/agent-relay.rb` to `Wearer-Lab/homebrew-tap` using the
+configured `HOMEBREW_TAP_DEPLOY_KEY` (write deploy key) or `HOMEBREW_TAP_TOKEN`
+contents-write token. Without either secret the release job warns and skips only
+the tap push; the attached formula and checksums are still published. The
+checked-in formula carries placeholder checksums until a release build replaces
+them; `brew install` becomes installable once the GitHub release assets exist.
 
 ## Verify the public installation
 

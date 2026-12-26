@@ -76,6 +76,36 @@ try{
   assert.equal(manifest.repository?.url,'git+https://github.com/Wearer-Lab/agent-relay.git',`${manifestPath} repository must match package.json`);
   assert.ok(manifest.files?.some(file=>/^bin\/agent-relay(?:\.exe)?$/.test(file)),`${manifestPath} must package its native binary`);
  }
+ // Homebrew formula must be multi-arch, version-synced, em-dash free, and
+ // paired with release automation that publishes the checksummed formula to the tap.
+ const formula=await fs.readFile(path.join(root,'packaging','homebrew','agent-relay.rb'),'utf8');
+ assert.ok(formula.includes('class AgentRelay < Formula'),'Homebrew formula class missing');
+ assert.ok(formula.includes(`version "${pkg.version}"`),'Homebrew formula version must match package.json');
+ assert.ok(!/—/.test(formula),'Homebrew formula must not contain em-dashes');
+ for(const block of ['on_macos','on_arm','on_intel','on_linux'])assert.ok(formula.includes(block),`Homebrew formula missing ${block}`);
+ for(const target of ['darwin-arm64','darwin-x64','linux-x64','linux-arm64']){
+  assert.ok(formula.includes(`agent-relay-v${pkg.version}-${target}.tar.gz`),`Homebrew formula missing ${target} release archive URL`);
+ }
+ const formulaHashes=[...formula.matchAll(/sha256\s+"([0-9a-f]{64})"/g)];
+ assert.equal(formulaHashes.length,4,'Homebrew formula must declare four arch sha256 checksums');
+ const releaseV2=await fs.readFile(path.join(root,'.github','workflows','release-v2.yml'),'utf8');
+ assert.ok(releaseV2.includes('scripts/update-homebrew-formula.mjs'),'release-v2.yml must regenerate the Homebrew formula from release checksums');
+ assert.ok(releaseV2.includes('Wearer-Lab/homebrew-tap'),'release-v2.yml must publish the formula to Wearer-Lab/homebrew-tap');
+ // Exercise the Homebrew generator with a release-like checksum manifest.
+ const genTmp=await fs.mkdtemp(path.join(tmp,'homebrew-gen-'));
+ const genHashes={};
+ for(let i=1;i<=4;i++)genHashes[`agent-relay-v${pkg.version}-${['darwin-arm64','darwin-x64','linux-x64','linux-arm64'][i-1]}.tar.gz`]=String(i).repeat(64);
+ const sumsPath=path.join(genTmp,'SHA256SUMS.txt');
+ await fs.writeFile(sumsPath,Object.entries(genHashes).map(([name,hash])=>`${hash}  ${name}`).join('\n')+'\n');
+ const genPath=path.join(genTmp,'agent-relay.rb');
+ await exec(process.execPath,[path.join(root,'scripts','update-homebrew-formula.mjs'),'--version',pkg.version,'--checksums',sumsPath,'--out',genPath]);
+ const generated=await fs.readFile(genPath,'utf8');
+ for(const [name,hash] of Object.entries(genHashes))assert.ok(generated.includes(hash),`generated formula missing checksum for ${name}`);
+ assert.ok(generated.includes(`agent-relay --version`),'generated formula test should check --version');
+ await fs.writeFile(sumsPath,Object.entries(genHashes).slice(0,3).map(([name,hash])=>`${hash}  ${name}`).join('\n')+'\n');
+ let missingChecksumFailed=false;
+ try{await exec(process.execPath,[path.join(root,'scripts','update-homebrew-formula.mjs'),'--version',pkg.version,'--checksums',sumsPath,'--out',genPath]);}catch{missingChecksumFailed=true;}
+ assert.ok(missingChecksumFailed,'Homebrew generator must fail when a release checksum is missing');
  const [packed]=JSON.parse((await run(['pack','--json','--ignore-scripts','--pack-destination',tmp])).stdout);
   for(const file of packed.files){
    assert.match(file.path,/^(bin\/[^/]+\.mjs|lib\/opencode-shim\.mjs|lib\/dashboard\/.+|scripts\/prepublish\.mjs$|docs\/[^/]+\.md$|README\.md$|CHANGELOG\.md$|LICENSE$|package\.json$|npm-shrinkwrap\.json$)/,`Unexpected published file: ${file.path}`);

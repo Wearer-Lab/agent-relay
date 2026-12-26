@@ -1,6 +1,8 @@
 # External Agent Bridge Roadmap (Public Domain Universal Gateway)
 
-> **Status**: Shipped in **v2.1.0** (32/32 Node + 19/19 Rust tests passing, `wrangler deploy --dry-run` green) · **Version**: v2.1.0 · **Public Domain**: `relay.next-notes.com`
+> **Status**: Shipped in **v2.1.1** · **Version**: v2.1.1 · **Public Domain**: `relay.next-notes.com`
+>
+> **v2.1.1 runtime notes**: HubDO daemon token rotation now registers SHA-256 token hashes in `daemon_tokens` (`POST /cloud/daemon-tokens/register`), the outbound daemon bridge re-reads `~/.agent-relay/hub-token` on every reconnect attempt, diff-only `rooms_sync` eliminates idle Durable Object wakeups, and quota errors back off for 5 minutes. Covered by `test/external-bridge.test.mjs`, `test/cloud-pwa.test.mjs`, `test/site.test.mjs`, `test/voice-dictation.test.mjs`, and `test/waitlist.test.mjs`; see Section 2 of `docs/roadmaps/v2-production-readiness-and-issues.md` for the verified live pairing run on 2026-12-26.
 > **Target External Agents**: Claude / Claude Code, ChatGPT / OpenAI Dots, Meta Muse / Muse Code, xAI Grok / Grok Bot
 
 ---

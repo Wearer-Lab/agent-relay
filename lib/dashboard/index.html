@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark light"><title>Agent Relay · Dashboard</title>
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
-<script src="/assets/theme.js"></script><link rel="stylesheet" href="/assets/dashboard.css"><script src="/assets/model.js" defer></script><script src="/assets/dashboard.js" defer></script>
+<script src="/assets/theme.js"></script><link rel="stylesheet" href="/assets/dashboard.css"><script src="/assets/model.js" defer></script><script src="/assets/voice.js" defer></script><script src="/assets/dashboard.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -97,6 +97,17 @@
 <section id="view-messages" class="view" data-view="messages" aria-labelledby="h-messages" hidden>
 <header class="view-head rise"><div><p class="kicker">Conversation</p><h1 id="h-messages">Messages</h1></div><p id="message-range" class="project">Latest 100 messages</p></header>
 <div class="toolbar rise"><label class="field grow"><span class="sr-only">Search messages</span><input id="search" type="search" placeholder="Search messages or agent IDs  ( / )"></label><label class="field"><span class="sr-only">Filter by agent</span><select id="agent-filter"><option value="">All agents</option></select></label><label class="switch pending-filter"><input id="pending-only" type="checkbox"><span>Unacknowledged</span></label></div>
+<section id="control-composer" class="panel composer rise" hidden aria-labelledby="h-composer">
+<div class="panel-head"><h2 id="h-composer">Send message</h2><span class="note">Control Mode · hold the mic to dictate</span></div>
+<div class="composer-row">
+<label class="field composer-target"><span class="sr-only">Recipient agent ID or *</span><input id="msg-to" type="text" placeholder="* or agent ID" value="*" autocomplete="off" aria-label="Recipient"></label>
+<label class="field grow"><span class="sr-only">Message</span><input id="msg-body" type="text" placeholder="Message an agent (or hold mic to dictate)" autocomplete="off" aria-label="Message"></label>
+<button id="msg-voice" class="voice-btn" type="button" aria-label="Hold to dictate message" title="Hold to record voice, release to finish"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></button>
+<button id="msg-send" class="composer-send" type="button">Send</button>
+</div>
+<div id="msg-voice-live" class="voice-live" role="status" aria-live="polite" hidden></div>
+<p id="msg-status" class="note composer-status" role="status" aria-live="polite" hidden></p>
+</section>
 <div id="messages" class="messages"><p class="empty">Loading conversation…</p></div>
 </section>
 

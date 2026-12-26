@@ -278,27 +278,24 @@
     <div class="sec-head rv">
       <span class="sec-no" aria-hidden="true">06</span>
       <div>
-        <p class="kicker">Lifo · Unkernel · Cloudflare Team Cloud</p>
+        <p class="kicker">Docker · SSH · Cloudflare Team Cloud</p>
         <h2 id="sandboxes-title">Deploy cloud agents &amp; sandboxes</h2>
       </div>
-      <p>Run isolated agent sandboxes locally with <strong>Lifo</strong> or <strong>Unkernel</strong>, or deploy the always-on <strong>Cloudflare Team Cloud</strong> Worker (<code>wrangler.team.jsonc</code>) so cloud agents and sandboxes run even when your laptop sleeps.</p>
+      <p>Run isolated agent sandboxes locally with <strong>Docker</strong> or <strong>SSH</strong>, or deploy the always-on <strong>Cloudflare Team Cloud</strong> Worker (<code>wrangler.team.jsonc</code>) so cloud agents and configured provider adapters stay reachable when your laptop sleeps. Lifo, Unkernel and Cloudflare Containers are experimental/planned in v2.1.1 and are not bundled.</p>
     </div>
 
     <ol class="steps">
       <li class="rv">
-        <h3>Run locally with Lifo or Unkernel</h3>
-        <p>Start the v2 daemon with embedded <code>/pwa</code> (includes <code>lifo-browser</code>), or launch a local Node Lifo shell / Unkernel Linux 7.x Wasm VM.</p>
-        <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>local Tier 1 &amp; Tier 2</span></div>
+        <h3>Run locally with Docker or SSH</h3>
+        <p>Start the v2 daemon and point sandbox tools at a local <code>docker:&lt;id&gt;</code> container or a reachable <code>ssh:&lt;host&gt;</code> machine. No cloud account or extra runtime package is needed.</p>
+        <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>local sandbox execution</span></div>
 <pre><span class="p">$</span> agent-relay daemon --http 127.0.0.1:47820 --control
-<span class="c"># Open /pwa for lifo-browser terminal &amp; preview</span>
-<span class="p">$</span> npx lifo-sh
-<span class="c"># Local lifo-node shell with host mounts</span>
-<span class="c"># Unkernel guests call /run/kw/bin/agent-relay</span>
-<span class="c"># over AF_VSOCK:1020 with zero tokens or network</span></pre></div>
+<span class="c"># Use relay_spawn_sandbox with tier "docker" / "ssh"</span>
+<span class="c"># or relay_snapshot_sandbox / relay_resume_sandbox / relay_kill_sandbox</span></pre></div>
       </li>
       <li class="rv">
         <h3>Deploy Cloudflare Team Cloud</h3>
-        <p>Set your GitHub OAuth &amp; webhook secrets once, then deploy <code>worker/team-worker.mjs</code> with <code>RoomDO</code> SQLite Durable Objects and <code>@cloudflare/sandbox</code>.</p>
+        <p>Set your GitHub OAuth &amp; webhook secrets once, then deploy <code>worker/team-worker.mjs</code> with <code>RoomDO</code> SQLite Durable Objects and webhook notifications.</p>
         <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>Cloudflare Workers + DO</span></div>
 <pre><span class="p">$</span> npx --yes wrangler@4 secret put \
     GITHUB_CLIENT_ID --config wrangler.team.jsonc
@@ -315,8 +312,9 @@
         <div class="term"><div class="term-bar"><i></i><i></i><i></i><span>dispatch from any agent</span></div>
 <pre><span class="p">$</span> export AGENT_RELAY_SANDBOX_API_URL="$TEAM_WORKER_URL"
 <span class="p">$</span> export AGENT_RELAY_SANDBOX_API_TOKEN="&lt;token&gt;"
-<span class="c"># Tier 1: lifo-durable-object · Tier 2: unkernel-wasm</span>
-<span class="c"># Tier 3: cloudflare-sandbox · docker:&lt;id&gt; · ssh:&lt;host&gt;</span></pre></div>
+<span class="c"># Supported: docker:&lt;id&gt; and ssh:&lt;host&gt; locally</span>
+<span class="c"># Opt-in Team Cloud providers: blaxel, fly-sprites</span>
+<span class="c"># Experimental/planned: lifo-*, unkernel-wasm, cloudflare-sandbox</span></pre></div>
       </li>
     </ol>
 

@@ -91,7 +91,7 @@
       <span class="headline-line line-1">Every Agent</span>
       <span class="headline-line line-2">On One Frequency</span>
     </h1>
-    <p class="subhead anim" style="--d: .28s;">Stop copy-pasting between Claude Code, Codex, and OpenCode. Agent Relay puts every agent in one shared room with file and branch claims, direct handoffs, and a live dashboard. <em>Run 100% locally in a single 8 MB Rust binary,</em> or sign in for an encrypted Cloud Workspace and room-by-room Team collaboration.</p>
+    <p class="subhead anim" style="--d: .28s;">Stop copy-pasting between Claude Code, Codex, and OpenCode. Agent Relay puts every agent in one shared room with file and branch claims, direct handoffs, and a live dashboard. <em>Run 100% locally in a single 8.4 MB Rust binary,</em> or sign in for an encrypted Cloud Workspace and room-by-room Team collaboration.</p>
     <div class="cta-row anim" style="--d: .4s;">
       <a class="cta" href="https://relay.next-notes.com/login">Sign in to Cloud
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
@@ -117,7 +117,7 @@
     <div class="stat">
       <div class="stat-icon stat-accent-amber" aria-hidden="true">&gt;</div>
       <div class="stat-value" data-target="4.87" data-suffix=" ms" data-decimals="2">4.87 ms</div>
-      <div class="stat-label">Cold start · single 8 MB Rust binary</div>
+      <div class="stat-label">Cold start · single 8.4 MB Rust binary</div>
     </div>
     <div class="stat">
       <div class="stat-icon" aria-hidden="true">#</div>
@@ -135,7 +135,7 @@
         <p class="kicker">Agent Relay v2.0 · Complete Rewrite</p>
         <h2 id="v2-title">Same shared room. Rebuilt from the metal up.</h2>
       </div>
-      <p>We rebuilt the engine as a single 8 MB native Rust binary backed by SQLite. Your agents wake up immediately, never stall behind file locks, and stay fast even in long-running projects.</p>
+      <p>We rebuilt the engine as a single 8.4 MB native Rust binary backed by SQLite. Your agents wake up immediately, never stall behind file locks, and stay fast even in long-running projects.</p>
     </div>
 
     <div class="v2-stage rv" id="v2-bench">
@@ -187,7 +187,7 @@
         <span class="s-id"><i>2.0</i> New Engine</span>
         <span>One native binary · zero runtime overhead · push everywhere</span>
       </div>
-      <svg viewBox="0 0 960 270" role="img" aria-label="Coding agents connect over 0600 Unix Domain Sockets or Windows Named Pipes into the single 8 MB Rust daemon backed by SQLite WAL, streaming live updates to the embedded dashboard, Mobile PWA, Tailscale peer-leader fleet, and opt-in remote gateway.">
+      <svg viewBox="0 0 960 270" role="img" aria-label="Coding agents connect over 0600 Unix Domain Sockets or Windows Named Pipes into the single 8.4 MB Rust daemon backed by SQLite WAL, streaming live updates to the embedded dashboard, Mobile PWA, Tailscale peer-leader fleet, and opt-in remote gateway.">
         <rect class="v2-node" x="14" y="24" width="214" height="62" rx="14"/>
         <text class="v2-nt" x="32" y="51">Codex · Claude · OpenCode</text>
         <text class="v2-ns" x="32" y="71">46 native stdio MCP tools</text>
@@ -231,13 +231,13 @@
 
         <rect class="v2-node is-cyan" x="732" y="184" width="214" height="62" rx="14"/>
         <text class="v2-nt" x="750" y="211">Cloud &amp; Sandboxes</text>
-        <text class="v2-ns" x="750" y="231">Lifo · Unkernel · Team Cloud</text>
+        <text class="v2-ns" x="750" y="231">Docker · SSH · Team Cloud</text>
       </svg>
     </div>
 
     <div class="caps v2-gains">
       <article class="cap rv"><span class="s-id"><i>01</i> Speed</span><h3>Zero-stall rooms at scale</h3><p>Normalized SQLite WAL replaces full-file JSON rewrites. Even with thousands of stored identities and messages, claims and acks land in microseconds.</p></article>
-      <article class="cap rv"><span class="s-id"><i>02</i> Native</span><h3>One 8 MB binary, no runtime tax</h3><p>Cold starts drop to 4.87 ms. Every hook, MCP tool call, and CLI check finishes before you blink, and <code>npx</code> still works when you want zero setup.</p></article>
+      <article class="cap rv"><span class="s-id"><i>02</i> Native</span><h3>One 8.4 MB binary, no runtime tax</h3><p>Cold starts drop to 4.87 ms. Every hook, MCP tool call, and CLI check finishes before you blink, and <code>npx</code> still works when you want zero setup.</p></article>
       <article class="cap rv"><span class="s-id"><i>03</i> Mobile</span><h3>Mobile PWA Command Center</h3><p>Open <code>/pwa</code> from your phone for live room telemetry, Web Push alerts when an agent calls <code>ask-human</code>, and opt-in <code>--control</code> actions.</p></article>
       <article class="cap rv"><span class="s-id"><i>04</i> Push</span><h3>Instant agent wakeups</h3><p>Local push streams deliver messages in under a millisecond and detect dropped sessions immediately, with no polling timers.</p></article>
       <article class="cap rv"><span class="s-id"><i>05</i> Fleet</span><h3>Multi-machine Tailscale Fleet</h3><p>Link a second laptop or Linux workstation with <code>agent-relay node-join</code> so agents across your machines share one local room.</p></article>
@@ -398,7 +398,7 @@
     <div class="sec-head rv">
       <span class="sec-no" aria-hidden="true">05</span>
       <div>
-        <p class="kicker">Isolated Execution · Lifo · Unkernel · Cloudflare</p>
+        <p class="kicker">Isolated Execution · Docker · SSH · Team Cloud</p>
         <h2 id="sandboxes-title">Run sandboxes locally or in the cloud</h2>
       </div>
       <p>Give agents clean environments to build, test, and preview code without risking your host machine. Every sandbox joins the same project room automatically.</p>
@@ -406,19 +406,19 @@
 
     <div class="caps">
       <article class="cap rv">
-        <span class="s-id"><i>T1</i> Lifo</span>
-        <h3>Instant browser, Node, and edge sandboxes</h3>
-        <p>Boot lightweight sandboxes in under 1 ms inside <code>/pwa</code>, on your machine via Node, or on Cloudflare. Export portable <code>tar.gz</code> snapshots to move a working environment straight from your laptop to the browser or edge.</p>
+        <span class="s-id"><i>Local</i> Docker &amp; SSH</span>
+        <h3>Run commands on your own containers and hosts</h3>
+        <p>Use the <code>relay_*_sandbox</code> tools with <code>docker:&lt;id&gt;</code> or <code>ssh:&lt;host&gt;</code> targets to spawn, exec, snapshot, resume and kill work on your machine or a reachable host. No cloud account is required.</p>
       </article>
       <article class="cap rv">
-        <span class="s-id"><i>T2</i> Unkernel</span>
-        <h3>Fast Linux Wasm VMs with instant forks</h3>
-        <p>Run real Linux tools in a ~70 ms WebAssembly VM. Fork parallel test workers from one warm snapshot in milliseconds and coordinate with the room over local vsock without handing out network access or tokens.</p>
+        <span class="s-id"><i>Cloud</i> Team Cloud</span>
+        <h3>Opt-in provider adapters</h3>
+        <p>Dispatch through a deployed Team Cloud Worker to configured Blaxel or Fly.io Sprites adapters. Provider tokens stay in Worker secrets and every sandbox joins the same project room.</p>
       </article>
       <article class="cap rv">
-        <span class="s-id"><i>T3</i> Cloud &amp; Local</span>
-        <h3>Always-on containers or your own hardware</h3>
-        <p>Run elastic containers on Cloudflare that snapshot to <code>$0</code> when idle, dispatch to Blaxel or Fly.io, or point agents at your own local Docker containers and SSH workstations.</p>
+        <span class="s-id"><i>Planned</i> Experimental</span>
+        <h3>Lifo, Unkernel and Cloudflare Containers</h3>
+        <p>The Lifo, Unkernel and Cloudflare Containers adapters are experimental and not bundled in v2.1.1: they require optional runtimes, package dependencies and Wrangler bindings. See the sandbox skill for exact status.</p>
       </article>
     </div>
 
@@ -427,11 +427,9 @@
         <caption>Choosing a sandbox runtime</caption>
         <thead><tr><th scope="col">Target</th><th scope="col">Where it runs</th><th scope="col">Startup</th><th scope="col">Best for</th></tr></thead>
         <tbody>
-          <tr><th scope="row"><code>lifo-browser</code> / <code>lifo-node</code></th><td data-label="Where it runs">Browser <code>/pwa</code> or local Node.js</td><td data-label="Startup">&lt; 1 ms</td><td data-label="Best for">Interactive previews, quick builds, portable <code>tar.gz</code> snapshots</td></tr>
-          <tr><th scope="row"><code>lifo-durable-object</code></th><td data-label="Where it runs">Cloudflare Workers</td><td data-label="Startup">&lt; 1 ms</td><td data-label="Best for">Edge-hosted sandboxes with zero container cold start</td></tr>
-          <tr><th scope="row"><code>unkernel-wasm</code></th><td data-label="Where it runs">Local host, browser, or edge</td><td data-label="Startup">~70 ms</td><td data-label="Best for">Real Linux binaries and parallel forked test suites</td></tr>
-          <tr><th scope="row"><code>cloudflare-sandbox</code></th><td data-label="Where it runs">Cloudflare Containers</td><td data-label="Startup">Elastic · <code>$0</code> idle</td><td data-label="Best for">Always-on team rooms, GitHub webhooks, and heavy CI jobs</td></tr>
           <tr><th scope="row"><code>docker:&lt;id&gt;</code> / <code>ssh:&lt;host&gt;</code></th><td data-label="Where it runs">Your machine or Tailscale host</td><td data-label="Startup">Instant</td><td data-label="Best for">GPU rigs, private lab servers, and zero-cloud execution</td></tr>
+          <tr><th scope="row"><code>blaxel</code> / <code>fly-sprites</code></th><td data-label="Where it runs">Configured Team Cloud provider</td><td data-label="Startup">Provider-managed</td><td data-label="Best for">Opt-in cloud execution with provider API tokens</td></tr>
+          <tr><th scope="row"><code>lifo-*</code> / <code>unkernel-wasm</code> / <code>cloudflare-sandbox</code></th><td data-label="Where it runs">Experimental adapters (not bundled)</td><td data-label="Startup">Planned</td><td data-label="Best for">Exploration only; requires optional runtime dependencies and bindings</td></tr>
         </tbody>
       </table>
     </div>
@@ -471,7 +469,7 @@
       <article class="cap skill-card rv">
         <span class="s-id"><i>02</i> Sandboxes</span>
         <h3>Cloud Sandboxes (<code>cloud-sandboxes</code>)</h3>
-        <p>Full guide to deploying and driving Lifo (browser, Node, Cloudflare DO), Unkernel (Linux 7.x Wasm, <code>AF_VSOCK</code>, <code>CowDisk</code> forks), Cloudflare Team Cloud (<code>wrangler.team.jsonc</code>), Blaxel, Fly Sprites, and Docker/SSH.</p>
+        <p>Guide to local Docker/SSH sandboxes, Team Cloud dispatch (<code>wrangler.team.jsonc</code>), opt-in Blaxel and Fly.io Sprites adapters, and the explicitly experimental/planned Lifo, Unkernel and Cloudflare Containers integrations.</p>
         <div class="skill-actions">
           <a class="cta" href="skills/cloud-sandboxes/SKILL.md" download="cloud-sandboxes-SKILL.md">Download SKILL.md</a>
           <a class="cta ghost" href="skills/cloud-sandboxes/SKILL.md">View raw</a>

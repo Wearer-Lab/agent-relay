@@ -1,11 +1,11 @@
 ---
 name: agent-relay-remote-fleet
-description: Connect remote cloud agents (Claude Code cloud, Codex cloud), link multiple dev machines into a Tailscale Peer-Leader Fleet, and operate the Agent Relay v2.0 Mobile PWA Command Center with Web Push and opt-in --control mode.
+description: Connect remote cloud agents (Claude Code cloud, Codex cloud), link multiple dev machines into a Tailscale Peer-Leader Fleet, and operate the Agent Relay v2.1.1 Mobile PWA Command Center with Web Push and opt-in --control mode.
 ---
 
-# Agent Relay v2.0 — Remote Gateway, Tailscale Fleet & Mobile PWA Skill
+# Agent Relay v2.1.1 - Remote Gateway, Tailscale Fleet & Mobile PWA Skill
 
-Use this skill when connecting cloud sessions or secondary dev machines to your local Agent Relay v2.0 daemon without exposing the local broker directly.
+Use this skill when connecting cloud sessions or secondary dev machines to your local Agent Relay v2.1.1 daemon without exposing the local broker directly.
 
 ## 1. Opt-In Remote Gateway (Claude Code & Codex Cloud Sessions)
 
@@ -20,7 +20,7 @@ agent-relay remote on
 #   agent-relay remote on --hostname relay.example.com --access
 #   agent-relay remote on --provider ngrok
 
-# Wire the repo (.mcp.json contains the public URL only—never a token)
+# Wire the repo (.mcp.json contains the public URL only, never a token)
 agent-relay remote add claude
 agent-relay remote add codex
 
@@ -52,7 +52,7 @@ agent-relay node-join --leader ws://<leader-tailscale-host>:47820/remote/ws --to
 
 ## 3. Embedded Dashboard & Mobile PWA Command Center (`/pwa`)
 
-Every v2.0 daemon embeds the 6-view WebSocket Dashboard (`/`) and the standalone Mobile PWA Command Center (`/pwa`) with RFC 8291/8292 Web Push notifications. Running `agent-relay dashboard` starts the daemon **detached in the background via `portless` by default** at `https://relay.localhost/` (and `https://relay.localhost/pwa`), logging to `~/.agent-relay/daemon.log`, and falls back to `http://relay.localhost:47820/` if `portless`/`npx` is unavailable or `--no-portless` is passed:
+Every v2.1.1 daemon embeds the 6-view WebSocket Dashboard (`/`) and the standalone Mobile PWA Command Center (`/pwa`) with RFC 8291/8292 Web Push notifications. Running `agent-relay dashboard` starts the daemon **detached in the background via `portless` by default** at `https://relay.localhost/` (and `https://relay.localhost/pwa`), logging to `~/.agent-relay/daemon.log`, and falls back to `http://relay.localhost:47820/` if `portless`/`npx` is unavailable or `--no-portless` is passed:
 
 ```sh
 # Start detached in background via portless at https://relay.localhost/ (with Control Mode)
@@ -68,4 +68,4 @@ agent-relay remote dashboard
 ```
 
 - By default the dashboard is **read-only** (`403` on control actions).
-- Start the daemon with `--control` to enable answering `ask-human` escalations, launching Lifo browser previews, and steering agents from `/pwa`.
+- Start the daemon with `--control` to enable answering `ask-human` escalations, viewing messages, and steering agents from `/pwa`.

@@ -1805,7 +1805,8 @@ async fn api_snapshot(
             "totalMessages": total_messages,
             "overview": overview,
             "workItems": work_items,
-            "prs": prs
+            "prs": prs,
+            "control": state.control_mode
         }))
     }) {
         Ok(v) => (StatusCode::OK, Json(v)),

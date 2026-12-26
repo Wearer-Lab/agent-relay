@@ -21,9 +21,14 @@ export function injectEgressAuth(request, env) {
   return new Request(request, { headers });
 }
 
+/** Worker-style fetch handler (also usable as a Sandbox outbound handler body). */
+export function createOutboundHandler(fetchFn = fetch) {
+  return async (request, env) => fetchFn(injectEgressAuth(request, env));
+}
+
 export default {
   async fetch(request, env) {
-    const authed = injectEgressAuth(request, env);
-    return fetch(authed);
+    const handler = createOutboundHandler();
+    return handler(request, env);
   },
 };

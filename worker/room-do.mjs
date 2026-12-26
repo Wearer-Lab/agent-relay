@@ -7,6 +7,13 @@
 
 import { sha256Hex, generateToken } from './hub-auth.mjs';
 import { TenantCipher } from './hub-crypto.mjs';
+import {
+  formatWebhookPayload,
+  parseWebhookEvents,
+  signWebhookRequest,
+  validateWebhookUrl,
+  webhookBackoffMs,
+} from './webhooks.mjs';
 
 export class RoomDO {
   constructor(ctx, env) {
@@ -120,7 +127,7 @@ export class RoomDO {
       CREATE TABLE IF NOT EXISTS lifo_snapshots (
         snapshot_id TEXT PRIMARY KEY,
         box_id TEXT NOT NULL,
-        format TEXT NOT NULL DEFAULT 'tar.gz',
+        format TEXT NOT NULL DEFAULT 'lifo-sqlite-json-v1',
         payload_json TEXT NOT NULL,
         created_at TEXT NOT NULL
       );
@@ -145,6 +152,29 @@ export class RoomDO {
         action TEXT NOT NULL,
         target TEXT,
         details_json TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS webhooks (
+        id TEXT PRIMARY KEY,
+        url TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'generic',
+        secret TEXT NOT NULL,
+        events_json TEXT NOT NULL DEFAULT '["*"]',
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS webhook_deliveries (
+        id TEXT PRIMARY KEY,
+        webhook_id TEXT NOT NULL,
+        event TEXT NOT NULL,
+        data_json TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at TEXT NOT NULL,
+        last_attempt_at TEXT,
+        last_status INTEGER,
+        last_error TEXT,
+        delivered_at TEXT,
         created_at TEXT NOT NULL
       );
     `);
@@ -345,6 +375,7 @@ export class RoomDO {
         const cursor = row.cursor;
         accepted.push({ message_id: messageId, cursor });
         this.broadcast({ type: 'delta_message', cursor, message_id: messageId, from, to });
+        this.queueWebhookEvent('message', { messageId, cursor, from, to, kind, summary: ev.summary ?? null, body: String(ev.body || ''), source: 'team-sync' });
       }
     }
 
@@ -472,6 +503,7 @@ export class RoomDO {
       );
       const row = this.sql.exec(`SELECT cursor FROM messages WHERE message_id = ?`, messageId).one();
       this.broadcast({ type: 'delta_message', cursor: row.cursor, message_id: messageId, from: agentId, to });
+      this.queueWebhookEvent('message', { messageId, cursor: row.cursor, from: agentId, to, kind, summary: args.summary ?? null, body: plainBody, source: 'external', trust_level: 'untrusted_external' });
       return Response.json({
         ok: true,
         result: {
@@ -547,6 +579,155 @@ export class RoomDO {
         // Stale socket cleaned up by runtime
       }
     }
+  }
+
+  queueWebhookEvent(event, data = {}) {
+    const webhooks = this.sql.exec(`SELECT * FROM webhooks WHERE active = 1`).toArray();
+    if (!webhooks.length) return 0;
+    const now = new Date().toISOString();
+    let queued = 0;
+    for (const webhook of webhooks) {
+      let events = ['*'];
+      try { events = parseWebhookEvents(JSON.parse(webhook.events_json || '["*"]')); } catch { events = ['*']; }
+      const matches = events.includes('*') || events.includes(event) ||
+        events.some((item) => item.endsWith(':*') && event.startsWith(item.slice(0, -1)));
+      if (!matches) continue;
+      this.sql.exec(
+        `INSERT INTO webhook_deliveries (id, webhook_id, event, data_json, attempts, next_attempt_at, created_at)
+         VALUES (?, ?, ?, ?, 0, ?, ?)`,
+        crypto.randomUUID(),
+        webhook.id,
+        event,
+        JSON.stringify(data || {}),
+        now,
+        now,
+      );
+      queued += 1;
+    }
+    if (queued > 0) this.scheduleWebhookFlush();
+    return queued;
+  }
+
+  scheduleWebhookFlush() {
+    if (this._webhookFlushPromise) return this._webhookFlushPromise;
+    const task = this._flushWebhookDeliveries(Date.now());
+    this._webhookFlushPromise = task;
+    const settled = task.finally(() => {
+      if (this._webhookFlushPromise === task) this._webhookFlushPromise = null;
+    });
+    settled.catch(() => {});
+    if (this.ctx && typeof this.ctx.waitUntil === 'function') this.ctx.waitUntil(settled);
+    return settled;
+  }
+
+  async flushWebhookDeliveries(nowMs = Date.now()) {
+    if (this._webhookFlushPromise) return this._webhookFlushPromise;
+    const task = this._flushWebhookDeliveries(nowMs);
+    this._webhookFlushPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (this._webhookFlushPromise === task) this._webhookFlushPromise = null;
+    }
+  }
+
+  async _flushWebhookDeliveries(nowMs) {
+    const nowIso = new Date(nowMs).toISOString();
+    const due = this.sql.exec(
+      `SELECT * FROM webhook_deliveries WHERE delivered_at IS NULL ORDER BY created_at ASC`,
+    ).toArray().filter((row) => Date.parse(row.next_attempt_at) <= nowMs).slice(0, 20);
+    let delivered = 0;
+    let retried = 0;
+    const fetchFn = typeof this.env?.FETCH_FN === 'function' ? this.env.FETCH_FN : fetch;
+    for (const delivery of due) {
+      const webhook = this.sql.exec(`SELECT * FROM webhooks WHERE id = ?`, delivery.webhook_id).toArray()[0];
+      if (!webhook || !webhook.active) {
+        this.sql.exec(`DELETE FROM webhook_deliveries WHERE id = ?`, delivery.id);
+        continue;
+      }
+      let data = {};
+      try { data = JSON.parse(delivery.data_json || '{}'); } catch { data = {}; }
+      const timestamp = String(Math.floor(nowMs / 1000));
+      const payload = formatWebhookPayload(webhook.kind, delivery.event, data, {
+        deliveryId: delivery.id,
+        timestamp,
+      });
+      const body = JSON.stringify(payload);
+      const signature = await signWebhookRequest(webhook.secret, timestamp, body);
+      let ok = false;
+      let status = null;
+      let errorMessage = null;
+      try {
+        const response = await fetchFn(webhook.url, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'user-agent': 'agent-relay-webhook/2.1.1',
+            'x-agent-relay-event': delivery.event,
+            'x-agent-relay-delivery': delivery.id,
+            'x-agent-relay-timestamp': timestamp,
+            'x-agent-relay-signature': signature,
+          },
+          body,
+        });
+        status = Number.isInteger(response?.status) ? response.status : null;
+        ok = Boolean(response?.ok ?? (status !== null && status >= 200 && status < 300));
+        if (!ok) errorMessage = `HTTP ${status ?? 'error'}`;
+      } catch (error) {
+        errorMessage = String(error?.message || error);
+      }
+      if (ok) {
+        this.sql.exec(
+          `UPDATE webhook_deliveries
+           SET delivered_at = ?, attempts = attempts + 1, last_attempt_at = ?, last_status = ?, last_error = NULL
+           WHERE id = ?`,
+          nowIso,
+          nowIso,
+          status,
+          delivery.id,
+        );
+        this.audit('webhook', 'webhook_delivered', delivery.id, { webhookId: webhook.id, event: delivery.event, status });
+        delivered += 1;
+      } else {
+        const attempts = Number(delivery.attempts || 0) + 1;
+        const delay = webhookBackoffMs(
+          attempts,
+          Number(this.env?.WEBHOOK_RETRY_BASE_MS || 1000),
+          Number(this.env?.WEBHOOK_RETRY_MAX_MS || 300000),
+        );
+        const nextAttemptAt = new Date(nowMs + delay).toISOString();
+        this.sql.exec(
+          `UPDATE webhook_deliveries
+           SET attempts = ?, last_attempt_at = ?, next_attempt_at = ?, last_status = ?, last_error = ?
+           WHERE id = ?`,
+          attempts,
+          nowIso,
+          nextAttemptAt,
+          status,
+          errorMessage,
+          delivery.id,
+        );
+        this.audit('webhook', 'webhook_retry_scheduled', delivery.id, {
+          webhookId: webhook.id,
+          event: delivery.event,
+          attempts,
+          nextAttemptAt,
+          error: errorMessage,
+        });
+        retried += 1;
+      }
+    }
+    const pending = this.sql.exec(
+      `SELECT next_attempt_at FROM webhook_deliveries WHERE delivered_at IS NULL ORDER BY next_attempt_at ASC LIMIT 1`,
+    ).toArray();
+    if (pending.length && this.ctx?.storage?.setAlarm) {
+      await this.ctx.storage.setAlarm(Date.parse(pending[0].next_attempt_at));
+    }
+    return { processed: due.length, delivered, retried };
+  }
+
+  async alarm() {
+    await this.flushWebhookDeliveries();
   }
 
   audit(actor, action, target, details = null) {
@@ -629,6 +810,7 @@ export class RoomDO {
           );
         }
         this.broadcast({ type: 'message_created', cursor, from, to });
+        this.queueWebhookEvent('message', { messageId, cursor, from, to, kind, summary: params.summary ?? null, body });
         return { ok: true, result: { cursor, messageId, from, to } };
       }
 
@@ -717,6 +899,7 @@ export class RoomDO {
         );
         this.audit(agentId, 'claim', `${scope}:${resource}`);
         this.broadcast({ type: 'claim_changed', scope, resource, agent_id: agentId });
+        this.queueWebhookEvent('claim', { agentId, scope, resource, note: params.note ?? null });
         return { ok: true, result: { scope, resource, agentId } };
       }
 
@@ -738,6 +921,7 @@ export class RoomDO {
         this.sql.exec(`DELETE FROM claims WHERE scope = ? AND resource = ?`, scope, resource);
         this.audit(agentId || 'system', force ? 'force_release' : 'release', `${scope}:${resource}`, { previousHolder: existing[0].agent_id });
         this.broadcast({ type: 'claim_changed', scope, resource, agent_id: null });
+        this.queueWebhookEvent('claim_released', { agentId: agentId || existing[0].agent_id, scope, resource, force });
         return { ok: true, result: { released: true, scope, resource } };
       }
 
@@ -758,6 +942,8 @@ export class RoomDO {
           now,
         );
         this.audit(from, 'handoff_request', id, { to, resources });
+        this.broadcast({ type: 'handoff_requested', id, from, to, resources });
+        this.queueWebhookEvent('handoff_request', { id, from, to, resources, reason: params.reason ?? null });
         return { ok: true, result: { id, from, to, resources, state: 'pending' } };
       }
 
@@ -788,6 +974,8 @@ export class RoomDO {
           }
         }
         this.audit(responder, `handoff_${nextState}`, id);
+        this.broadcast({ type: 'handoff_responded', id, responder, state: nextState });
+        this.queueWebhookEvent('handoff_response', { id, responder, state: nextState, from: h.from_agent, to: h.to_agent });
         return { ok: true, result: { id, state: nextState } };
       }
 
@@ -886,7 +1074,72 @@ export class RoomDO {
           now,
         );
         this.broadcast({ type: 'human_escalation_created', id, from_agent: params.from, urgency: params.urgency, title: params.title });
+        this.queueWebhookEvent('human_escalation', { id, from: params.from || 'captain', urgency: params.urgency || 'decision', title: params.title || 'Action needed', body: params.body || '' });
         return { ok: true, result: { id } };
+      }
+
+      case 'webhook_set':
+      case 'webhook_register': {
+        const checked = validateWebhookUrl(params.url);
+        if (!checked.ok) return { ok: false, error: { code: 'INVALID_INPUT', message: checked.error } };
+        const id = String(params.id || `wh-${crypto.randomUUID().slice(0, 8)}`);
+        const kind = ['slack', 'generic'].includes(params.kind) ? params.kind : (checked.url.includes('hooks.slack.com') ? 'slack' : 'generic');
+        const secret = String(params.secret || crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')).slice(0, 128);
+        const events = parseWebhookEvents(params.events);
+        const active = params.active === undefined ? 1 : (params.active ? 1 : 0);
+        this.sql.exec(
+          `INSERT INTO webhooks (id, url, kind, secret, events_json, active, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             url = excluded.url, kind = excluded.kind, secret = excluded.secret,
+             events_json = excluded.events_json, active = excluded.active, updated_at = excluded.updated_at`,
+          id,
+          checked.url,
+          kind,
+          secret,
+          JSON.stringify(events),
+          active,
+          now,
+          now,
+        );
+        const actor = String(params.actor || params.agentId || 'owner');
+        this.audit(actor, 'webhook_set', id, { kind, events, active: Boolean(active), url: checked.url });
+        return { ok: true, result: { id, url: checked.url, kind, events, active: Boolean(active), secret, hasSecret: true } };
+      }
+
+      case 'webhook_list': {
+        const rows = this.sql.exec(`SELECT id, url, kind, events_json, active, created_at, updated_at FROM webhooks ORDER BY created_at ASC`).toArray();
+        const webhooks = rows.map((row) => {
+          let events = ['*'];
+          try { events = parseWebhookEvents(JSON.parse(row.events_json || '["*"]')); } catch { events = ['*']; }
+          return {
+            id: row.id,
+            url: row.url,
+            kind: row.kind,
+            events,
+            active: Boolean(row.active),
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+          };
+        });
+        return { ok: true, result: { webhooks } };
+      }
+
+      case 'webhook_delete': {
+        const id = String(params.id || '');
+        if (!id) return { ok: false, error: { code: 'INVALID_INPUT', message: 'id required' } };
+        this.sql.exec(`DELETE FROM webhooks WHERE id = ?`, id);
+        this.sql.exec(`DELETE FROM webhook_deliveries WHERE webhook_id = ?`, id);
+        this.audit(String(params.actor || params.agentId || 'owner'), 'webhook_delete', id);
+        return { ok: true, result: { id, deleted: true } };
+      }
+
+      case 'webhook_deliveries': {
+        const webhookId = params.webhookId ? String(params.webhookId) : '';
+        const rows = webhookId
+          ? this.sql.exec(`SELECT * FROM webhook_deliveries WHERE webhook_id = ? ORDER BY created_at DESC LIMIT 100`, webhookId).toArray()
+          : this.sql.exec(`SELECT * FROM webhook_deliveries ORDER BY created_at DESC LIMIT 100`).toArray();
+        return { ok: true, result: { deliveries: rows } };
       }
 
       case 'sandbox_upsert': {
@@ -912,8 +1165,9 @@ export class RoomDO {
       }
 
       case 'lifo_exec': {
-        // Cloudflare DO SQLite-backed Lifo edge sandbox VFS & command bridge
-        // (mirrors SqliteMountProvider(durableObjectSql(this.ctx.storage.sql)) + createEdgeSandbox({ quickjs }))
+        // Experimental SQLite key-value file bridge. This is NOT a QuickJS/Wasm
+        // sandbox runtime and does not execute commands; it only reads/writes/
+        // lists rows in lifo_vfs. A production Lifo runtime is not bundled.
         const boxId = String(params.boxId || 'default');
         const action = String(params.action || 'ls');
         if (action === 'writeFile') {
@@ -942,23 +1196,23 @@ export class RoomDO {
           return { ok: true, result: { boxId, path, removed: true } };
         }
         const files = this.sql.exec(`SELECT path, mode, updated_at FROM lifo_vfs WHERE box_id = ? ORDER BY path ASC`, boxId).toArray();
-        return { ok: true, result: { boxId, runtime: 'lifo-durable-object', files } };
+        return { ok: true, result: { boxId, runtime: 'lifo-sqlite-vfs', experimental: true, note: 'SQLite key-value VFS only; no QuickJS/Wasm command execution is bundled', files } };
       }
 
       case 'lifo_snapshot': {
         const boxId = String(params.boxId || 'default');
         const files = this.sql.exec(`SELECT path, content, mode FROM lifo_vfs WHERE box_id = ? ORDER BY path ASC`, boxId).toArray();
         const snapshotId = String(params.snapshotId || `lifo-do-snap-${crypto.randomUUID().slice(0, 8)}`);
-        const payload = JSON.stringify({ format: 'tar.gz', boxId, files });
+        const payload = JSON.stringify({ format: 'lifo-sqlite-json-v1', boxId, files });
         this.sql.exec(
-          `INSERT INTO lifo_snapshots (snapshot_id, box_id, format, payload_json, created_at) VALUES (?, ?, 'tar.gz', ?, ?)`,
+          `INSERT INTO lifo_snapshots (snapshot_id, box_id, format, payload_json, created_at) VALUES (?, ?, 'lifo-sqlite-json-v1', ?, ?)`,
           snapshotId,
           boxId,
           payload,
           now,
         );
         this.audit(String(params.actor || 'captain'), 'lifo_snapshot', snapshotId, { boxId, fileCount: files.length });
-        return { ok: true, result: { snapshotId, boxId, format: 'tar.gz', fileCount: files.length, portableAcross: ['browser', 'node', 'durable-object'] } };
+        return { ok: true, result: { snapshotId, boxId, format: 'lifo-sqlite-json-v1', fileCount: files.length, experimental: true, note: 'SQLite JSON snapshot; real tar.gz export requires an optional Lifo runtime' } };
       }
 
       case 'lifo_restore': {

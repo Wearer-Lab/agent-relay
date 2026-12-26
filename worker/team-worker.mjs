@@ -1,6 +1,6 @@
 // Cloudflare Workers Team Cloud entrypoint (Phase 10).
 // Routes /rooms/:repoId/* to the per-repository RoomDO (SQLite + WebSocket Hibernation),
-// /sandboxes/* to the pluggable 3-tier SandboxProvider with RBAC + Slack webhooks,
+// /sandboxes/* to the pluggable SandboxProvider (experimental Lifo/Unkernel/Cloudflare, opt-in Blaxel/Fly) with RBAC + webhooks,
 // /auth/github + /auth/callback for GitHub/Org OAuth SSO -> HS256 JWT minting,
 // /pwa/* for Team PWA Workers Assets serving, and /webhooks/github for zero-GraphQL PR caching.
 import { RoomDO } from './room-do.mjs';
@@ -261,12 +261,21 @@ export default {
       }
       const action = url.pathname.slice('/sandboxes/'.length);
       const body = await request.json();
-      const provider = createSandboxProvider(body.tier || 'cloudflare', env, env.getSandbox);
       if (!['spawn', 'exec', 'snapshot', 'resume', 'kill', 'attachWs'].includes(action)) {
         return Response.json({ ok: false, error: `Unknown sandbox action: ${action}` }, { status: 400 });
       }
-      const result = await provider[action](body);
-      return Response.json({ ok: true, result });
+      const provider = createSandboxProvider(body.tier || 'cloudflare', env, env.getSandbox);
+      try {
+        const result = await provider[action](body);
+        return Response.json({ ok: true, result });
+      } catch (error) {
+        const message = String(error?.message || error);
+        const unavailable = /experimental|not configured|not bundled|is required/i.test(message);
+        return Response.json(
+          { ok: false, error: { code: unavailable ? 'SANDBOX_RUNTIME_UNAVAILABLE' : 'SANDBOX_PROVIDER_ERROR', message } },
+          { status: unavailable ? 501 : 502 },
+        );
+      }
     }
 
     return new Response('Not found', { status: 404 });

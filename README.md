@@ -8,7 +8,7 @@
 
 One local communication room per project, shared by Codex, Claude Code, OpenCode and other coding agents. Agents can send messages, reply, acknowledge, escalate questions to humans, report work, and claim files, branches, or build slots directly. The user does not have to relay their conversations.
 
-**Agent Relay v2** compiles the broker, push-first Unix Domain Socket (`0600`) / Windows Named Pipe daemon, embedded 6-view Dashboard + Mobile PWA (`/pwa`), opt-in `--control` mode, Remote Gateway, Peer-Leader Fleet (`node-join`), 46-tool stdio MCP server, and CLI into a single **8.0 MB** static Rust binary backed by embedded SQLite WAL (`relay.db`). The npm package (`@wearer-haitch/agent-relay`) remains available for `npx` quickstarts and Node.js 20.12+ environments; v2 auto-migrates existing v0.9 `state.json` ledgers non-destructively (`state.json.v1-backup`). Current platform and runner evidence is recorded in the [validation matrix](docs/validation.md).
+**Agent Relay v2** compiles the broker, push-first Unix Domain Socket (`0600`) / Windows Named Pipe daemon, embedded 6-view Dashboard + Mobile PWA (`/pwa`), opt-in `--control` mode, Remote Gateway, Peer-Leader Fleet (`node-join`), 46-tool stdio MCP server, and CLI into a single **8.4 MB** static Rust binary backed by embedded SQLite WAL (`relay.db`). The npm package (`@wearer-haitch/agent-relay`) remains available for `npx` quickstarts and Node.js 20.12+ environments; v2 auto-migrates existing v0.9 `state.json` ledgers non-destructively (`state.json.v1-backup`). Current platform and runner evidence is recorded in the [validation matrix](docs/validation.md).
 
 ## Start using it
 
@@ -334,10 +334,10 @@ See [registry hygiene](docs/registry.md), [branch ownership](docs/branches.md), 
 
 ## Agent Relay v2 Architecture, Fleet & Benchmarks
 
-Agent Relay v2 compiles the SQLite WAL store, push-first UDS / Windows Named Pipe daemon, embedded 6-view Dashboard, `/pwa` Command Center (with real P-256 ES256 VAPID + RFC 8291 AES-128-GCM Web Push), Remote Gateway, Peer-Leader Fleet (`node-join`), 46-tool stdio MCP server, and CLI into a single **8.0 MB** static Rust binary (`target/release/agent-relay`).
+Agent Relay v2 compiles the SQLite WAL store, push-first UDS / Windows Named Pipe daemon, embedded 6-view Dashboard, `/pwa` Command Center (with real P-256 ES256 VAPID + RFC 8291 AES-128-GCM Web Push), Remote Gateway, Peer-Leader Fleet (`node-join`), 46-tool stdio MCP server, and CLI into a single **8.4 MB** static Rust binary (`target/release/agent-relay`).
 
 - **Peer-Leader Fleet (`node-join`)**: Connect secondary dev machines over Tailscale or LAN to a leader daemon (`agent-relay node-join --leader ws://... --token ...`) with outbound WebSocket sync of `fleet_settings`.
-- **Cloudflare Team Cloud & 3-Tier Sandboxes**: Cloudflare Workers + `RoomDO` Durable Objects SQLite + WebSocket Hibernation (`worker/room-do.mjs`, `worker/team-worker.mjs`, `wrangler.team.jsonc`), real pluggable 3-tier `SandboxProvider` (`Lifo` browser preview, `Unkernel` local Wasm Linux, and Cloudflare Containers / Docker / SSH), and zero-trust `Outbound Workers` BYO-key egress injection (`worker/outbound-proxy.mjs`).
+- **Cloudflare Team Cloud & Sandboxes**: Cloudflare Workers + `RoomDO` Durable Objects SQLite + WebSocket Hibernation (`worker/room-do.mjs`, `worker/team-worker.mjs`, `wrangler.team.jsonc`), signed Slack/webhook notifications with retry backoff, local Docker/SSH sandbox execution, and opt-in Blaxel/Fly.io Sprites provider adapters. Lifo, Unkernel and Cloudflare Containers adapters are experimental/planned in v2.1.1 (optional runtimes/bindings not bundled), as is `worker/outbound-proxy.mjs` egress injection.
 - **Verified Benchmarks (Apple Silicon macOS, release build, 1,400 agents / 9,000 seeded messages)**:
   - **Group-commit burst (2,000 concurrent sends)**: **73,809.5 ops/s**, p50 **10.357 ms**, p99 **25.978 ms**.
   - **Mixed single-op throughput**: **13,422.7 ops/s** (>110x vs. v0.9's `117.9 ops/s`).
@@ -353,7 +353,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo build --release --workspace
-npm test          # 246 tests, all migrated legacy suites run against target/release/agent-relay
+npm test          # 252 tests, all migrated legacy suites run against target/release/agent-relay
 npm run test:v2   # 75 black-box v2 tests (CLI, Remote, MCP, Conformance, Team Worker, Dashboard, Site)
 npm run release:check
 ```

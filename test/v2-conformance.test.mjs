@@ -231,7 +231,7 @@ test('Agent Relay v2 end-to-end conformance across Phases 1–10', { skip: SKIP_
   const nodes = await udsRpc(udsPath, { op: 'fleet_nodes', project: tmp, params: {} });
   assert.ok(nodes.result.nodes.some((n) => n.node_id === 'mac-secondary'));
 
-  // Phase 10: GitHub Webhook PR Cache + 3-Tier SandboxProvider + ToS OAuth Guard
+  // Phase 10: GitHub Webhook PR Cache + SandboxProvider scope (local Docker/SSH + opt-in adapters; Lifo/Unkernel/Cloudflare experimental) + ToS OAuth Guard
   const wh = await fetch(`${baseUrl}/webhooks/github`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -243,16 +243,15 @@ test('Agent Relay v2 end-to-end conformance across Phases 1–10', { skip: SKIP_
 
   assert.throws(() => assertToSCompliantMode({ executionMode: 'full-cloud-subagent', envVars: { CLAUDE_OAUTH_TOKEN: 'secret' } }));
   const lifo = createSandboxProvider('lifo');
-  const lSpawn = await lifo.spawn({ sandboxId: 'lifo-1' });
-  assert.equal(lSpawn.tier, 'lifo-durable-object');
+  await assert.rejects(() => lifo.spawn({ sandboxId: 'lifo-1' }), /experimental|not bundled/i);
   const lifoBrowser = createSandboxProvider('lifo-browser');
-  const lbSpawn = await lifoBrowser.spawn({ sandboxId: 'lifo-b1' });
-  assert.equal(lbSpawn.tier, 'lifo-browser');
+  await assert.rejects(() => lifoBrowser.spawn({ sandboxId: 'lifo-b1' }), /experimental|not bundled/i);
   const unkernel = createSandboxProvider('unkernel');
-  const uSnap = await unkernel.snapshot({ sandboxId: 'unk-1', forkDisks: true });
-  assert.equal(uSnap.forkDisks, true);
+  await assert.rejects(() => unkernel.spawn({ sandboxId: 'unk-1' }), /experimental|not bundled/i);
+  const cloudflare = createSandboxProvider('cloudflare', {});
+  await assert.rejects(() => cloudflare.spawn({ sandboxId: 'cf-1' }), /experimental|not configured/i);
 
-  // Phase 5 & 8: Exact v0.9 Dashboard Parity Routes + Web Push Subscribe + Lifo PWA Panel + Tokens
+  // Phase 5 & 8: Exact v0.9 Dashboard Parity Routes + Web Push Subscribe + honest Sandboxes PWA + Tokens
   const projRes = await fetch(`${baseUrl}/api/v1/projects`).then((r) => r.json());
   assert.ok(Array.isArray(projRes.projects) && projRes.projects.length >= 1);
 
@@ -282,7 +281,8 @@ test('Agent Relay v2 end-to-end conformance across Phases 1–10', { skip: SKIP_
   assert.equal(subsList.subscriptions.length, 1);
 
   const pwaBody = await (await fetch(`${baseUrl}/pwa`)).text();
-  assert.match(pwaBody, /Launch Lifo Browser Preview/);
+  assert.match(pwaBody, /Experimental sandbox tiers/);
+  assert.doesNotMatch(pwaBody, /Launch Lifo Browser Preview/);
   assert.match(pwaBody, /Enable Web Push/);
 
   // Phase 6: New CLI parity subcommands (launch, bulletin, outbox, receipt, history, usage, claim-narrow, remote status/tokens)

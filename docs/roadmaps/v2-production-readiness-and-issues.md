@@ -1,23 +1,23 @@
 # Agent Relay v2: Production Readiness, User Flow & Issue Tracker
 
-Status: Active (`v2.1.x` stabilization, updated `2026-12-26`)
+Status: Active (`v2.1.x` stabilization, audit follow-ups resolved `2026-12-26`)
 Parent Roadmap: `docs/roadmaps/v2-rust-sqlite-migration.md`
 Labels: production, user-flow, auth, connection, local-env, cloud-agent, issues, roadmap
 
 This roadmap tracks every error, UX friction point, authentication issue, local-to-cloud connection failure, local environment quirk, and production blocker discovered during live end-to-end testing of Agent Relay v2 (`relay.localhost` and `relay.next-notes.com`).
 
-## Status Summary (Audited 2026-12-25)
+## Status Summary (Audited 2026-12-25; all audit findings resolved 2026-12-26)
 
 | Category | Fixed | In Progress (Audit Gaps) | Pending / Not Yet Fixed |
 | --- | --- | --- | --- |
-| Local Environment & Daemon Lifecycle | 4 | 1 | 0 |
-| User Flow & UI/UX (Dashboard, PWA, Site) | 3 | 2 | 1 |
+| Local Environment & Daemon Lifecycle | 5 | 0 | 0 |
+| User Flow & UI/UX (Dashboard, PWA, Site) | 5 | 0 | 1 |
 | Authentication & Token Management | 3 | 0 | 0 |
 | Local-to-Cloud Connection & External Bridge | 4 | 0 | 0 |
-| Production Infrastructure, Sandboxes & Team Cloud | 2 | 2 | 0 |
-| Build, Packaging, Git & Deployment | 7 | 2 | 1 |
+| Production Infrastructure, Sandboxes & Team Cloud | 4 | 0 | 0 |
+| Build, Packaging, Git & Deployment | 9 | 0 | 1 |
 | Performance, QA & Tech Debt | 2 | 0 | 0 |
-| **Total** | **25** | **7** | **2** |
+| **Total** | **32** | **0** | **2** |
 
 ---
 
@@ -44,12 +44,10 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 - [x] **Missing copy buttons on code snippets and CLI commands** (`c29dcf0`)
   - *Symptom*: Users had to manually highlight and copy CLI commands, tokens, invite URLs, and code blocks across the site and apps.
   - *Fix*: Added universal one-click `Copy` buttons (with `Copied` feedback and clipboard fallback) on every command and snippet across Local Dashboard, Local PWA, Cloud PWA (`/login`, `#connect`, `#external`, `#team`), and the marketing site (`site/`).
-- [-] **Hold-to-record SVG voice UX (Local PWA & Cloud PWA done; Local Dashboard missing)** (`c29dcf0`, `1845dc1`)
-  - *Done*: Shared `lib/dashboard/assets/voice.js` is wired into Local PWA (`lib/dashboard/pwa.html`, `pwa.js`) and Cloud PWA (`worker/cloud-pwa.mjs`), with 6 unit tests passing in `test/voice-dictation.test.mjs`.
-  - *Moved back to In Progress*: `lib/dashboard/index.html` and `lib/dashboard/assets/dashboard.js` have zero voice/mic code and do not load `/assets/voice.js`. See Section 2 for exact tasks.
-- [-] **Website copy contradictions, em-dashes, and obsolete Team waitlist popup (HTML/PWA clean; `site/skills/` still has em-dashes & `v2.0`)** (`dd0c969`)
-  - *Done*: All `site/*.html`, `site/*/*.html`, `site/*.js`, `site/*.css`, and `worker/cloud-pwa.mjs` files have zero em-dashes and use live GitHub OAuth CTAs.
-  - *Moved back to In Progress*: `site/skills/agent-relay/SKILL.md` (served at `/api/skills/agent-relay`), `site/README.md`, and `packaging/homebrew/agent-relay.rb` still contain em-dashes and stale `v2.0` version text. See Section 2.
+- [x] **Hold-to-record SVG voice UX across Local Dashboard, Local PWA and Cloud PWA** (`c29dcf0`, `1845dc1`, resolved `2026-12-26`)
+  - *Done*: Shared `lib/dashboard/assets/voice.js` is wired into Local PWA (`lib/dashboard/pwa.html`, `pwa.js`), Cloud PWA (`worker/cloud-pwa.mjs`), and now Local Dashboard (`lib/dashboard/index.html`, `assets/dashboard.js`, `assets/dashboard.css`). The Local Dashboard Control Mode composer appears only when `/api/v1/snapshot` reports `control: true` (daemon `--control`) and sends through the existing authenticated `POST /api/v1/control/nudge` endpoint. The default read-only dashboard stays read-only; `test/dashboard-views.test.mjs` permits exactly that one POST gated by `snapshot?.control`. Voice coverage: 8/8 tests in `test/voice-dictation.test.mjs` (including DOM binding, read-only gating and actual nudge POST body).
+- [x] **Website copy contradictions, em-dashes, and obsolete Team waitlist popup** (`dd0c969`, resolved `2026-12-26`)
+  - *Done*: All `site/*.html`, `site/*/*.html`, `site/*.js`, `site/*.css`, `worker/cloud-pwa.mjs`, `site/skills/**/*.md`, `site/README.md`, and `packaging/homebrew/agent-relay.rb` have zero em-dashes and carry current `v2.1.1` version text; live GitHub OAuth CTAs remain. `test/site.test.mjs` now asserts no em-dashes across skills/README/formula-facing docs, v2.1.1 skill/version consistency, and the explicit experimental/planned sandbox scope.
 - [x] **Missing Cloud Command Center PWA & room-by-room Team invite UI** (`3c3973c`)
   - *Symptom*: Users signing in via OAuth had no dedicated per-tenant browser workspace or invite acceptance page.
   - *Fix*: Shipped `/login`, `/u/<tenantId>` Cloud Command Center PWA (with strict cross-tenant `403` isolation), and `/join?team=...&room=...&invite=...` one-time invite flow.
@@ -94,9 +92,8 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 - [x] **Cloudflare Worker deployment & test suite parity** (`a4bad32`, `1fede89`, `1845dc1`)
   - *Symptom*: Needed end-to-end verification across Cloud PWA, external bridge, and static site.
   - *Fix*: Verified `test/cloud-pwa.test.mjs`, `test/external-bridge.test.mjs`, `test/site.test.mjs`, `test/voice-dictation.test.mjs`, and `test/waitlist.test.mjs` (34/34 passing locally), plus `npm run release:check`; Node 20 `node:sqlite` guards added and Google CTA defaults hidden.
-- [-] **Local 2.1.1 rebuild, install, and Cloudflare deploy (binary & Worker deployed; local daemon started with `--no-portless`)** (installed/codesigned 2026-12-26 00:19 UTC; Worker version `69829cb2-574f-4927-9638-76fa1476bc6d`)
-  - *Done*: Built stripped release `target/release/agent-relay` (2.1.1), installed to `/opt/homebrew/bin/agent-relay` + ad-hoc `codesign --force --sign -`, and pushed `main` so `.githooks/pre-push` deployed `site/` + `worker/` to Cloudflare.
-  - *Moved back to In Progress*: The daemon was restarted with `--no-portless`, bypassing `relay.localhost` Portless routing. Restart without `--no-portless` and verify `relay.localhost` and `relay.localhost/pwa` serve HTTP 200 with `portless: true` and `hubConnected: true`. See Section 2.
+- [x] **Local 2.1.1 rebuild, install, Portless restart, and Cloudflare deploy** (resolved `2026-12-26`)
+  - *Done*: Built stripped release `target/release/agent-relay` (2.1.1) with embedded dashboard/PWA asset updates, installed to `/opt/homebrew/bin/agent-relay` + ad-hoc `codesign --force --sign -`, and pushed `main` so `.githooks/pre-push` deployed `site/` + `worker/` to Cloudflare. Restarted with the default Portless path (`agent-relay dashboard --restart --control --hub relay.next-notes.com`, no `--no-portless`). `GET /health` reports `portless: true`, `hubConnected: true`, `control: true`, `engine: agent-relay-v2-rust`; `https://relay.localhost/` and `https://relay.localhost/pwa` both return HTTP 200.
 - [x] **Duplicate Cloudflare deploys eliminated; `cf` 1.0 CLI migration evaluated** (`e98b43b`)
   - *Symptom*: Both the local pre-push hook and GitHub Actions `cloudflare.yml` ran `wrangler deploy`, so one push could deploy twice; Wrangler recommends `cf` 1.0.
   - *Fix*: Single canonical deploy path is local `git push origin main` -> `.githooks/pre-push` -> `scripts/deploy-cloudflare.mjs`; `.github/workflows/cloudflare.yml` is validation-only on push and only deploys on explicit `workflow_dispatch` with `deploy=true` (fails clearly if repository secrets are missing). `npx cf migrate --dry-run` was evaluated; the incomplete `cloudflare.config.ts` / `wrangler.config.ts` / `tsconfig.json` files were archived outside the repo and removed, and the project stays on Wrangler as canonical for now.
@@ -104,7 +101,7 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
   - *Files*: `.gitignore`, `Cargo.lock`, `cloudflare.config.ts`, `tsconfig.json`, `wrangler.config.ts`.
   - *Action*: `.gitignore` + `Cargo.lock` committed in `5dffa6d`; the three incomplete `cf` 1.0 migration files were copied to a temp archive for reference and removed so `git status` is clean.
 - [x] **Retired legacy Node runtime modules and migrated legacy test suites to the Rust binary** (`852e416`)
-  - *Fix*: Removed `lib/*.mjs` broker/ledger/gateway/dashboard/MCP/remote runtime modules and all runtime npm dependencies; `bin/agent-relay.mjs` is now a zero-dependency launcher resolving `AGENT_RELAY_BIN`, a source `target/release/agent-relay`, or the platform `@wearer-haitch/agent-relay-*` package. Only `lib/opencode-shim.mjs` and Rust-embedded `lib/dashboard/assets/*` (including `voice.js`) remain. All legacy `test/*.test.mjs` suites now run against the Rust binary via `test/support/v2-client.mjs`; `npm test` 246 passing, `npm run test:v2` 75 passing, `cargo test --workspace` passing.
+  - *Fix*: Removed `lib/*.mjs` broker/ledger/gateway/dashboard/MCP/remote runtime modules and all runtime npm dependencies; `bin/agent-relay.mjs` is now a zero-dependency launcher resolving `AGENT_RELAY_BIN`, a source `target/release/agent-relay`, or the platform `@wearer-haitch/agent-relay-*` package. Only `lib/opencode-shim.mjs` and Rust-embedded `lib/dashboard/assets/*` (including `voice.js`) remain. All legacy `test/*.test.mjs` suites now run against the Rust binary via `test/support/v2-client.mjs`; `npm test` 252 passing, `npm run test:v2` 79 passing, Rust workspace tests passing.
 - [x] **GitHub branch protection status checks on `main`** (verified 2026-12-26 ~01:10 UTC)
   - *Fix*: Required contexts updated from stale `macos-latest` labels to the actual CI matrix names: `test (macos-15-intel, node 20)`, `test (macos-15-intel, node 22)`, plus the Ubuntu/Windows test and packed-install contexts. All 8 checks passed in CI run `51874752947` (commit `495952e`), Rust v2 CI run `51874752964` passed on macOS/Linux/Windows, and the latest Linux benchmark workflow run passed (`51872716741` / `51867432350`).
 - [x] **Windows test/CLI parity fixes** (`e8ef410`, `f994039`, `caee399`, `495952e`)
@@ -118,40 +115,38 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 
 ---
 
-## 2. In Progress (Audit Findings: Half-Done, Skipped, or Needs Completion)
+## 2. Audit Findings Resolved in v2.1.1 (2026-12-25 → 2026-12-26)
 
-The following 7 items were identified during the full codebase audit on 2026-12-25 and moved back to In Progress with exact file paths and acceptance criteria so agents can finish them cleanly:
+All seven items reopened by the 2026-12-25 audit are now resolved. Items 1, 4, 5, 6 and 7 are production implementations; item 3 explicitly rescopes deferred cloud sandbox tiers as planned/experimental in both roadmap Phase 10 and `site/skills/cloud-sandboxes/SKILL.md`; item 2 is live-verified. The remaining two items in Section 3 are external (npm bootstrap/publish and real-device browser voice QA), not code gaps.
 
-- [-] **1. Local Dashboard (`/`) missing hold-to-record voice dictation** *(Half-Done)*
-  - *What exists*: `lib/dashboard/assets/voice.js` is wired into Local PWA (`lib/dashboard/pwa.html`, `lib/dashboard/assets/pwa.js`) and Cloud PWA (`worker/cloud-pwa.mjs`).
-  - *What is missing*: `lib/dashboard/index.html` and `lib/dashboard/assets/dashboard.js` have zero references to `voice.js`, `mic`, or `SpeechRecognition`.
-  - *Required action*: Load `/assets/voice.js` in `lib/dashboard/index.html`, wire the hold-to-record SVG mic button into any message/escalation input in `lib/dashboard/assets/dashboard.js` (or Control Mode composer), and extend `test/voice-dictation.test.mjs` to assert Local Dashboard parity.
+- [x] **1. Local Dashboard (`/`) hold-to-record voice dictation** *(Resolved)*
+  - `lib/dashboard/index.html` loads `/assets/voice.js` before `dashboard.js` and includes the Control Mode composer (`#control-composer`, recipient, message input, SVG hold-to-record mic, live transcript, send status).
+  - `lib/dashboard/assets/dashboard.js` reuses `AgentRelayVoice.bindHoldToRecordVoice`, shows the composer only when `snapshot.control === true`, and sends via authenticated `POST /api/v1/control/nudge` (the daemon enforces `--control` too). `crates/relay-daemon/src/lib.rs` includes `"control": state.control_mode` in `/api/v1/snapshot`.
+  - `test/voice-dictation.test.mjs` covers script order, composer wiring, DOM binding, nudge POST body/auth and read-only refusal; `test/dashboard-views.test.mjs` keeps the default dashboard read-only with exactly one gated POST exception; `test/dashboard.test.mjs` asserts the real Rust snapshot reports `control: false` normally and `control: true` under `--control`.
 
-- [-] **2. Local daemon restarted with `--no-portless` instead of default Portless (`relay.localhost`)** *(Half-Done)*
-  - *What happened*: The previous restart used `agent-relay dashboard --restart --control --hub relay.next-notes.com --no-portless`, leaving the default Portless user flow unverified on the latest 2.1.1 binary.
-  - *Required action*: Run `agent-relay dashboard --restart --control --hub relay.next-notes.com` (without `--no-portless`), verify `GET /health` reports `portless: true` and `hubConnected: true`, and verify both `relay.localhost/` and `relay.localhost/pwa` return HTTP 200 (no Portless 404).
+- [x] **2. Local daemon restarted with `--no-portless` instead of default Portless (`relay.localhost`)** *(Resolved)*
+  - Rebuilt/installed `/opt/homebrew/bin/agent-relay` with the updated embedded assets, disabled/backed up the conflicting legacy LaunchAgent (`com.wearer-lab.agent-relay`, now preserved at `~/.agent-relay/launchagents-disabled/`; it kept respawning a direct `--http 127.0.0.1:47820` daemon and overwriting `daemon.pid`), then ran `agent-relay dashboard --restart --control --hub relay.next-notes.com` without `--no-portless`. Also fixed `stop` so an isolated `--db`/`--http` invocation never probes the shared `relay.localhost` Portless alias (regression pinned by a Rust CLI unit test; previously a test `stop` could terminate the live dashboard daemon).
+  - Verified live: `/health` reports `portless: true`, `hubConnected: true`, `control: true`, `hubError: null`, `engine: agent-relay-v2-rust`; `curl -sk https://relay.localhost/` and `https://relay.localhost/pwa` both return HTTP 200 (no Portless 404).
 
-- [-] **3. Phase 10 Sandboxes (`Lifo`, `Unkernel`, `Cloudflare Sandboxes`, `Blaxel`, `Fly.io Sprites`, `Outbound Worker`) are half-done or metadata-only** *(Half-Done / Skipped)*
-  - *What exists*: `crates/relay-mcp/src/lib.rs::dispatch_sandbox_provider` supports real local `docker:` and `ssh:` subprocesses plus a generic HTTP POST to `AGENT_RELAY_SANDBOX_API_URL`, otherwise returning `{"dispatched": false, "mode": "metadata-only"}`. `worker/room-do.mjs` implements SQLite tables `sandboxes`, `lifo_vfs`, and `lifo_snapshots` (JSON payload labeled `'tar.gz'`). `worker/outbound-proxy.mjs` exists as an unwired standalone file.
-  - *What is missing / skipped*: (a) Tier 1 Lifo has no `@lifo-sh/core`, `@lifo-sh/ui`, QuickJS Wasm runtime, or real `tar.gz` snapshot format; (b) Tier 2 Unkernel is only an enum variant (`UnkernelLocal`) and SQLite row with no Wasm VM integration; (c) Tier 3 Cloudflare Sandboxes (`@cloudflare/sandbox` + Containers) is not bound in `wrangler.jsonc` or `wrangler.team.jsonc`, and Blaxel / Fly.io Sprites have no provider adapters; (d) `worker/outbound-proxy.mjs` is not bound or deployed in any Wrangler config.
-  - *Required action*: Implement real provider adapters and Wrangler bindings for the tiers intended for production, or explicitly mark deferred tiers as planned/experimental in `v2-rust-sqlite-migration.md` Phase 10 and `site/skills/cloud-sandboxes/SKILL.md`.
+- [x] **3. Phase 10 Sandboxes (`Lifo`, `Unkernel`, `Cloudflare Sandboxes`, `Blaxel`, `Fly.io Sprites`, `Outbound Worker`)** *(Resolved by implementation + explicit rescope)*
+  - *Supported now*: `crates/relay-mcp/src/lib.rs::dispatch_sandbox_provider` runs real local `docker:`/`ssh:` subprocesses and dispatches configured Team Cloud HTTP (`AGENT_RELAY_SANDBOX_API_URL` / token) to `worker/team-worker.mjs` RBAC-checked `/sandboxes/*`; `worker/sandbox-provider.mjs` includes working opt-in REST adapters for Blaxel (`BLAXEL_API_KEY`) and Fly.io Sprites (`FLY_API_TOKEN`), tested with mocked fetch. Missing provider credentials return an explicit `SANDBOX_RUNTIME_UNAVAILABLE` (501) instead of pretending to run.
+  - *Explicitly planned/experimental (not bundled/deployed in v2.1.1)*: Tier 1 Lifo QuickJS/DO runtime (`@lifo-sh/core`/`@lifo-sh/ui`), Tier 2 Unkernel Wasm Linux (`unkernel`), Tier 3 Cloudflare Containers (`@cloudflare/sandbox` + Container binding), and Cloudflare Outbound Worker deployment. Their adapters fail explicitly without an injected optional runtime/binding; `RoomDO` `lifo_exec`/`lifo_snapshot`/`lifo_restore` are labeled SQLite key-value/JSON envelopes (`format: lifo-sqlite-json-v1`), not tar.gz or QuickJS. `worker/outbound-proxy.mjs` exports a testable allowlist-only handler but is intentionally unwired because Sandboxes/Containers are deferred. Documented in `docs/roadmaps/v2-rust-sqlite-migration.md` Phase 10, `site/skills/cloud-sandboxes/SKILL.md`, `README.md`, `docs/threat-model.md`, and engine docs; the PWA no longer advertises a fake Lifo Browser Preview.
 
-- [-] **4. Phase 10 `RoomDO` Slack and webhook notifications skipped** *(Skipped)*
-  - *What is missing*: Zero occurrences of `slack`, `webhook`, or Cloudflare Queues exist in `worker/room-do.mjs`, `worker/team-worker.mjs`, or `wrangler.jsonc` / `wrangler.team.jsonc`.
-  - *Required action*: Implement room-level webhook/Slack notification dispatch (with HMAC signing and failure backoff) in `worker/room-do.mjs` (or Cloudflare Queues binding) plus unit tests in `test/team-worker.test.mjs`, or move out of v2.1 scope.
+- [x] **4. Phase 10 `RoomDO` Slack and webhook notifications** *(Resolved)*
+  - `worker/webhooks.mjs` validates public HTTP(S) webhook URLs (blocks loopback/private IPv4/IPv6/link-local/internal), formats generic and Slack payloads, signs `X-Agent-Relay-Signature: sha256=<hmac>` over `<timestamp>.<raw-body>`, and computes exponential backoff.
+  - `worker/room-do.mjs` adds SQLite `webhooks` and `webhook_deliveries` tables, `webhook_set`/`webhook_register`, `webhook_list` (never returns secrets), `webhook_delete`, and `webhook_deliveries` RPCs, queues message/claim/claim_released/handoff_request/handoff_response/human_escalation events (plus delta-sync and external RPC messages) with event filtering, persists attempts/status errors, and retries via Durable Object alarms with backoff. `test/team-worker.test.mjs` verifies HMAC, Slack/generic payloads, filtering, secret redaction, failure retry scheduling, successful retry, deletion and SSRF rejection.
 
-- [-] **5. Homebrew formula (`packaging/homebrew/agent-relay.rb`) incomplete and unusable** *(Half-Done)*
-  - *What exists*: `packaging/homebrew/agent-relay.rb` has `version "2.1.1"` and a `test` block, plus an em-dash in `desc`.
-  - *What is missing*: Zero `url` fields, zero `sha256` checksums, and no `on_macos` / `on_arm` / `on_intel` / `on_linux` architecture blocks. It cannot be installed via `brew install`.
-  - *Required action*: Add full multi-arch GitHub Release archive `url` + `sha256` blocks (auto-updated in `.github/workflows/release-v2.yml`), remove the em-dash from `desc`, and publish to `Wearer-Lab/homebrew-tap` on tag release.
+- [x] **5. Homebrew formula (`packaging/homebrew/agent-relay.rb`) incomplete and unusable** *(Resolved)*
+  - Formula now has `on_macos` (`on_arm`/`on_intel`) and `on_linux` (`on_intel`/`on_arm`) blocks, versioned GitHub Release tarball URLs, four 64-hex `sha256` fields, no em-dash, and a `--version` test.
+  - `scripts/update-homebrew-formula.mjs` regenerates the formula from the release job's `SHA256SUMS.txt` and fails if any archive checksum is missing. `.github/workflows/release-v2.yml` validates the generator in `prepare`, regenerates the formula from built archives in `release`, attaches it to the GitHub release, and publishes `Formula/agent-relay.rb` to `Wearer-Lab/homebrew-tap` via `HOMEBREW_TAP_DEPLOY_KEY` (or `HOMEBREW_TAP_TOKEN`). The public tap repository now exists, a write-enabled deploy key secret is configured, and docs/publishing.md documents the setup/fallback. Checked-in checksums remain placeholders only until the v2.1.1 tag release computes real archive hashes (tag publication is blocked on npm bootstrap per Section 3).
+  - `scripts/release-check.mjs` validates formula structure, version URL sync, four checksums, release workflow wiring and the generator's checksum coverage/failure behavior.
 
-- [-] **6. Em-dashes and stale `v2.0` text remain in `site/skills/` and `site/README.md`** *(Half-Done)*
-  - *What is missing*: `site/skills/agent-relay/SKILL.md` (served live at `/api/skills/agent-relay`) contains 25+ em-dashes and still references `Agent Relay v2.0` instead of `v2.1.1`; `site/README.md` (line 45) also contains an em-dash. Check `site/skills/cloud-sandboxes/SKILL.md` and `site/skills/remote-fleet/SKILL.md` as well.
-  - *Required action*: Remove all em-dashes across `site/skills/**/*.md` and `site/README.md`, update version strings to `v2.1.1`, and add an em-dash assertion in `test/site.test.mjs` covering `site/skills/`.
+- [x] **6. Em-dashes and stale `v2.0` text in `site/skills/` and `site/README.md`** *(Resolved)*
+  - Removed all em-dashes across `site/README.md`, `site/skills/agent-relay/SKILL.md`, `site/skills/cloud-sandboxes/SKILL.md`, `site/skills/remote-fleet/SKILL.md`, site HTML variants and the Homebrew formula; updated skills/index/marketing copy to `v2.1.1` and accurate sandbox scope.
+  - `test/site.test.mjs` now recursively asserts zero em-dashes across `site/skills/**` and `site/README.md`, v2.1.1 skill/index consistency, and explicit experimental/planned sandbox wording.
 
-- [-] **7. Secondary roadmaps stale at `v2.1.0`** *(Half-Done)*
-  - *What is missing*: `docs/roadmaps/external-agent-bridge.md`, `docs/roadmaps/remote-agents.md`, and `docs/roadmaps/ack-backlog.md` still reference `v2.1.0` in their status headers and do not note `v2.1.1` daemon token rotation, diff-only `rooms_sync`, or quota backoff.
-  - *Required action*: Sync status headers and recent bridge/runtime notes in all three roadmaps to `v2.1.1`.
+- [x] **7. Secondary roadmaps stale at `v2.1.0`** *(Resolved)*
+  - `docs/roadmaps/external-agent-bridge.md`, `docs/roadmaps/remote-agents.md`, and `docs/roadmaps/ack-backlog.md` status headers/notes now cite `v2.1.1` and record daemon token rotation via `HubDO.daemon_tokens`, reconnect token re-read, diff-only `rooms_sync`, quota backoff, and live verification.
 
 ---
 
@@ -162,11 +157,11 @@ None currently open. The Durable Objects free-tier quota block cleared after the
 
 ### P1 - Distribution
 - [ ] **Publish npm `@wearer-haitch/agent-relay` `v2.1.1` + platform `optionalDependencies` binary packages**
-  - *Implemented*: Version bumped to `2.1.1` across `package.json`, both lockfiles, `Cargo.toml`/`Cargo.lock`, platform manifests and `CHANGELOG.md`; `scripts/gen-platform-packages.mjs` + `packaging/npm/*` + `release-v2.yml` (builds and publishes five platform packages first) + `release.yml` (waits for them then publishes root) + `docs/publishing.md` + `release:check` validation are complete and `npm run release:check` passes locally (`Verified wearer-haitch-agent-relay-2.1.1.tgz: 40 files, 239.0 KiB, zero-dependency launcher/CLI help and version pass`).
-  - *Blocked externally*: Local `npm whoami` returns E401 (no npm auth) and `npm view` returns E404 for the five `@wearer-haitch/agent-relay-{darwin-arm64,darwin-x64,linux-arm64,linux-x64,win32-x64}` packages. First publish needs an npm automation token (`NPM_TOKEN` secret) or a manual authenticated `npm publish` for each platform package (bootstrap), then configure npm Trusted Publishers (`release-v2.yml`, environment `npm`) and remove the token. Tag `v2.1.1` only after that bootstrap is ready. GitHub repository secrets currently hold only `CLOUDFLARE_ACCOUNT_ID`.
+  - *Implemented*: Version bumped to `2.1.1` across `package.json`, both lockfiles, `Cargo.toml`/`Cargo.lock`, platform manifests and `CHANGELOG.md`; `scripts/gen-platform-packages.mjs` + `packaging/npm/*` + `release-v2.yml` (builds and publishes five platform packages first) + `release.yml` (waits for them then publishes root) + `docs/publishing.md` + `release:check` validation are complete and `npm run release:check` passes locally (`Verified wearer-haitch-agent-relay-2.1.1.tgz: 40 files, 243.2 KiB, zero-dependency launcher/CLI help and version pass`).
+  - *Blocked externally*: Local `npm whoami` returns E401 (no npm auth) and `npm view` returns E404 for the five `@wearer-haitch/agent-relay-{darwin-arm64,darwin-x64,linux-arm64,linux-x64,win32-x64}` packages. First publish needs an npm automation token (`NPM_TOKEN` secret) or a manual authenticated `npm publish` for each platform package (bootstrap), then configure npm Trusted Publishers (`release-v2.yml`, environment `npm`) and remove the token. Tag `v2.1.1` only after that bootstrap is ready. GitHub repository secrets currently hold `CLOUDFLARE_ACCOUNT_ID` and `HOMEBREW_TAP_DEPLOY_KEY`; `NPM_TOKEN` is absent.
 
 ### P2 - UX, Deploy Pipeline & Performance QA
 - [ ] **Cross-browser verification of hold-to-record voice dictation**
   - *Impact*: `SpeechRecognition` / `webkitSpeechRecognition` works in Chromium/Safari but is unavailable in Firefox and some embedded WebViews (currently falls back to a toast advising OS dictation).
-  - *Verified so far*: Shared module `lib/dashboard/assets/voice.js` wired into Local Dashboard, Local PWA and Cloud PWA; 7 deterministic Node DOM tests in `test/voice-dictation.test.mjs` cover hold/cancel/keyboard/missing-SpeechRecognition/error cleanup/mobile touch guards.
+  - *Verified so far*: Shared module `lib/dashboard/assets/voice.js` wired into Local Dashboard, Local PWA and Cloud PWA; 8 deterministic Node DOM tests in `test/voice-dictation.test.mjs` cover hold/cancel/keyboard/missing-SpeechRecognition/error cleanup/mobile touch guards, Local Dashboard binding and Control Mode nudge gating.
   - *Action*: Test hold-to-record mic on real macOS Chrome, macOS Safari, iOS Safari PWA, and Android Chrome PWA; refine mobile touch/scroll conflict handling if needed.

@@ -284,3 +284,82 @@ test('local and Cloud PWAs use the same shared voice module and mobile touch gua
     assert.ok(cloudHtmlAndCss.includes(rule), `cloud-pwa.mjs should include ${rule}`);
   }
 });
+
+test('Local Dashboard loads the shared voice module and wires the Control Mode composer', async () => {
+  const html = await readFile(new URL('../lib/dashboard/index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('<script src="/assets/voice.js" defer></script>'));
+  assert.ok(html.indexOf('/assets/voice.js') < html.indexOf('/assets/dashboard.js'));
+  assert.match(html, /id="control-composer"[^>]*hidden/);
+  assert.match(html, /id="msg-body"/);
+  assert.match(html, /id="msg-voice"[^>]*aria-label="Hold to dictate message"/);
+  assert.match(html, /id="msg-voice"[^>]*>\s*<svg/);
+  assert.match(html, /id="msg-voice-live"/);
+  const dashboardJs = await readFile(new URL('../lib/dashboard/assets/dashboard.js', import.meta.url), 'utf8');
+  assert.match(dashboardJs, /globalThis\.AgentRelayVoice/);
+  assert.match(dashboardJs, /\.bindHoldToRecordVoice\(/);
+  assert.doesNotMatch(dashboardJs, /function bindHoldToRecordVoice/);
+  assert.match(dashboardJs, /\/control\/nudge/);
+  const dashboardCss = await readFile(new URL('../lib/dashboard/assets/dashboard.css', import.meta.url), 'utf8');
+  for (const rule of ['touch-action: none', '-webkit-user-select: none', '-webkit-touch-callout: none']) {
+    assert.ok(dashboardCss.includes(rule), `dashboard.css should include ${rule}`);
+  }
+});
+
+test('Local Dashboard binds the hold-to-record mic and shows the composer only in Control Mode', async () => {
+  const { boot } = await import('./dashboard-dom.mjs');
+  const calls = [];
+  const voice = { bindHoldToRecordVoice(btn, input, live, options) { calls.push({ btn, input, live, options }); } };
+  const projects = { rooms: [{ project: '/work/alpha', agentCount: 0, messageCount: 0, pendingDeliveries: 0, lastActivityAt: null }], preferredProject: '/work/alpha' };
+  const snapshot = { project: '/work/alpha', control: true, agents: [], claims: [], messages: [], totalMessages: 0, pendingDeliveries: 0, pendingByAgent: {}, cursor: 0 };
+  const nudgeCalls = [];
+  const page = boot({
+    projects,
+    snapshot,
+    path: '/messages/',
+    voice,
+    controlNudge: (init) => {
+      nudgeCalls.push(init);
+      return { ok: true, result: { cursor: 1 } };
+    },
+  });
+  await page.flush();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].btn, page.$('msg-voice'));
+  assert.equal(calls[0].input, page.$('msg-body'));
+  assert.equal(calls[0].live, page.$('msg-voice-live'));
+  assert.equal(typeof calls[0].options.notify, 'function');
+  assert.equal(page.$('control-composer').hidden, false);
+
+  page.$('msg-to').value = 'worker';
+  page.$('msg-body').value = 'Ship the audit';
+  await page.$('msg-send').listeners.click();
+  await page.flush();
+  assert.equal(nudgeCalls.length, 1);
+  assert.equal(nudgeCalls[0].method, 'POST');
+  assert.equal(nudgeCalls[0].headers.authorization, 'Bearer dashboard-test-secret');
+  assert.deepEqual(JSON.parse(nudgeCalls[0].body), {
+    project: '/work/alpha',
+    to: 'worker',
+    body: 'Ship the audit',
+  });
+  assert.equal(page.$('msg-body').value, '');
+  assert.equal(page.$('msg-status').textContent, 'Sent to worker.');
+
+  const readOnlyNudges = [];
+  const readOnly = boot({
+    projects,
+    snapshot: { ...snapshot, control: false },
+    path: '/messages/',
+    voice,
+    controlNudge: (init) => {
+      readOnlyNudges.push(init);
+      return { ok: true };
+    },
+  });
+  await readOnly.flush();
+  assert.equal(readOnly.$('control-composer').hidden, true);
+  readOnly.$('msg-body').value = 'Must not send';
+  await readOnly.$('msg-send').listeners.click();
+  await readOnly.flush();
+  assert.equal(readOnlyNudges.length, 0, 'read-only dashboard must not POST nudges');
+});

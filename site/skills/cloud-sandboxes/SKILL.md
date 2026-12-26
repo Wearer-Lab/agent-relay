@@ -1,78 +1,51 @@
 ---
 name: agent-relay-cloud-sandboxes
-description: Deploy, spawn, snapshot, fork, and manage Agent Relay v2.0 cloud and local sandboxes using Tier 1 Lifo (@lifo-sh/core & @lifo-sh/ui), Tier 2 Unkernel (Linux 7.x Wasm + CowDisk + AF_VSOCK), and Tier 3 Cloudflare Team Cloud / Containers, Blaxel, Fly Sprites, and Docker/SSH.
+description: Run local Docker/SSH sandboxes and dispatch to configured Agent Relay Team Cloud provider adapters in v2.1.1. Lifo, Unkernel, Cloudflare Containers, and Outbound Worker deployment are experimental/planned and not bundled for production.
 ---
 
-# Agent Relay v2.0 — Cloud Agents & 3-Tier Sandboxes Skill
+# Agent Relay v2.1.1 - Cloud Agents & Sandboxes Skill
 
-Agent Relay v2.0 includes a pluggable 3-tier sandbox architecture (`worker/sandbox-provider.mjs` + `relay_*_sandbox` MCP tools) so coding agents can execute untrusted code, run parallel test forks, or operate continuously in the cloud while staying coordinated in the same project room.
+Agent Relay v2.1.1 exposes sandbox operations through the `relay_spawn_sandbox`, `relay_snapshot_sandbox`, `relay_resume_sandbox`, and `relay_kill_sandbox` MCP tools and the Team Cloud Worker `/sandboxes/*` routes. This guide separates what is supported now from experimental adapters that require optional runtimes or bindings.
 
-## 1. Choosing the Right Sandbox Tier
+## 1. Supported in v2.1.1
 
-| Tier | Engine | Boot / Footprint | Best For | Where It Runs |
-| --- | --- | --- | --- | --- |
-| **Tier 1** | **Lifo** (`@lifo-sh/core`, `@lifo-sh/ui`) | `< 1 ms` JS-object-graph OS | Instant previews, Node/Python Wasm tasks, portable `tar.gz` snapshots | Browser (`/pwa`), Local Node.js, Cloudflare Durable Objects |
-| **Tier 2** | **Unkernel** (`pithings/unkernel`) | `~70 ms` `/init`, `~0.3 s` Alpine shell, `48 MiB` RAM | Real Linux 7.x kernel isolation, N-way `CowDisk` worker forks, strict host egress policy | Local host or Wasm runtime |
-| **Tier 3** | **Cloudflare Containers** (plus Blaxel, Fly Sprites, Docker/SSH) | Full OCI container (`lite` to `standard-4`) | Heavy builds, multi-GB repos, native toolchains, `$0` idle snapshots | Cloudflare Team Cloud, Blaxel, Fly.io, or local Docker/SSH |
+### Local Docker and SSH (no cloud account required)
+Pass `tier: "docker"` with `target: "docker:<container>"` or `tier: "ssh"` with `target: "ssh:<host>"` to the sandbox MCP tools. The local daemon runs real `docker` or `ssh` subprocesses:
 
-## 2. Tier 1: Deploying with Lifo (`@lifo-sh/core` & `@lifo-sh/ui`)
+- `spawn` / `exec` runs `docker exec <container> sh -lc <command>` or `ssh -o BatchMode=yes <host> <command>`.
+- `snapshot` runs `docker pause <container>`; `resume` runs `docker unpause <container>`; `kill` runs `docker rm -f <container>`.
+- Unknown or unconfigured tiers return an explicit `metadata-only` result instead of pretending to execute code.
 
-Lifo runs across **all three environments** and supports portable `tar.gz` snapshots (`exportSnapshot` / `importSnapshot`) that move seamlessly between browser, Node.js, and Cloudflare Durable Objects:
-
-1. **Browser Preview (`lifo-browser`)**: Built directly into the embedded `/pwa` Command Center (`@lifo-sh/ui` client-side xterm.js + file explorer + preview). Zero server compute.
-2. **Local Node.js (`lifo-node`)**: Run locally with native host mounts:
-   ```sh
-   npx lifo-sh
-   ```
-   Or dispatch via `relay_spawn_sandbox` with `{"tier": "lifo-node", "id": "sbx-lifo-1"}`.
-3. **Cloudflare Durable Object Edge Sandbox (`lifo-durable-object`)**: Uses `SqliteMountProvider(durableObjectSql(ctx.storage.sql))` + `createEdgeSandbox({ quickjs: true })` (QuickJS Wasm, zero `eval`, zero runtime Wasm compilation — production Cloudflare Workers safe).
-   - Stand-in services (`lifo-text-browser`, `pg-mem`/`PGlite`, `ffmpeg.wasm`) can be swapped at runtime for real services (`headless-chromium`, `postgres-17`, `native-ffmpeg`) via `swapService`.
-
-## 3. Tier 2: Deploying with Unkernel (`pithings/unkernel`)
-
-Unkernel runs a real **Linux 7.x kernel compiled to ~10 MB Wasm** (`arch/wasm`, Sv48 MMU, ext4, overlayfs, FUSE, 9p, cgroups, namespaces, TCP/IP) with the `kwemu` AArch64 JIT:
-
-- **Zero-token, zero-network relay bridge**: `createKernel({ commands })` automatically exposes `/run/kw/bin/agent-relay` inside the Linux guest over `AF_VSOCK:1020` (`kwcmd`) with real PIDs, stdio, and exit codes.
-- **Instant N-way worker forking**: Park a warm VM with `snapshot({ forkDisks: true })` (`arch/wasm/kernel/park.c` + `CowDisk`), then call `fork({ snapshotId, childSandboxIds: ["w1", "w2", "w3"] })` to spawn parallel worker VMs in milliseconds.
-- **Host-enforced security**: Configure `netPolicy` (`allowHosts`), `9p` host mounts (`mounts9p`), zero-copy `SharedArrayBuffer` IPC (`/dev/kwshm/<name>`), and optional Tailscale WireGuard/DERP networking.
-- **MCP dispatch**:
-  ```json
-  {
-    "id": "sbx-unkernel-1",
-    "tier": "unkernel-wasm",
-    "executionMode": "local-brain-remote-hands"
-  }
-  ```
-
-## 4. Tier 3: Deploying Cloudflare Team Cloud (`wrangler.team.jsonc`)
-
-Deploy an always-on Cloudflare Workers Team Cloud (`worker/team-worker.mjs` + `RoomDO` SQLite Durable Objects + `/sandboxes/*` + GitHub Org SSO):
+### Team Cloud Worker REST dispatch
+Deploy `worker/team-worker.mjs` with `wrangler.team.jsonc` (RoomDO SQLite Durable Objects and GitHub/Org SSO). Point the daemon at the Worker and provide the team bearer token:
 
 ```sh
-# 1. Configure secrets on the Team Cloud worker
-npx --yes wrangler@4 secret put TEAM_MASTER_TOKEN --config wrangler.team.jsonc
-npx --yes wrangler@4 secret put TEAM_JWT_SECRET --config wrangler.team.jsonc
-
-# Optional: GitHub Org SSO
-npx --yes wrangler@4 secret put GITHUB_CLIENT_ID --config wrangler.team.jsonc
-npx --yes wrangler@4 secret put GITHUB_CLIENT_SECRET --config wrangler.team.jsonc
-
-# 2. Deploy the Team Cloud Worker + RoomDO SQLite Durable Object
-npx --yes wrangler@4 deploy --config wrangler.team.jsonc
-
-# 3. Point your local daemon/MCP at the sandbox dispatch API
 export AGENT_RELAY_SANDBOX_API_URL="https://<your-team-worker>.workers.dev"
 export AGENT_RELAY_SANDBOX_API_TOKEN="<your-team-token>"
 ```
 
-Supported instance tiers: `lite` (256 MiB), `basic` (1 GiB), `standard-1` (4 GiB, default), `standard-2` (6 GiB), `standard-3` (8 GiB), `standard-4` (12 GiB).
+`worker/sandbox-provider.mjs` includes HTTP adapters for:
 
-### Local Docker / SSH Execution (No Cloud Account Required)
-Pass `tier: "docker"` with `target: "docker:<container>"` or `tier: "ssh"` with `target: "ssh:<host>"` to `relay_spawn_sandbox`, `relay_snapshot_sandbox`, `relay_resume_sandbox`, or `relay_kill_sandbox`.
+- **Blaxel** (`tier: "blaxel"`): requires `BLAXEL_API_KEY` (or `BLAXEL_API_BASE` for a compatible endpoint).
+- **Fly.io Sprites** (`tier: "fly-sprites"` or `"sprites"`): requires `FLY_API_TOKEN` (or `FLY_SPRITES_API_BASE`).
 
-## 5. Mandatory Security & ToS Invariant
+Both adapters support spawn, exec, snapshot/pause, resume and kill over their provider REST APIs and are covered by mocked-fetch tests in `test/team-worker.test.mjs`. Treat them as opt-in provider integrations until you have verified them against your own provider account.
 
-Agent Relay strictly separates two execution modes:
-- **`local-brain-remote-hands` (default, subscription-safe)**: Your local coding agent keeps model inference on your machine and dispatches only build/test/tool commands to the sandbox.
-- **`full-cloud-subagent` (BYO API key only)**: A cloud agent runs inside the sandbox using an explicit API key.
-- **Hard block**: Personal OAuth/session credentials (`CLAUDE_OAUTH_TOKEN`, `CODEX_OAUTH_TOKEN`, `ANTHROPIC_SESSION_COOKIE`, `OPENAI_SESSION_COOKIE`) are rejected by `assertToSCompliantMode` and must never be injected into a remote sandbox.
+### RoomDO Slack and webhook notifications
+RoomDO stores room-level webhook subscriptions (Slack incoming webhooks or generic JSON receivers) with HMAC-SHA256 signatures, event filtering, SQLite-backed delivery rows, exponential retry backoff and Durable Object alarms. Manage them through RoomDO RPC operations `webhook_set`, `webhook_list`, `webhook_delete`, and inspect deliveries with `webhook_deliveries`. The receiver verifies `X-Agent-Relay-Signature: sha256=<hmac>` over `<timestamp>.<raw-body>` using the subscription secret.
+
+## 2. Experimental / Planned (not shipped for production in v2.1.1)
+
+These provider classes exist in `worker/sandbox-provider.mjs` behind optional runtime injection, but their native runtimes and production Wrangler bindings are **not bundled or deployed** in v2.1.1. Do not rely on them as production sandboxes:
+
+- **Tier 1 Lifo (`@lifo-sh/core` / `@lifo-sh/ui`)**: experimental. `Lifo` can accept an injected runtime in tests, but the npm package is not a dependency of the release. RoomDO `lifo_exec`/`lifo_snapshot`/`lifo_restore` store SQLite file metadata/JSON snapshots; they are not a QuickJS Wasm runtime or portable `tar.gz` format. The `/pwa` page does not bundle a Lifo browser IDE.
+- **Tier 2 Unkernel (Wasm Linux + CowDisk + AF_VSOCK)**: planned/experimental. No Wasm kernel or `kwemu` runtime is bundled. `UnkernelLocalProvider` only acts on an injected `UNKERNEL_RUNTIME`; without it, `spawn` fails explicitly instead of executing.
+- **Tier 3 Cloudflare Sandboxes / Containers**: planned/experimental. `wrangler.jsonc` and `wrangler.team.jsonc` do not define a Container binding or bundle `@cloudflare/sandbox`; `CloudflareSandboxProvider` requires an injected `getSandbox` function. Container filesystem snapshots are not implemented.
+- **Cloudflare Outbound Workers for Sandboxes**: `worker/outbound-proxy.mjs` implements egress credential injection for allowlisted API hosts (`api.anthropic.com`, `api.openai.com`, `generativelanguage.googleapis.com`, `api.github.com`) and is unit-tested, but it is not bound or deployed in a Wrangler config because Cloudflare Sandboxes are deferred.
+
+## 3. Mandatory Security & ToS Invariant
+
+Agent Relay separates two execution modes:
+- **`local-brain-remote-hands` (default, subscription-safe)**: model inference stays on your machine; the sandbox receives build/test/tool commands.
+- **`full-cloud-subagent` (BYO API key only)**: a cloud agent runs inside the sandbox using an explicit provider API key.
+- **Hard block**: personal OAuth/session credentials (`CLAUDE_OAUTH_TOKEN`, `CODEX_OAUTH_TOKEN`, `ANTHROPIC_SESSION_COOKIE`, `OPENAI_SESSION_COOKIE`) are rejected by `assertToSCompliantMode` and must never be injected into a remote sandbox.

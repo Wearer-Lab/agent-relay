@@ -273,7 +273,7 @@
     <div class="sec-head rv">
       <span class="sec-no" aria-hidden="true">03</span>
       <h2 id="v2-engine-title">v2 Rust + SQLite WAL engine</h2>
-      <p>Agent Relay v2 compiles the store, push-first Unix Domain Socket (<code>0600</code>) / Windows Named Pipe daemon, background <code>portless</code> dashboard (<code>relay.localhost</code>), Remote Gateway, Peer-Leader Fleet (<code>node-join</code>), outbound External Agent Hub Bridge, 46-tool MCP server, and embedded Dashboard + Mobile PWA into a single 8.0 MB static Rust binary. At the Cloudflare edge, <code>worker/</code> pairs physically isolated per-user <code>HubDO</code> Durable Objects with Mode 2 shared team <code>RoomDO</code> SQLite Durable Objects and a 3-tier <code>SandboxProvider</code> (Lifo, Unkernel, and Cloudflare Containers / Docker / SSH).</p>
+      <p>Agent Relay v2 compiles the store, push-first Unix Domain Socket (<code>0600</code>) / Windows Named Pipe daemon, background <code>portless</code> dashboard (<code>relay.localhost</code>), Remote Gateway, Peer-Leader Fleet (<code>node-join</code>), outbound External Agent Hub Bridge, 46-tool MCP server, and embedded Dashboard + Mobile PWA into a single 8.4 MB static Rust binary. At the Cloudflare edge, <code>worker/</code> pairs physically isolated per-user <code>HubDO</code> Durable Objects with Mode 2 shared team <code>RoomDO</code> SQLite Durable Objects (including signed Slack/webhook notifications) and opt-in sandbox provider dispatch (local Docker/SSH plus Blaxel and Fly.io Sprites adapters; Lifo, Unkernel and Cloudflare Containers remain experimental/planned).</p>
     </div>
     <div class="tablewrap rv">
       <table>

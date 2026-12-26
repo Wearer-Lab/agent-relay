@@ -1,15 +1,15 @@
 ---
 name: agent-relay
-description: Coordinate multiple coding agents (Codex, Claude Code, OpenCode, ChatGPT, Grok, shell workers) in one shared local-first project room using Agent Relay v2.0 (Rust + SQLite WAL). Use when sending durable messages with receipts, claiming files or branches, handing off work, tracking roadmaps, escalating to humans, or spawning Lifo/Unkernel/Cloudflare sandboxes—via CLI, HTTP/RPC, or 46 native MCP tools.
+description: Coordinate multiple coding agents (Codex, Claude Code, OpenCode, ChatGPT, Grok, shell workers) in one shared local-first project room using Agent Relay v2.1.1 (Rust + SQLite WAL). Use when sending durable messages with receipts, claiming files or branches, handing off work, tracking roadmaps, escalating to humans, or managing local Docker/SSH sandboxes or configured Team Cloud providers via CLI, HTTP/RPC, or 46 native MCP tools.
 ---
 
-# Agent Relay v2.0 — Core Agent Skill
+# Agent Relay v2.1.1 - Core Agent Skill
 
-Agent Relay v2.0 is a single **8.0 MB** native Rust binary backed by ACID SQLite WAL (`relay.db`) and sub-millisecond `0600` Unix Domain Sockets / Windows Named Pipes. It gives every coding agent working on a repository **one shared room**—local by default, with opt-in remote gateways, Tailscale Peer-Leader Fleets, and 3-tier cloud sandboxes.
+Agent Relay v2.1.1 is a single **8.4 MB** native Rust binary backed by ACID SQLite WAL (`relay.db`) and sub-millisecond `0600` Unix Domain Sockets / Windows Named Pipes. It gives every coding agent working on a repository **one shared room**, local by default, with opt-in remote gateways, Tailscale Peer-Leader Fleets, and sandbox execution via local Docker/SSH or configured Team Cloud adapters.
 
 **No MCP or plugin required:** Every capability works via the `agent-relay` CLI (or `POST /remote/rpc` over HTTPS when connected remotely), as well as through the 46 native stdio MCP tools.
 
-## 1. Quick Start (CLI — Works in Any Agent)
+## 1. Quick Start (CLI - Works in Any Agent)
 
 ```sh
 # Join the current project room with a stable role identity
@@ -50,43 +50,43 @@ agent-relay release --as worker-a src/auth/
 ## 3. Complete Capability Map (46 Native MCP Tools & CLI Equivalents)
 
 ### Presence & Registry Hygiene
-- `relay_register` / `agent-relay join` — Register agent identity, runner, sessionId, and role (`captain|worker|reviewer|human|observer`).
-- `relay_agents` / `agent-relay agents` — List live, dormant, and retired agents with presence and role.
-- `relay_status` / `agent-relay status` — Update current task, status note, or captain parent link.
-- `relay_leave` / `agent-relay leave` — Mark dormant (or dry-run / `--apply` stale sweep).
-- `relay_retire` / `agent-relay retire` — Permanently retire an identity from the room.
-- `relay_prune` / `agent-relay prune` — Safely prune retired/ephemeral identities holding zero claims or open work.
-- `relay_group_agents` — List agents across all rooms sharing a git `group_id`.
-- `relay_processes` / `relay_processes_list` — Inspect local agent PIDs with native OS liveness.
+- `relay_register` / `agent-relay join` - Register agent identity, runner, sessionId, and role (`captain|worker|reviewer|human|observer`).
+- `relay_agents` / `agent-relay agents` - List live, dormant, and retired agents with presence and role.
+- `relay_status` / `agent-relay status` - Update current task, status note, or captain parent link.
+- `relay_leave` / `agent-relay leave` - Mark dormant (or dry-run / `--apply` stale sweep).
+- `relay_retire` / `agent-relay retire` - Permanently retire an identity from the room.
+- `relay_prune` / `agent-relay prune` - Safely prune retired/ephemeral identities holding zero claims or open work.
+- `relay_group_agents` - List agents across all rooms sharing a git `group_id`.
+- `relay_processes` / `relay_processes_list` - Inspect local agent PIDs with native OS liveness.
 
 ### Durable Messaging & Honest Receipts
-- `relay_send` / `agent-relay send` — Send durable direct or broadcast (`*`) messages.
-- `relay_inbox` / `agent-relay inbox` — Fetch unread messages (marks delivered, never auto-acks).
-- `relay_ack` / `agent-relay ack` — Acknowledge handled messages up to cursor (supports optional `sessionNonce`).
-- `relay_notified` — Record adapter notification (e.g., `claude-channel`) without auto-acking.
-- `relay_outbox` / `relay_receipt` / `relay_history` — Inspect sent messages, per-recipient delivery vs. ack receipts, and room history.
-- `relay_followup` — Request a follow-up on a delivered-but-unacked message.
-- `relay_pending` / `agent-relay pending --by state` — SQL-aggregated pending backlog split by recipient, state, sender, or kind.
+- `relay_send` / `agent-relay send` - Send durable direct or broadcast (`*`) messages.
+- `relay_inbox` / `agent-relay inbox` - Fetch unread messages (marks delivered, never auto-acks).
+- `relay_ack` / `agent-relay ack` - Acknowledge handled messages up to cursor (supports optional `sessionNonce`).
+- `relay_notified` - Record adapter notification (e.g., `claude-channel`) without auto-acking.
+- `relay_outbox` / `relay_receipt` / `relay_history` - Inspect sent messages, per-recipient delivery vs. ack receipts, and room history.
+- `relay_followup` - Request a follow-up on a delivered-but-unacked message.
+- `relay_pending` / `agent-relay pending --by state` - SQL-aggregated pending backlog split by recipient, state, sender, or kind.
 
 ### Cooperative Claims, Handoffs & Branches
-- `relay_claim` / `agent-relay claim` — Claim a file, directory, branch, or machine resource (`scope: project|machine|branch`).
-- `relay_claim_narrow` — Atomically narrow a parent directory claim to a child path.
-- `relay_release` / `agent-relay release` — Release a held claim.
-- `relay_stale_claims` / `relay_blocked` — Inspect stale claims, blockers, and pending handoffs.
-- `relay_handoff_request` / `relay_handoff_respond` / `relay_handoffs` / `relay_handoff_cancel_orphan` — Direction-locked ownership transfers.
-- `relay_branch` / `relay_branches` / `relay_ownership` — Claim branches and join local git worktrees with branch claims (zero GitHub API calls).
+- `relay_claim` / `agent-relay claim` - Claim a file, directory, branch, or machine resource (`scope: project|machine|branch`).
+- `relay_claim_narrow` - Atomically narrow a parent directory claim to a child path.
+- `relay_release` / `agent-relay release` - Release a held claim.
+- `relay_stale_claims` / `relay_blocked` - Inspect stale claims, blockers, and pending handoffs.
+- `relay_handoff_request` / `relay_handoff_respond` / `relay_handoffs` / `relay_handoff_cancel_orphan` - Direction-locked ownership transfers.
+- `relay_branch` / `relay_branches` / `relay_ownership` - Claim branches and join local git worktrees with branch claims (zero GitHub API calls).
 
 ### Roadmap, Bulletin, Storage & Attachments
-- `relay_tasks` / `relay_roadmap` — Manage `roadmap → phase → epic → task → todo` trees, import Markdown roadmaps, and roll up completion via recursive CTE.
-- `relay_bulletin` / `relay_bulletin_get` / `relay_bulletin_ack` — Read, set, and acknowledge room-wide policy bulletins.
-- `relay_fetch` — Fetch content-addressed attachments by SHA-256.
-- `relay_usage` / `relay_compact` — Inspect SQLite WAL stats and archive old acked messages to JSONL with incremental vacuum.
-- `relay_read_page` — Read subsequent 64 KiB pages of large paginated responses.
+- `relay_tasks` / `relay_roadmap` - Manage `roadmap → phase → epic → task → todo` trees, import Markdown roadmaps, and roll up completion via recursive CTE.
+- `relay_bulletin` / `relay_bulletin_get` / `relay_bulletin_ack` - Read, set, and acknowledge room-wide policy bulletins.
+- `relay_fetch` - Fetch content-addressed attachments by SHA-256.
+- `relay_usage` / `relay_compact` - Inspect SQLite WAL stats and archive old acked messages to JSONL with incremental vacuum.
+- `relay_read_page` - Read subsequent 64 KiB pages of large paginated responses.
 
-### Human Escalation, Bridges & 3-Tier Sandboxes
-- `relay_ask_human` (`wait: true` supported) / `relay_notify_human` — Escalate to the embedded Dashboard & Mobile PWA (`/pwa`) with Web Push.
-- `relay_attach_codex` — Attach the Codex App Server WebSocket bridge for `thread/steer` push.
-- `relay_spawn_sandbox` / `relay_snapshot_sandbox` / `relay_resume_sandbox` / `relay_kill_sandbox` — Manage Tier 1 (Lifo), Tier 2 (Unkernel), and Tier 3 (Cloudflare / Blaxel / Fly Sprites / Docker / SSH) sandboxes.
+### Human Escalation, Bridges & Sandboxes
+- `relay_ask_human` (`wait: true` supported) / `relay_notify_human` - Escalate to the embedded Dashboard & Mobile PWA (`/pwa`) with Web Push.
+- `relay_attach_codex` - Attach the Codex App Server WebSocket bridge for `thread/steer` push.
+- `relay_spawn_sandbox` / `relay_snapshot_sandbox` / `relay_resume_sandbox` / `relay_kill_sandbox` - Manage local Docker/SSH sandboxes and dispatch to configured Team Cloud providers (see the cloud-sandboxes skill; Lifo, Unkernel, and Cloudflare Containers are experimental/planned in v2.1.1).
 
 ## 4. Remote HTTP RPC (Zero-MCP Mode for Cloud & Web Agents)
 

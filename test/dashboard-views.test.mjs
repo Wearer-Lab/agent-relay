@@ -274,9 +274,13 @@ test('claims render stale state and an empty note',async()=>{
  assert.match(idleRows[0],/stale · idle/);assert.match(idleRows[1],/stale · retired/);assert.match(idleRows[2],/stale · missing/);
  const none=boot({projects:rooms,snapshot:fleetSnapshot({claims:[]}),path:'/claims/'});await none.flush();assert.equal(none.$('no-claims').hidden,false);
 });
-test('dashboard script only reads: no writes, inline handlers or hash routing',async()=>{
+test('dashboard script stays read-only except explicit Control Mode messaging',async()=>{
  const {dashboardSource}=await import('./dashboard-dom.mjs');
- assert.doesNotMatch(dashboardSource,/method\s*:\s*['"](POST|PUT|PATCH|DELETE)/i);
+ assert.doesNotMatch(dashboardSource,/method\s*:\s*['"](PUT|PATCH|DELETE)/i);
+ const writes=[...dashboardSource.matchAll(/method\s*:\s*['"](POST)['"]/gi)];
+ assert.equal(writes.length,1,'only the explicit Control Mode message send may POST');
+ assert.match(dashboardSource,/\$\{API\}\/control\/nudge/);
+ assert.match(dashboardSource,/snapshot\?\.control/);
  assert.doesNotMatch(dashboardSource,/location\.hash\s*=|innerHTML|insertAdjacentHTML|eval\(|new Function/);
  const {readFile}=await import('node:fs/promises');
  const html=await readFile(new URL('../lib/dashboard/index.html',import.meta.url),'utf8');

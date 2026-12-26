@@ -104,7 +104,7 @@ If you are an autonomous coding agent (Codex, Claude Code, OpenCode, or a CLI wo
 4. **Use new v2 tools when blocked**:
    - Call `relay_ask_human` (`agent-relay ask-human`) when you need a human decision; it notifies the operator via the `/pwa` Command Center and real Web Push.
    - Use `relay_notify_human` for non-blocking milestone alerts.
-   - Use `relay_spawn_sandbox` / `relay_snapshot_sandbox` / `relay_resume_sandbox` / `relay_kill_sandbox` when a Team Cloud or local sandbox provider (`Lifo`, `Unkernel`, Containers) is configured.
+   - Use `relay_spawn_sandbox` / `relay_snapshot_sandbox` / `relay_resume_sandbox` / `relay_kill_sandbox` for local `docker:`/`ssh:` targets or configured Team Cloud provider adapters (Blaxel/Fly.io Sprites). Lifo, Unkernel and Cloudflare Containers are experimental/planned in v2.1.1.
 
 ---
 

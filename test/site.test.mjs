@@ -280,3 +280,33 @@ test('site assets stay small (under 3 MB) and screenshots exist for both themes'
  assert.ok(total<3*1024*1024,`assets are ${total} bytes`);
  for(const view of ['overview','roadmap','branches','agents','messages','claims'])for(const theme of ['dark','light'])assert.ok(await exists(site,`assets/dash-${view}-${theme}.webp`),`missing ${view} ${theme} screenshot`);
 });
+
+test('site skills, README and skills index are free of em-dashes and carry v2.1.1', async () => {
+  const dirs = [path.join(site, 'skills')];
+  const files = [path.join(site, 'README.md')];
+  const walk = async dir => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.name === '.DS_Store' || entry.name.startsWith('._')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else files.push(full);
+    }
+  };
+  for (const dir of dirs) await walk(dir);
+  for (const file of files) {
+    const source = await readFile(file, 'utf8');
+    const rel = path.relative(root, file);
+    assert.doesNotMatch(source, /—/, `${rel} must not contain em-dashes`);
+    if (!file.endsWith('index.json')) {
+      assert.doesNotMatch(source, /Agent Relay v2\.0|v2\.0\b/, `${rel} must not advertise v2.0`);
+      assert.match(source, /v2\.1\.1/, `${rel} should carry the v2.1.1 version`);
+    }
+  }
+  const index = JSON.parse(await readFile(path.join(site, 'skills', 'index.json'), 'utf8'));
+  assert.equal(index.version, '2.1.1');
+  assert.ok(index.skills.every(skill => skill.version === '2.1.1'));
+  assert.ok(index.skills.every(skill => !/v2\.0/.test(`${skill.name} ${skill.summary}`)));
+  const sandboxes = await readFile(path.join(site, 'skills', 'cloud-sandboxes', 'SKILL.md'), 'utf8');
+  assert.match(sandboxes, /experimental|planned/i, 'deferred sandbox tiers must be explicitly marked experimental or planned');
+  assert.match(sandboxes, /not bundled or deployed/i);
+});

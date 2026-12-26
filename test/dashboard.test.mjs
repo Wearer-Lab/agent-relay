@@ -34,6 +34,7 @@ test('the Rust dashboard requires its secret and serves read-only room views fro
   assert.equal(snapshot.body.workItems.length, 1);
   assert.equal(snapshot.body.totalMessages, 1);
   assert.equal(snapshot.body.overview.agents.length, 1);
+  assert.equal(snapshot.body.control, false, 'read-only daemons report Control Mode off');
   const overview = await get('/api/v1/overview' + query);
   assert.equal(overview.status, 200);
   assert.equal(overview.body.agents[0].agent_id, 'a');
@@ -87,6 +88,14 @@ test('the Rust dashboard serves embedded static views, assets, PWA metadata and 
   assert.equal(JSON.stringify(tokens).includes(token.token), false);
   assert.equal((await d2.http('/api/v1/tokens?project=' + encodeURIComponent(d2.project))).status, 401);
 });
+test('the dashboard snapshot reports Control Mode when the daemon runs with --control', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t, {control: true});
+  const response = await d.http('/api/v1/snapshot?project=' + encodeURIComponent(d.project));
+  assert.equal(response.status, 200);
+  const snapshot = await response.json();
+  assert.equal(snapshot.control, true);
+});
+
 const dashboardSource=await readFile(new URL('../lib/dashboard/assets/dashboard.js',import.meta.url),'utf8');
 const modelSource=await readFile(new URL('../lib/dashboard/assets/model.js',import.meta.url),'utf8');
 const textOf=el=>(el.textContent??'')+(el.children??[]).map(textOf).join('');

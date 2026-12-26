@@ -190,11 +190,22 @@ fn find_listening_pid_for_port(port: u16) -> Option<u32> {
     }
 }
 
+fn stop_probe_origins(db: &Path, http: SocketAddr, name: &str) -> Vec<String> {
+    let mut origins = Vec::new();
+    // A Portless route named `relay.localhost` belongs to the default daemon.
+    // Isolated `--db`/`--http` instances (tests, worktree brokers) must only
+    // probe their own loopback endpoint and pid file, never another daemon
+    // registered on the shared Portless alias.
+    if db == default_db_path() {
+        origins.push(format!("https://{name}.localhost"));
+        origins.push(format!("http://{name}.localhost:1355"));
+    }
+    origins.push(format!("http://{http}"));
+    origins
+}
+
 async fn stop_existing_daemon(db: &Path, http: SocketAddr, name: &str) -> bool {
-    let loopback_origin = format!("http://{http}");
-    let portless_https = format!("https://{name}.localhost");
-    let portless_http = format!("http://{name}.localhost:1355");
-    let origins = [portless_https, portless_http, loopback_origin];
+    let origins = stop_probe_origins(db, http, name);
 
     let mut found_any = false;
     let mut pids: Vec<u32> = Vec::new();
@@ -226,6 +237,14 @@ async fn stop_existing_daemon(db: &Path, http: SocketAddr, name: &str) -> bool {
 
     if !found_any && pids.is_empty() {
         return false;
+    }
+    // A custom `--db` daemon may have been launched through Portless and only
+    // be recorded by its pid file; fall back to signalling that recorded pid
+    // instead of guessing another daemon's Portless route.
+    if !found_any {
+        for &pid in &pids {
+            terminate_pid(pid);
+        }
     }
 
     // Wait briefly for graceful HTTP shutdown before sending SIGTERM
@@ -2304,4 +2323,24 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn stop_probes_portless_only_for_the_default_database() {
+        let loopback: SocketAddr = "127.0.0.1:43210".parse().unwrap();
+        let isolated =
+            stop_probe_origins(Path::new("/tmp/relay-isolated/relay.db"), loopback, "relay");
+        assert_eq!(isolated, vec!["http://127.0.0.1:43210".to_string()]);
+
+        let default_db = default_db_path();
+        let shared = stop_probe_origins(&default_db, loopback, "relay");
+        assert_eq!(shared.len(), 3);
+        assert!(shared.contains(&"https://relay.localhost".to_string()));
+        assert!(shared.contains(&"http://relay.localhost:1355".to_string()));
+    }
 }

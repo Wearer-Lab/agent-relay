@@ -1,29 +1,17 @@
-// Pluggable 3-Tier SandboxProvider for Agent Relay v2 (Phase 10)
+// Pluggable SandboxProvider adapters for Agent Relay v2 (Phase 10).
 //
-// Tier 1 (Lifo — @lifo-sh/core & @lifo-sh/ui):
-//   JS-object-graph OS (<1ms boot, VFS, bash-like shell, Node compat, CPython Wasm, git, esbuild/SWC/Rollup Wasm)
-//   running across ALL 3 environments:
-//     1. `browser`        — @lifo-sh/ui client-side xterm.js + file explorer + web preview in PWA tab
-//     2. `node`           — @lifo-sh/core local Node.js runtime with native host mounts (`npx lifo-sh`)
-//     3. `durable-object` — Cloudflare Durable Object edge sandbox on production flags via
-//                           `SqliteMountProvider(durableObjectSql(ctx.storage.sql))` + `createEdgeSandbox({ quickjs })`
-//                           (QuickJS Wasm, zero `eval`, zero runtime Wasm compilation)
-//   Supports portable `tar.gz` snapshots (`exportSnapshot`/`importSnapshot`) across tab/Node/DO
-//   and stand-in -> real service swaps (text browser -> Chromium, pg-mem/PGlite -> Postgres 17, ffmpeg.wasm -> native).
-//
-// Tier 2 (Unkernel — pithings/unkernel):
-//   Real Linux 7.x kernel compiled to ~10 MB Wasm (`arch/wasm`, Sv48 MMU, ext4, overlayfs, FUSE, 9p, cgroups,
-//   namespaces, TCP/IP) + `kwemu` AArch64 JIT (~70ms `/init`, ~0.3s Alpine shell, 48 MiB RAM).
-//   First-class primitives:
-//     - Host Commands (`js/core/commands.ts`): `createKernel({ commands })` -> `/run/kw/bin/<NAME>` over `AF_VSOCK:1020`
-//       (`kwcmd`) with real PIDs, stdio, and exit codes for zero-token, zero-network guest relay coordination.
-//     - Live Memory + `CowDisk` Forkable Snapshots (`js/core/snapshot.ts` + `arch/wasm/kernel/park.c`):
-//       1 warm VM forks N parallel worker VMs in milliseconds.
-//     - Built-in Host Egress Policy (`js/core/net-policy.ts`), Zero-Copy Shared Memory (`js/core/shm.ts` `kwshm` ->
-//       `SharedArrayBuffer`), `AF_VSOCK` (`CID 2 <-> CID 3`), `9p` mounts (`js/core/9p.ts`), and native Tailscale DERP/WG.
-//
-// Tier 3 (Elastic Cloud):
-//   Cloudflare Sandboxes / Containers (primary), Blaxel (~25ms memory-intact resume), Fly.io Sprites (persistent POSIX).
+// Scope in v2.1.1:
+// - Local `docker:` / `ssh:` execution is implemented in the Rust MCP server
+//   (`crates/relay-mcp/src/lib.rs::dispatch_sandbox_provider`).
+// - `BlaxelSandboxProvider` and `FlySpritesSandboxProvider` are opt-in REST
+//   adapters requiring their provider API token (`BLAXEL_API_KEY`,
+//   `FLY_API_TOKEN`) and are tested with mocked fetch.
+// - `CloudflareSandboxProvider`, `LifoSandboxProvider`, and
+//   `UnkernelLocalProvider` are EXPERIMENTAL: they require an injected optional
+//   runtime (`getSandbox` + Container binding, `LIFO_RUNTIME` / `@lifo-sh/core`,
+//   or `UNKERNEL_RUNTIME` / `unkernel`). Those runtimes and the Cloudflare
+//   Container/Outbound Worker bindings are not bundled or deployed in v2.1.1.
+//   Spawning without the runtime fails explicitly instead of pretending to run.
 //
 // Security invariant: Strictly separates `local-brain-remote-hands` (subscription-safe) from
 // `full-cloud-subagent` (BYO API key only). Personal OAuth tokens are explicitly rejected.
@@ -64,11 +52,7 @@ export function assertToSCompliantMode({ executionMode = 'local-brain-remote-han
   return executionMode;
 }
 
-/**
- * Tier 1 — Lifo Sandbox Provider (`@lifo-sh/core` + `@lifo-sh/ui`).
- * Supports `browser`, `node`, and `durable-object` (Cloudflare DO SQLite + QuickJS Wasm)
- * with portable `tar.gz` snapshots and stand-in -> real service swaps.
- */
+/** Experimental Tier 1 — Lifo Sandbox Provider. Requires injected/extracted `@lifo-sh/core` runtime; not bundled in v2.1.1. */
 export class LifoSandboxProvider {
   constructor({ mode = 'durable-object', runtime = null, sql = null } = {}) {
     if (!LIFO_MODES.includes(mode)) {
@@ -100,6 +84,9 @@ export class LifoSandboxProvider {
         : assertToSCompliantMode({ executionMode, envVars: extraEnv });
 
     const rt = await this.#ensureRuntime();
+    if (!rt) {
+      throw new Error('Lifo runtime is experimental and not bundled; inject LIFO_RUNTIME (@lifo-sh/core) to enable it');
+    }
     let box = null;
     if (resolvedMode === 'durable-object' && rt?.createEdgeSandbox) {
       const mountProvider =
@@ -254,15 +241,7 @@ export class LifoBrowserProvider extends LifoSandboxProvider {
   }
 }
 
-/**
- * Tier 2 — Unkernel Local/Wasm Linux 7.x Sandbox Provider (`pithings/unkernel`).
- * Integrates verified primitives:
- *   - `createKernel({ commands })` -> `/run/kw/bin/<NAME>` host commands over `AF_VSOCK:1020` (`kwcmd`)
- *   - `snapshot({ forkDisks: true })` + `fork()` via `arch/wasm/kernel/park.c` + `CowDisk` overlays
- *   - Built-in host egress policy (`js/core/net-policy.ts`)
- *   - Zero-copy `SharedArrayBuffer` IPC (`js/core/shm.ts` `kwshm`)
- *   - `9p` host mounts (`js/core/9p.ts`) and optional Tailscale WireGuard/DERP networking
- */
+/** Experimental Tier 2 — Unkernel provider. Requires injected/extracted `unkernel` runtime; not bundled in v2.1.1. */
 export class UnkernelLocalProvider {
   constructor(runtime = null) {
     this.runtime = runtime;
@@ -294,6 +273,9 @@ export class UnkernelLocalProvider {
   }) {
     const mode = assertToSCompliantMode({ executionMode, envVars: extraEnv });
     const rt = await this.#ensureRuntime();
+    if (!rt) {
+      throw new Error('Unkernel runtime is experimental and not bundled; inject UNKERNEL_RUNTIME to enable it');
+    }
 
     // Default host command bridge: exposes `agent-relay` inside the Linux guest at `/run/kw/bin/agent-relay`
     // over AF_VSOCK port 1020 (`kwcmd`) so guest agents coordinate with zero network hops and zero token exposure.
@@ -476,11 +458,18 @@ export class UnkernelLocalProvider {
   }
 }
 
-/** Tier 3 (Primary) — Cloudflare Sandboxes (@cloudflare/sandbox) + Containers. */
+/** Experimental Tier 3 — Cloudflare Sandboxes (@cloudflare/sandbox) + Containers. Requires injected getSandbox + Container binding; not bundled/deployed in v2.1.1. */
 export class CloudflareSandboxProvider {
   constructor(env, getSandboxFn) {
     this.env = env;
     this.getSandbox = getSandboxFn;
+  }
+
+  #sandbox(sandboxId, options) {
+    if (typeof this.getSandbox !== 'function') {
+      throw new Error('Cloudflare Sandboxes runtime is experimental and not configured; provide @cloudflare/sandbox getSandbox plus a Container binding');
+    }
+    return this.getSandbox(this.env.SANDBOX, sandboxId, options);
   }
 
   async spawn({ sandboxId, instanceType = 'standard-1', repoUrl, branch, relayUrl, roomToken, executionMode, extraEnv }) {
@@ -488,7 +477,7 @@ export class CloudflareSandboxProvider {
     if (!INSTANCE_TIERS[instanceType]) {
       throw new Error(`Unknown Cloudflare Container instanceType: ${instanceType}`);
     }
-    const sandbox = this.getSandbox(this.env.SANDBOX, sandboxId, { instanceType });
+    const sandbox = this.#sandbox(sandboxId, { instanceType });
     if (repoUrl) {
       await sandbox.gitCheckout(repoUrl, { branch: branch || 'main', targetDir: '/workspace' });
     }
@@ -501,7 +490,7 @@ export class CloudflareSandboxProvider {
   }
 
   async exec({ sandboxId, command, cwd = '/workspace' }) {
-    const sandbox = this.getSandbox(this.env.SANDBOX, sandboxId);
+    const sandbox = this.#sandbox(sandboxId);
     return sandbox.exec(command, { cwd });
   }
 
@@ -510,25 +499,25 @@ export class CloudflareSandboxProvider {
   }
 
   async snapshot({ sandboxId }) {
-    const sandbox = this.getSandbox(this.env.SANDBOX, sandboxId);
+    const sandbox = this.#sandbox(sandboxId);
     const snapshot = await sandbox.createSnapshot();
     return { sandboxId, snapshotId: snapshot.id, state: 'snapshotted' };
   }
 
   async resume({ sandboxId, snapshotId, instanceType = 'standard-1' }) {
-    const sandbox = this.getSandbox(this.env.SANDBOX, sandboxId, { instanceType, snapshotId });
+    const sandbox = this.#sandbox(sandboxId, { instanceType, snapshotId });
     await sandbox.start();
     return { sandboxId, snapshotId, instanceType, state: 'running' };
   }
 
   async kill({ sandboxId }) {
-    const sandbox = this.getSandbox(this.env.SANDBOX, sandboxId);
+    const sandbox = this.#sandbox(sandboxId);
     await sandbox.destroy();
     return { sandboxId, state: 'killed' };
   }
 }
 
-/** Tier 3 (Optional) — Blaxel Sandbox Provider (~25ms memory-intact resume). */
+/** Opt-in Tier 3 — Blaxel REST adapter (requires BLAXEL_API_KEY). */
 export class BlaxelSandboxProvider {
   constructor(env = {}, fetchFn = globalThis.fetch) {
     this.apiKey = env?.BLAXEL_API_KEY || '';
@@ -536,11 +525,12 @@ export class BlaxelSandboxProvider {
     this.fetch = fetchFn;
   }
   async #call(path, method, body) {
+    if (!this.apiKey) throw new Error('BLAXEL_API_KEY is required for the Blaxel sandbox adapter');
     const res = await this.fetch(`${this.baseUrl}${path}`, {
       method,
       headers: {
         'content-type': 'application/json',
-        ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}),
+        authorization: `Bearer ${this.apiKey}`,
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
@@ -569,7 +559,7 @@ export class BlaxelSandboxProvider {
   }
 }
 
-/** Tier 3 (Optional) — Fly.io Sprites Sandbox Provider (persistent POSIX storage). */
+/** Opt-in Tier 3 — Fly.io Sprites REST adapter (requires FLY_API_TOKEN). */
 export class FlySpritesSandboxProvider {
   constructor(env = {}, fetchFn = globalThis.fetch) {
     this.apiToken = env?.FLY_API_TOKEN || '';
@@ -577,11 +567,12 @@ export class FlySpritesSandboxProvider {
     this.fetch = fetchFn;
   }
   async #call(path, method, body) {
+    if (!this.apiToken) throw new Error('FLY_API_TOKEN is required for the Fly.io Sprites sandbox adapter');
     const res = await this.fetch(`${this.baseUrl}${path}`, {
       method,
       headers: {
         'content-type': 'application/json',
-        ...(this.apiToken ? { authorization: `Bearer ${this.apiToken}` } : {}),
+        authorization: `Bearer ${this.apiToken}`,
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
@@ -610,7 +601,7 @@ export class FlySpritesSandboxProvider {
   }
 }
 
-/** Pluggable 3-Tier SandboxProvider factory. */
+/** SandboxProvider factory (local Docker/SSH run in Rust; Blaxel/Fly opt-in adapters; Lifo/Unkernel/Cloudflare experimental). */
 export function createSandboxProvider(tier, env, getSandboxFn) {
   switch (tier) {
     case 'lifo-browser':

@@ -1,5 +1,6 @@
 # Delivery backlog: liveness, expiry and fan-out
-Status: the 0.8.0 phases are shipped. Stale-claim owner state is on `agents`, `blocked` and the dashboard, shipped in 0.9.0. Delivered versus handled receipts, and the optional session nonce, shipped in 0.9.0. All liveness, expiry, and honest-receipt semantics are carried forward natively in SQLite WAL in v2.1.0. Phase 0's owner ack stays an operator-only step.
+Status (v2.1.1): the 0.8.0 phases are shipped. Stale-claim owner state is on `agents`, `blocked` and the dashboard, shipped in 0.9.0. Delivered versus handled receipts, and the optional session nonce, shipped in 0.9.0. All liveness, expiry, and honest-receipt semantics are carried forward natively in SQLite WAL in v2.1.1. Phase 0's owner ack stays an operator-only step.
+> **v2.1.1 runtime notes**: Delivery receipts are read-your-writes (async inbox delivery stamps flush before outbox/receipt/pending/history reads), token rotation is registered in `HubDO.daemon_tokens`, diff-only `rooms_sync` removes idle Durable Object traffic, and quota failures back off for 5 minutes. See `docs/roadmaps/v2-production-readiness-and-issues.md`.
 Labels: reliability, registry, roadmap
 
 Goal: a busy room never accumulates deliveries nobody can read. Dead identities stop counting as live, unread rows expire on their own, broadcasts stop multiplying rows, and the numbers people see describe what actually needs attention.
