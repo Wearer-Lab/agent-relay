@@ -37,6 +37,9 @@ test('--auto-spawn starts a background Rust daemon on an isolated database and r
 
 test('daemon foreground announces its listener and PID, and stop is a safe no-op with nothing running', {skip: SKIP_NO_BIN}, async t => {
   const d = await startDaemon(t);
+  // stderr and the HTTP response are different descriptors; wait briefly for the
+  // listener line to arrive on slower Windows runners before asserting.
+  for (let i = 0; i < 100 && !d.stderr().includes('Agent Relay listening on'); i++) await sleep(20);
   assert.match(d.stderr(), /Agent Relay listening on/);
   assert.equal(d.stderr().includes('pid=' + d.proc.pid), true);
   await d.stop();

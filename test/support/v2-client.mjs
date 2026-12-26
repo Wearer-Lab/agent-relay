@@ -271,7 +271,7 @@ export async function startDaemon(t, { root, env = {}, control = false, extraArg
 export function startMcp(t, { dbPath, udsPath, project, extraArgs = [], env = {} } = {}) {
   assert.ok(fs.existsSync(BIN), `Rust binary must exist at ${BIN}`);
   const args = ['--db', dbPath, '--uds', socketPath(udsPath), '--project', project, 'mcp', ...extraArgs];
-  const proc = spawn(BIN, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } });
+  const proc = trackProcess(spawn(BIN, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } }));
   let buffer = '';
   let nextId = 1;
   const pending = new Map();
@@ -311,9 +311,7 @@ export function startMcp(t, { dbPath, udsPath, project, extraArgs = [], env = {}
   });
   const exited = new Promise(resolve => proc.once('exit', (code, signal) => resolve({ code, signal })));
   t.after(async () => {
-    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM');
-    await Promise.race([exited, sleep(1000)]);
-    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    await stopProcess(proc);
   });
   const request = (method, params = {}) => new Promise((resolve, reject) => {
     const id = nextId++;

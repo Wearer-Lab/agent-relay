@@ -10,15 +10,17 @@ const DEFAULT_BIN = path.resolve('target/release', process.platform === 'win32' 
 const BIN = process.env.AGENT_RELAY_BIN || DEFAULT_BIN;
 const SKIP_NO_BIN = !process.env.AGENT_RELAY_BIN && !fs.existsSync(BIN) ? 'Rust v2 binary not built (set AGENT_RELAY_BIN or run cargo build --release)' : false;
 
-async function waitForHealth(baseUrl) {
-  for (let i = 0; i < 60; i++) {
+async function waitForHealth(baseUrl, proc, stderr = () => '') {
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    if (proc && proc.exitCode !== null) throw new Error(`daemon exited ${proc.exitCode}: ${stderr()}`);
     try {
       const r = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(2500) });
       if (r.ok) return await r.json();
     } catch {}
     await new Promise((r) => setTimeout(r, 50));
   }
-  throw new Error('Daemon failed to become healthy');
+  throw new Error(`Daemon failed to become healthy: ${stderr()}`);
 }
 
 async function startDaemon(t, { env = {}, control = false } = {}) {
@@ -35,11 +37,14 @@ async function startDaemon(t, { env = {}, control = false } = {}) {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...env },
   }));
+  let stderr = '';
+  proc.stderr.on('data', chunk => { stderr += chunk.toString('utf8'); });
+  proc.stdout.on('data', () => {});
   t.after(async () => {
     await stopProcess(proc);
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
-  await waitForHealth(baseUrl);
+  await waitForHealth(baseUrl, proc, () => stderr);
   return { tmp, dbPath, udsPath, host, baseUrl, proc };
 }
 
