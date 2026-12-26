@@ -10,14 +10,14 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 
 | Category | Fixed | In Progress | Pending / Not Yet Fixed |
 | --- | --- | --- | --- |
-| Local Environment & Daemon Lifecycle | 4 | 1 | 2 |
-| User Flow & UI/UX (Dashboard, PWA, Site) | 5 | 0 | 1 |
-| Authentication & Token Management | 2 | 0 | 1 |
-| Local-to-Cloud Connection & External Bridge | 3 | 1 | 0 |
-| Production Infrastructure & Cloudflare Quota | 1 | 0 | 1 |
-| Build, Packaging, Git & Deployment | 2 | 0 | 3 |
-| Performance, QA & Tech Debt | 0 | 0 | 2 |
-| **Total** | **17** | **2** | **10** |
+| Local Environment & Daemon Lifecycle | 4 | 0 | 0 |
+| User Flow & UI/UX (Dashboard, PWA, Site) | 5 | 0 | 0 |
+| Authentication & Token Management | 3 | 0 | 0 |
+| Local-to-Cloud Connection & External Bridge | 4 | 0 | 0 |
+| Production Infrastructure & Cloudflare Quota | 2 | 0 | 0 |
+| Build, Packaging, Git & Deployment | 6 | 0 | 2 |
+| Performance, QA & Tech Debt | 2 | 0 | 1 |
+| **Total** | **26** | **0** | **3** |
 
 ---
 
@@ -76,10 +76,16 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
   - *Symptom*: `/openapi.json` routed through `HubDO` unnecessarily and Durable Object errors returned opaque 500 responses.
   - *Fix*: Served `/openapi.json` statelessly at the Worker edge and surfaced structured `HUB_DO_ERROR` JSON messages.
 
+- [x] **Live end-to-end `Connected Machines` and external cloud agent pairing on `relay.next-notes.com`** (verified 2026-12-26 00:20–00:22 UTC)
+  - *Verified*: Installed 2.1.1 binary restarted with `--control --hub relay.next-notes.com`; `/health` reports `hubConnected: true`, `machineId: "sergemcair-2-local"`, `hubError: null`; `/opt/homebrew/bin/agent-relay grants list --hub relay.next-notes.com` returns `{ok: true}`; `agent-relay pair --hub relay.next-notes.com --tier read-only` minted a 6-char code; `POST /api/v1/ext/pair/claim` returned 200 with a scoped external Bearer token; `GET /api/v1/ext/rooms` listed **19/19 rooms online** for the machine; `GET /api/v1/ext/rooms/relay-cli-bench-9nnpbb/ping` returned `{"ok": true, "data": {"pong": true, ...}}`; the smoke-test grant was revoked immediately afterward. No token or pairing code is retained in this document.
+
 ### Production Infrastructure & Cloudflare Quota
 - [x] **Excessive Durable Object idle requests from 30s `rooms_sync` and 5s PWA polling** (`1fede89`)
   - *Symptom*: Every connected local daemon sent `rooms_sync` every 30s unconditionally (~2,880 DO requests/day per machine while idle), and the Cloud PWA polled `/api/cloud/overview` every 5s.
   - *Fix*: Made `build_rooms_sync_frame` deterministic and diff-only (zero idle DO wakeups; Cloudflare Hibernation handles `"ping"`/`"pong"`), added 5-minute reconnect backoff on DO quota errors, and limited Cloud PWA auto-refresh to 10s on `#connect` only while no machine is connected (pausing automatically once connected or on 5xx/quota errors).
+- [x] **Cloudflare Durable Objects Free Tier daily quota outage resolved and verified live** (2026-12-26 ~00:20 UTC; root cause externally in Cloudflare free-tier accounting; mitigation kept in `1fede89`)
+  - *Symptom*: From 2026-12-25 until after the documented 00:00 UTC reset, `relay.next-notes.com` DO routes returned `HTTP 500 HUB_DO_ERROR: Exceeded allowed volume of requests in Durable Objects free tier`, blocking `/bridge/ws`, `/mcp`, and `/api/cloud/overview`; static site routes stayed 200. A fresh push/deploy at 00:20 UTC (Worker version `69829cb2-574f-4927-9638-76fa1476bc6d`) restored DO operations: `POST /mcp` now answers `401 Missing Bearer token` instead of 500, and the live daemon WebSocket + grants/pairing/ping checks above all succeed.
+  - *Ongoing practice*: Keep diff-only `rooms_sync` and 5-minute quota backoff; monitor daily DO usage on the free plan. If the free-tier limit recurs, upgrading to Workers Paid ($5/month, 1M DO requests included) remains the account-level fix; no billing change was made here.
 
 ### Build, Packaging, Git & Deployment
 - [x] **macOS external volume AppleDouble (`._*`) packfile git errors and repo clutter** (`5dffa6d`, `e98b43b`)
@@ -88,6 +94,8 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 - [x] **Cloudflare Worker deployment & test suite parity** (`a4bad32`, `1fede89`, `1845dc1`)
   - *Symptom*: Needed end-to-end verification across Cloud PWA, external bridge, and static site.
   - *Fix*: Verified `test/cloud-pwa.test.mjs`, `test/external-bridge.test.mjs`, `test/site.test.mjs`, `test/voice-dictation.test.mjs`, and `test/waitlist.test.mjs` (34/34 passing locally), plus `npm run release:check`; Node 20 `node:sqlite` guards added and Google CTA defaults hidden.
+- [x] **Local 2.1.1 rebuild, install, and Cloudflare deploy** (installed/codesigned 2026-12-26 00:19 UTC; Worker version `69829cb2-574f-4927-9638-76fa1476bc6d`)
+  - *Action*: Built stripped release `target/release/agent-relay` (2.1.1), installed to `/opt/homebrew/bin/agent-relay` + ad-hoc `codesign --force --sign -`, restarted background daemon with `dashboard --restart --control --hub relay.next-notes.com --no-portless` (first PID 87407, then latest build with delivery-flush/auto-spawn fixes installed and restarted as PID 90209, RSS ~9.9–12.7 MiB, `hubConnected: true`), and pushed `main` so `.githooks/pre-push` deployed `site/` + `worker/` to Cloudflare (versions `08656714-5f5c-4a39-9558-aeca2cf0900e` and `69829cb2-574f-4927-9638-76fa1476bc6d`).
 - [x] **Duplicate Cloudflare deploys eliminated; `cf` 1.0 CLI migration evaluated** (`e98b43b`)
   - *Symptom*: Both the local pre-push hook and GitHub Actions `cloudflare.yml` ran `wrangler deploy`, so one push could deploy twice; Wrangler recommends `cf` 1.0.
   - *Fix*: Single canonical deploy path is local `git push origin main` -> `.githooks/pre-push` -> `scripts/deploy-cloudflare.mjs`; `.github/workflows/cloudflare.yml` is validation-only on push and only deploys on explicit `workflow_dispatch` with `deploy=true` (fails clearly if repository secrets are missing). `npx cf migrate --dry-run` was evaluated; the incomplete `cloudflare.config.ts` / `wrangler.config.ts` / `tsconfig.json` files were archived outside the repo and removed, and the project stays on Wrangler as canonical for now.
@@ -96,6 +104,7 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
   - *Action*: `.gitignore` + `Cargo.lock` committed in `5dffa6d`; the three incomplete `cf` 1.0 migration files were copied to a temp archive for reference and removed so `git status` is clean.
 - [x] **Retired legacy Node runtime modules and migrated legacy test suites to the Rust binary** (`852e416`)
   - *Fix*: Removed `lib/*.mjs` broker/ledger/gateway/dashboard/MCP/remote runtime modules and all runtime npm dependencies; `bin/agent-relay.mjs` is now a zero-dependency launcher resolving `AGENT_RELAY_BIN`, a source `target/release/agent-relay`, or the platform `@wearer-haitch/agent-relay-*` package. Only `lib/opencode-shim.mjs` and Rust-embedded `lib/dashboard/assets/*` (including `voice.js`) remain. All legacy `test/*.test.mjs` suites now run against the Rust binary via `test/support/v2-client.mjs`; `npm test` 246 passing, `npm run test:v2` 75 passing, `cargo test --workspace` passing.
+### Performance, QA & Tech Debt
 - [x] **Idle daemon RSS measured below the `< 15 MB` target** (`5357e10`)
   - *Measured*: Live installed 2.1.0 daemons on Apple Silicon sampled at **4.12 MiB and 6.03 MiB RSS** (10.16 MiB total for two daemons; `docs/roadmaps/reports/v2-macos-live-daemon-rss.json`); fresh benchmark daemon **8.88 MiB idle / 10.81 MiB after 200 UDS RPCs** (`docs/roadmaps/reports/v2-cli-uds-rss.json`); Linux CI benchmark daemon **11.14 MiB idle / 11.70 MiB post-RPC**.
 - [x] **Linux benchmark workflow validated** (GitHub Actions run `51867432350`; `.github/workflows/bench.yml`)
@@ -105,27 +114,19 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 
 ## 2. In Progress (Committed or Built, Pending Final Live Verification)
 
-- [-] **Local rebuild & deploy of quota-optimization commit (`1fede89`)**
-  - *Current state*: Committed on `main` (`1fede89`), 21/21 JS tests passing.
-  - *Remaining step*: Build release binary (`cargo build --release -p relay-cli`), install/codesign `/opt/homebrew/bin/agent-relay`, `git push origin main` (triggers `wrangler deploy` via `pre-push` hook), and run `agent-relay dashboard --restart --control --hub relay.next-notes.com`.
-- [-] **Live end-to-end verification of `Connected Machines` and external cloud agent pairing on `relay.next-notes.com`**
-  - *Current state*: Local Portless dashboard is verified live on `relay.localhost` (`/pwa`, PID `16011`). Cloud WebSocket handshake is blocked by Cloudflare Durable Objects Free tier quota (see Pending #1 below).
-  - *Remaining step*: Once Cloudflare DO quota is unblocked, confirm local Mac appears `online` under `/u/<tenantId>#connect`, rooms sync to Cloud PWA, and an external agent (Claude / ChatGPT / Muse / Grokbot) pairs via 6-char code and exchanges messages with a local room.
+None currently open. Both the 2.1.1 rebuild/deploy and the live Cloud Hub / external-agent verification completed on 2026-12-26 ~00:20 UTC and are recorded under Fixed Issues above.
 
 ---
 
 ## 3. Pending / Not Yet Fixed (Open Blockers & Backlog)
 
 ### P0 - Production Blocker
-- [ ] **Cloudflare Durable Objects Free Tier Daily Request Cap Exhausted (`relay.next-notes.com`)**
-  - *Error*: `HTTP 500 Internal Server Error: {"ok":false,"error":{"code":"HUB_DO_ERROR","message":"Exceeded allowed volume of requests in Durable Objects free tier."}}`
-  - *Impact*: Rejects `/bridge/ws` daemon connections and `/api/cloud/overview` requests until quota resets at `00:00 UTC` or account upgrades.
-  - *Action*: Upgrade Cloudflare account to **Workers Paid** ($5/month, 1M Durable Object requests/month included) under **Workers & Pages -> Plans**, or verify automatic reconnect after the `00:00 UTC` reset.
+None currently open. The Durable Objects free-tier quota block cleared after the 00:20 UTC push/deploy; if it recurs during a future UTC day, upgrade to Workers Paid or wait for the next reset/redeploy.
 
 ### P1 - Distribution
 - [ ] **Publish npm `@wearer-haitch/agent-relay` `v2.1.1` + platform `optionalDependencies` binary packages**
-  - *Implemented*: Version bumped to `2.1.1` across `package.json`, both lockfiles, `Cargo.toml`/`Cargo.lock`, platform manifests and `CHANGELOG.md`; `scripts/gen-platform-packages.mjs` + `packaging/npm/*` + `release-v2.yml` (builds and publishes five platform packages first) + `release.yml` (waits for them then publishes root) + `docs/publishing.md` + `release:check` validation are complete and `npm run release:check` passes locally (`Verified wearer-haitch-agent-relay-2.1.1.tgz: 40 files, 238.7 KiB, zero-dependency launcher/CLI help and version pass`).
-  - *Blocked externally*: Local `npm whoami` returns E401 (no npm auth) and `npm view` returns E404 for the five `@wearer-haitch/agent-relay-{darwin-arm64,darwin-x64,linux-arm64,linux-x64,win32-x64}` packages. First publish needs an npm automation token (`NPM_TOKEN` secret) or a manual authenticated `npm publish` for each platform package (bootstrap), then configure npm Trusted Publishers (`release-v2.yml`, environment `npm`) and remove the token. Tag `v2.1.1` only after that bootstrap is ready.
+  - *Implemented*: Version bumped to `2.1.1` across `package.json`, both lockfiles, `Cargo.toml`/`Cargo.lock`, platform manifests and `CHANGELOG.md`; `scripts/gen-platform-packages.mjs` + `packaging/npm/*` + `release-v2.yml` (builds and publishes five platform packages first) + `release.yml` (waits for them then publishes root) + `docs/publishing.md` + `release:check` validation are complete and `npm run release:check` passes locally (`Verified wearer-haitch-agent-relay-2.1.1.tgz: 40 files, 239.0 KiB, zero-dependency launcher/CLI help and version pass`).
+  - *Blocked externally*: Local `npm whoami` returns E401 (no npm auth) and `npm view` returns E404 for the five `@wearer-haitch/agent-relay-{darwin-arm64,darwin-x64,linux-arm64,linux-x64,win32-x64}` packages. First publish needs an npm automation token (`NPM_TOKEN` secret) or a manual authenticated `npm publish` for each platform package (bootstrap), then configure npm Trusted Publishers (`release-v2.yml`, environment `npm`) and remove the token. Tag `v2.1.1` only after that bootstrap is ready. GitHub repository secrets currently hold only `CLOUDFLARE_ACCOUNT_ID`.
 
 ### P2 - UX, Deploy Pipeline & Performance QA
 - [ ] **Cross-browser verification of hold-to-record voice dictation**
@@ -133,5 +134,5 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
   - *Verified so far*: Shared module `lib/dashboard/assets/voice.js` wired into Local Dashboard, Local PWA and Cloud PWA; 7 deterministic Node DOM tests in `test/voice-dictation.test.mjs` cover hold/cancel/keyboard/missing-SpeechRecognition/error cleanup/mobile touch guards.
   - *Action*: Test hold-to-record mic on real macOS Chrome, macOS Safari, iOS Safari PWA, and Android Chrome PWA; refine mobile touch/scroll conflict handling if needed.
 - [ ] **GitHub branch protection status checks on `main`**
-  - *Impact*: Direct pushes report `Bypassed rule violations for refs/heads/main: 8 of 8 required status checks are expected.`
-  - *Action*: Confirm GitHub Actions CI checks pass cleanly on the push to `main` and update branch protection required contexts from stale `macos-latest` names to the actual workflow contexts (e.g. `test (macos-15-intel, node 20)` etc.).
+  - *Impact*: Direct pushes report `Bypassed rule violations for refs/heads/main: 8 of 8 required status checks are expected.` and current required contexts still name the retired `macos-latest` runner label instead of `macos-15-intel`.
+  - *Action*: Confirm all CI jobs pass on the latest `main` push and update branch protection required contexts from stale `macos-latest` names to the actual workflow contexts (`test (macos-15-intel, node 20)`, `test (macos-15-intel, node 22)`, etc.).

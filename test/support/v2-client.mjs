@@ -1,6 +1,7 @@
 // Shared black-box client helpers for the migrated legacy suites.
 // Every test runs against the compiled Rust binary (AGENT_RELAY_BIN or target/release/agent-relay).
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
@@ -18,10 +19,55 @@ export const SKIP_NO_BIN = !process.env.AGENT_RELAY_BIN && !fs.existsSync(BIN)
 
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// Windows IPC needs a named-pipe path; translate filesystem-style test paths
+// deterministically so CLI, daemon and Node clients all agree on the same pipe.
+export function socketPath(p) {
+  if (process.platform !== 'win32') return p;
+  const raw = String(p);
+  if (raw.toLowerCase().startsWith('\\\\.\\pipe\\')) return raw;
+  const digest = crypto.createHash('sha1')
+    .update(raw.toLowerCase().replaceAll('/', '\\'))
+    .digest('hex').slice(0, 16);
+  return `\\\\.\\pipe\\agent-relay-${digest}`;
+}
+
+const trackedChildren = new Set();
+
+export function trackProcess(proc) {
+  trackedChildren.add(proc);
+  proc.once('exit', () => trackedChildren.delete(proc));
+  return proc;
+}
+
+export async function stopProcess(proc, graceMs = 2500) {
+  if (!proc) return;
+  trackedChildren.delete(proc);
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  try { proc.kill('SIGTERM'); } catch {}
+  await new Promise(resolve => {
+    const timer = setTimeout(() => {
+      try { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); } catch {}
+      resolve();
+    }, graceMs);
+    proc.once('exit', () => { clearTimeout(timer); resolve(); });
+  });
+}
+
+async function stopTrackedChildren() {
+  await Promise.all([...trackedChildren].map(proc => stopProcess(proc)));
+}
+
 export async function tempDir(t, prefix = 'relay-v2-') {
   const raw = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
   const dir = await fsp.realpath(raw);
-  t.after(() => fsp.rm(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 }));
+  // Stop daemons before removing their directory: on Windows open SQLite files
+  // cannot be unlinked and rm retries would stall the whole test file.
+  t.after(async () => {
+    await stopTrackedChildren();
+    try {
+      await fsp.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {}
+  });
   return dir;
 }
 
@@ -42,12 +88,12 @@ export function freePort() {
   });
 }
 
-export async function waitForHealth(baseUrl, proc, stderr = () => '', timeoutMs = 8000) {
+export async function waitForHealth(baseUrl, proc, stderr = () => '', timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (proc && proc.exitCode !== null) throw new Error(`daemon exited ${proc.exitCode}: ${stderr()}`);
     try {
-      const response = await fetch(`${baseUrl}/health`);
+      const response = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(2500) });
       if (response.ok) return await response.json();
     } catch {}
     await sleep(40);
@@ -62,7 +108,13 @@ export function runCli(args, { env = {}, cwd = REPO_ROOT, timeout = 30000, input
     // Never accidentally talk to a daemon running on the developer's real socket.
     mergedEnv.AGENT_RELAY_SOCK = path.join(os.tmpdir(), `relay-test-no-socket-${process.pid}.sock`);
   }
-  return spawnSync(BIN, args, {
+  if (mergedEnv.AGENT_RELAY_SOCK) mergedEnv.AGENT_RELAY_SOCK = socketPath(mergedEnv.AGENT_RELAY_SOCK);
+  const mappedArgs = args.map((arg, index) => {
+    if (index > 0 && args[index - 1] === '--uds') return socketPath(arg);
+    if (String(arg).startsWith('--uds=')) return `--uds=${socketPath(String(arg).slice(6))}`;
+    return arg;
+  });
+  return spawnSync(BIN, mappedArgs, {
     encoding: 'utf8',
     cwd,
     env: mergedEnv,
@@ -82,9 +134,10 @@ export function cliText(args, opts = {}) {
   return result;
 }
 
-export function udsRpc(socketPath, payload) {
+export function udsRpc(socketPathArg, payload) {
+  const resolved = socketPath(socketPathArg);
   return new Promise((resolve, reject) => {
-    const socket = net.createConnection(socketPath);
+    const socket = net.createConnection(resolved);
     let buffer = '';
     socket.on('connect', () => socket.end(`${JSON.stringify(payload)}\n`));
     socket.on('data', chunk => { buffer += chunk.toString('utf8'); });
@@ -95,9 +148,10 @@ export function udsRpc(socketPath, payload) {
   });
 }
 
-export function udsSubscribe(socketPath, { project, agentId, onEvent } = {}) {
+export function udsSubscribe(socketPathArg, { project, agentId, onEvent } = {}) {
+  const resolved = socketPath(socketPathArg);
   return new Promise((resolve, reject) => {
-    const socket = net.createConnection(socketPath);
+    const socket = net.createConnection(resolved);
     const events = [];
     const waiters = [];
     let buffer = '';
@@ -154,28 +208,22 @@ export async function startDaemon(t, { root, env = {}, control = false, extraArg
   const dir = root || await tempDir(t, 'relay-daemon-');
   const project = await makeProject(t, dir, 'project');
   const dbPath = path.join(dir, 'relay.db');
-  const udsPath = path.join(dir, 'relay.sock');
+  const udsPath = socketPath(path.join(dir, 'relay.sock'));
   const port = await freePort();
   const host = `127.0.0.1:${port}`;
   const baseUrl = `http://${host}`;
   const args = ['--db', dbPath, '--uds', udsPath, '--project', project, 'daemon', '--http', host];
   if (control) args.push('--control');
   args.push(...extraArgs);
-  const proc = spawn(BIN, args, {
+  const proc = trackProcess(spawn(BIN, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...env, ...daemonEnv },
-  });
+  }));
   let stderr = '';
   proc.stderr.on('data', chunk => { stderr += chunk.toString('utf8'); });
   proc.stdout.on('data', () => {});
   const stop = async () => {
-    if (proc.exitCode === null && proc.signalCode === null) {
-      proc.kill('SIGTERM');
-      await new Promise(resolve => {
-        const timer = setTimeout(() => { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); resolve(); }, 2000);
-        proc.once('exit', () => { clearTimeout(timer); resolve(); });
-      });
-    }
+    await stopProcess(proc);
   };
   t.after(stop);
   await waitForHealth(baseUrl, proc, () => stderr);
@@ -222,7 +270,7 @@ export async function startDaemon(t, { root, env = {}, control = false, extraArg
 /** Raw stdio MCP JSON-RPC client (no npm SDK dependency). */
 export function startMcp(t, { dbPath, udsPath, project, extraArgs = [], env = {} } = {}) {
   assert.ok(fs.existsSync(BIN), `Rust binary must exist at ${BIN}`);
-  const args = ['--db', dbPath, '--uds', udsPath, '--project', project, 'mcp', ...extraArgs];
+  const args = ['--db', dbPath, '--uds', socketPath(udsPath), '--project', project, 'mcp', ...extraArgs];
   const proc = spawn(BIN, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } });
   let buffer = '';
   let nextId = 1;

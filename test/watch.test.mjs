@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
-import {BIN, SKIP_NO_BIN, cliText, startDaemon, tempDir, udsSubscribe} from './support/v2-client.mjs';
+import {BIN, SKIP_NO_BIN, cliText, startDaemon, tempDir, trackProcess, udsSubscribe} from './support/v2-client.mjs';
 
 test('watch streams live room events over UDS and only sends messages addressed to the room', {skip: SKIP_NO_BIN}, async t => {
   const daemon = await startDaemon(t);
@@ -22,9 +22,9 @@ test('watch streams live room events over UDS and only sends messages addressed 
   });
 
   await t.test('CLI watch prints the event JSON line and exits when the daemon stops', async t2 => {
-    const child = spawn(BIN, ['--db', daemon.dbPath, '--uds', daemon.udsPath, '--project', daemon.project, 'watch', '--agent', 'b'], {
+    const child = trackProcess(spawn(BIN, ['--db', daemon.dbPath, '--uds', daemon.udsPath, '--project', daemon.project, 'watch', '--agent', 'b'], {
       stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    }));
     t2.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM'); });
     let stdout = '';
     let stderr = '';

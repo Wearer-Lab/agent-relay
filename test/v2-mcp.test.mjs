@@ -5,6 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { socketPath, stopProcess, trackProcess } from './support/v2-client.mjs';
 
 const DEFAULT_BIN = path.resolve('target/release', process.platform === 'win32' ? 'agent-relay.exe' : 'agent-relay');
 const BIN = process.env.AGENT_RELAY_BIN || DEFAULT_BIN;
@@ -64,7 +65,7 @@ function createMcpClient(proc) {
 
 function udsRpc(sockPath, payload) {
   return new Promise((resolve, reject) => {
-    const s = net.createConnection(sockPath);
+    const s = net.createConnection(socketPath(sockPath));
     let buf = '';
     s.on('connect', () => s.end(`${JSON.stringify(payload)}\n`));
     s.on('data', (c) => { buf += c.toString('utf8'); });
@@ -82,9 +83,9 @@ test('v2 MCP stdio server: initialize, tools/list, coordination tools, paginatio
   const proc = spawn(BIN, ['--db', dbPath, '--project', project, 'mcp'], {
     stdio: ['pipe', 'pipe', 'ignore'],
   });
-  t.after(() => {
-    proc.kill('SIGTERM');
-    fs.rmSync(tmp, { recursive: true, force: true });
+  t.after(async () => {
+    await stopProcess(proc);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const mcp = createMcpClient(proc);
@@ -174,27 +175,27 @@ test('v2 MCP stdio server: initialize, tools/list, coordination tools, paginatio
 test('v2 MCP --channel mode pushes notifications/claude/channel over UDS without auto-acking', { skip: SKIP_NO_BIN }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-mcp-chan-'));
   const dbPath = path.join(tmp, 'relay.db');
-  const udsPath = path.join(tmp, 'relay.sock');
+  const udsPath = socketPath(path.join(tmp, 'relay.sock'));
   const project = path.join(tmp, 'proj');
   fs.mkdirSync(project);
   const port = 49900 + Math.floor(Math.random() * 500);
   const host = `127.0.0.1:${port}`;
   const baseUrl = `http://${host}`;
 
-  const daemon = spawn(BIN, ['--db', dbPath, '--uds', udsPath, 'daemon', '--http', host], {
+  const daemon = trackProcess(spawn(BIN, ['--db', dbPath, '--uds', udsPath, 'daemon', '--http', host], {
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  }));
   let mcpProc;
-  t.after(() => {
-    if (mcpProc) mcpProc.kill('SIGTERM');
-    daemon.kill('SIGTERM');
-    fs.rmSync(tmp, { recursive: true, force: true });
+  t.after(async () => {
+    if (mcpProc) await stopProcess(mcpProc);
+    await stopProcess(daemon);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   // Wait for daemon health
   for (let i = 0; i < 50; i++) {
     try {
-      if ((await fetch(`${baseUrl}/health`)).ok) break;
+      if ((await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(2500) })).ok) break;
     } catch {}
     await new Promise((r) => setTimeout(r, 50));
   }
@@ -202,9 +203,9 @@ test('v2 MCP --channel mode pushes notifications/claude/channel over UDS without
   await udsRpc(udsPath, { op: 'register', project, params: { agentId: 'sender', role: 'captain' } });
   await udsRpc(udsPath, { op: 'register', project, params: { agentId: 'claude-chan', role: 'worker' } });
 
-  mcpProc = spawn(BIN, ['--db', dbPath, '--uds', udsPath, '--project', project, 'mcp', '--channel', '--agent', 'claude-chan'], {
+  mcpProc = trackProcess(spawn(BIN, ['--db', dbPath, '--uds', udsPath, '--project', project, 'mcp', '--channel', '--agent', 'claude-chan'], {
     stdio: ['pipe', 'pipe', 'ignore'],
-  });
+  }));
   const mcp = createMcpClient(mcpProc);
   const init = await mcp.request('initialize');
   assert.equal(init.result.capabilities.experimental.claudeChannel, true);

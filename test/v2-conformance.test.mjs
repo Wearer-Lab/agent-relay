@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { createOpenCodeRelayShim } from '../lib/opencode-shim.mjs';
+import { socketPath, stopProcess, trackProcess } from './support/v2-client.mjs';
 import { verifyTeamJwt } from '../worker/team-worker.mjs';
 import { createSandboxProvider, assertToSCompliantMode } from '../worker/sandbox-provider.mjs';
 
@@ -15,7 +16,7 @@ const SKIP_NO_BIN = !process.env.AGENT_RELAY_BIN && !fs.existsSync(BIN) ? 'Rust 
 
 function udsRpc(sockPath, payload) {
   return new Promise((resolve, reject) => {
-    const s = net.createConnection(sockPath);
+    const s = net.createConnection(socketPath(sockPath));
     let buf = '';
     s.on('connect', () => s.end(`${JSON.stringify(payload)}\n`));
     s.on('data', (c) => { buf += c.toString('utf8'); });
@@ -27,7 +28,7 @@ function udsRpc(sockPath, payload) {
 async function waitForHealth(baseUrl) {
   for (let i = 0; i < 40; i++) {
     try {
-      const r = await fetch(`${baseUrl}/health`);
+      const r = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(2500) });
       if (r.ok) return await r.json();
     } catch {}
     await new Promise((r) => setTimeout(r, 50));
@@ -40,26 +41,28 @@ test('Agent Relay v2 end-to-end conformance across Phases 1–10', { skip: SKIP_
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-e2e-'));
   const dbPath = path.join(tmp, 'relay.db');
-  const udsPath = path.join(tmp, 'relay.sock');
+  const udsPath = socketPath(path.join(tmp, 'relay.sock'));
   const port = 47910 + Math.floor(Math.random() * 500);
   const host = `127.0.0.1:${port}`;
   const baseUrl = ['http', '://', host].join('');
   const wsUrl = ['ws', '://', host, '/ws'].join('');
 
-  const daemon = spawn(BIN, ['--db', dbPath, '--uds', udsPath, 'daemon', '--http', host, '--control'], {
+  const daemon = trackProcess(spawn(BIN, ['--db', dbPath, '--uds', udsPath, 'daemon', '--http', host, '--control'], {
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  t.after(() => {
-    daemon.kill('SIGTERM');
-    fs.rmSync(tmp, { recursive: true, force: true });
+  }));
+  t.after(async () => {
+    await stopProcess(daemon);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   const health = await waitForHealth(baseUrl);
   assert.equal(health.engine, 'agent-relay-v2-rust');
 
   // Phase 3: UDS socket 0600 permissions + single-frame RPC
-  const stat = fs.statSync(udsPath);
-  assert.equal(stat.mode & 0o777, 0o600, 'UDS socket should be mode 0600');
+  if (process.platform !== 'win32') {
+    const stat = fs.statSync(udsPath);
+    assert.equal(stat.mode & 0o777, 0o600, 'UDS socket should be mode 0600');
+  }
 
   const regCap = await udsRpc(udsPath, {
     op: 'register',
@@ -210,7 +213,7 @@ test('Agent Relay v2 end-to-end conformance across Phases 1–10', { skip: SKIP_
     });
     mcpProc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n');
   });
-  mcpProc.kill();
+  await stopProcess(mcpProc);
   assert.ok(mcpResp.result.tools.length >= 34);
 
   // Phase 9: Fleet node join over WebSocket syncing fleet_settings
@@ -368,19 +371,19 @@ test('Agent Relay v2 end-to-end conformance across Phases 1–10', { skip: SKIP_
 test('Phase 5: Dashboard bearer-secret auth enforced across /api/v1/* read routes', { skip: SKIP_NO_BIN }, async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-auth-'));
   const dbPath = path.join(tmp, 'relay.db');
-  const udsPath = path.join(tmp, 'relay.sock');
+  const udsPath = socketPath(path.join(tmp, 'relay.sock'));
   const port = 48510 + Math.floor(Math.random() * 400);
   const host = `127.0.0.1:${port}`;
   const baseUrl = ['http', '://', host].join('');
   const secret = 'dash-super-secret-token';
 
-  const daemon = spawn(BIN, ['--db', dbPath, '--uds', udsPath, 'daemon', '--http', host], {
+  const daemon = trackProcess(spawn(BIN, ['--db', dbPath, '--uds', udsPath, 'daemon', '--http', host], {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, AGENT_RELAY_DASHBOARD_SECRET: secret },
-  });
-  t.after(() => {
-    daemon.kill('SIGTERM');
-    fs.rmSync(tmp, { recursive: true, force: true });
+  }));
+  t.after(async () => {
+    await stopProcess(daemon);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   await waitForHealth(baseUrl);
 

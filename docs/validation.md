@@ -1,5 +1,15 @@
 # Validation
 
+## Agent Relay v2.1.1 validation (Rust + SQLite WAL + UDS/Named Pipes + native npm packages)
+
+Verified on Apple Silicon macOS (2026-12-25/26, release binary `8.4 MB` / `8,777,024` bytes):
+
+- **Rust workspace**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 findings), and `cargo test --workspace` passed locally; `.github/workflows/rust-ci.yml` runs the same across macOS, Linux and Windows.
+- **Native Node/binary suites**: `npm test` **246/246** passing (all migrated legacy suites run against `target/release/agent-relay`), `npm run test:v2` **75/75** passing, and `npm run release:check` passing (`wearer-haitch-agent-relay-2.1.1.tgz`: 40 files, ~239 KiB, zero-dependency launcher/CLI help and version checks). The package has zero runtime npm dependencies; legacy `lib/*.mjs` modules were retired, leaving the `bin/agent-relay.mjs` launcher, `lib/opencode-shim.mjs`, and Rust-embedded `lib/dashboard/assets/*` (including `voice.js`).
+- **Benchmarks (`docs/roadmaps/reports/`)**: macOS fresh side-by-side (`v2-final-side-by-side.json`, `v2-cli-uds-rss.json`) and Linux GitHub Actions run `51867432350` (`v2-linux-benchmark.json`). Linux: Rust group-commit **32,924.9 ops/s** (20k target), mixed **8,175.4 ops/s** on a shared 4-vCPU runner (10k target; Apple solo historical 13,422.7), `send` p99 **0.074 ms**, `pending` p99 **0.792 ms**, CLI `--help` **2.1 ms** vs Node 37.34 ms (17.8x), UDS p50 **0.08–0.12 ms**, daemon idle RSS **11.14 MiB** (15 MB target). Live macOS daemon RSS measured 4.12–6.03 MiB (2.1.0) and ~9.9–12.7 MiB (2.1.1 with hub bridge).
+- **Live Cloud Hub (2026-12-26 ~00:20 UTC)**: `/opt/homebrew/bin/agent-relay` 2.1.1 restarted with `--control --hub relay.next-notes.com`; `/health` reports `hubConnected: true`, `machineId: "sergemcair-2-local"`; `grants list` returns `{ok:true}`; 6-char pairing code → `POST /api/v1/ext/pair/claim` → scoped external Bearer token → `GET /api/v1/ext/rooms` lists **19/19 rooms online** → `ping_daemon` returns `pong: true`; smoke grant revoked immediately. Static/Worker deploy version `69829cb2-574f-4927-9638-76fa1476bc6d`.
+- **Remaining external items**: npm publication of v2.1.1 + five platform `optionalDependencies` packages (no local npm auth / E404 until bootstrap); real Safari/iOS/Android voice-dictation verification.
+
 ## Agent Relay v2.0.0 validation (Rust + SQLite WAL + UDS/Named Pipes)
 
 Run the v2 verification suite from a source checkout:

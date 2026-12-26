@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
-import {BIN, SKIP_NO_BIN, cliJson, freePort, runCli, sleep, startDaemon, tempDir, waitForHealth} from './support/v2-client.mjs';
+import {BIN, SKIP_NO_BIN, cliJson, freePort, runCli, sleep, socketPath, startDaemon, tempDir, trackProcess, waitForHealth} from './support/v2-client.mjs';
 
 async function isolated(t, name = 'relay-cli-') {
   const root = await tempDir(t, name);
@@ -13,7 +13,7 @@ async function isolated(t, name = 'relay-cli-') {
   await fs.mkdir(project);
   await fs.mkdir(path.join(root, 'data'), {recursive: true});
   const db = path.join(root, 'data', 'relay.db');
-  const uds = path.join(root, 'data', 'relay.sock');
+  const uds = socketPath(path.join(root, 'data', 'relay.sock'));
   const base = ['--db', db, '--uds', uds, '--project', project];
   const run = (...args) => cliJson([...base, ...args]);
   const raw = (...args) => runCli([...base, ...args]);
@@ -155,10 +155,10 @@ test('daemon starts, serves health/RPC, and stop terminates it cleanly', {skip: 
   const project = path.join(root, 'project');
   await fs.mkdir(project);
   const db = path.join(root, 'relay.db');
-  const uds = path.join(root, 'relay.sock');
+  const uds = socketPath(path.join(root, 'relay.sock'));
   const port = await freePort();
   const host = `127.0.0.1:${port}`;
-  const proc = spawn(BIN, ['--db', db, '--uds', uds, '--project', project, 'daemon', '--http', host], {stdio: 'ignore'});
+  const proc = trackProcess(spawn(BIN, ['--db', db, '--uds', uds, '--project', project, 'daemon', '--http', host], {stdio: 'ignore'}));
   t.after(() => { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); });
   const health = await waitForHealth(`http://${host}`, proc);
   assert.equal(health.engine, 'agent-relay-v2-rust');

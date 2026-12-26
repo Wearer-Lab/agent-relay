@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { socketPath, stopProcess, trackProcess } from './support/v2-client.mjs';
 
 const DEFAULT_BIN = path.resolve('target/release', process.platform === 'win32' ? 'agent-relay.exe' : 'agent-relay');
 const BIN = process.env.AGENT_RELAY_BIN || DEFAULT_BIN;
@@ -12,7 +13,7 @@ const SKIP_NO_BIN = !process.env.AGENT_RELAY_BIN && !fs.existsSync(BIN) ? 'Rust 
 async function waitForHealth(baseUrl) {
   for (let i = 0; i < 60; i++) {
     try {
-      const r = await fetch(`${baseUrl}/health`);
+      const r = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(2500) });
       if (r.ok) return await r.json();
     } catch {}
     await new Promise((r) => setTimeout(r, 50));
@@ -23,20 +24,20 @@ async function waitForHealth(baseUrl) {
 async function startDaemon(t, { env = {}, control = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-remote-'));
   const dbPath = path.join(tmp, 'relay.db');
-  const udsPath = path.join(tmp, 'relay.sock');
+  const udsPath = socketPath(path.join(tmp, 'relay.sock'));
   const port = 49100 + Math.floor(Math.random() * 800);
   const host = `127.0.0.1:${port}`;
   const baseUrl = `http://${host}`;
   const args = ['--db', dbPath, '--uds', udsPath, 'daemon', '--http', host];
   if (control) args.push('--control');
 
-  const proc = spawn(BIN, args, {
+  const proc = trackProcess(spawn(BIN, args, {
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...env },
-  });
-  t.after(() => {
-    proc.kill('SIGTERM');
-    fs.rmSync(tmp, { recursive: true, force: true });
+  }));
+  t.after(async () => {
+    await stopProcess(proc);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   await waitForHealth(baseUrl);
   return { tmp, dbPath, udsPath, host, baseUrl, proc };
