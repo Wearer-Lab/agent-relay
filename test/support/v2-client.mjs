@@ -230,9 +230,13 @@ export function startMcp(t, { dbPath, udsPath, project, extraArgs = [], env = {}
   const notifications = [];
   const waiters = [];
   let stderr = '';
-  proc.stderr.on('data', chunk => { stderr += chunk.toString('utf8'); });
+  // Decode streams across chunk boundaries so multi-byte UTF-8 is not corrupted
+  // when a large JSON-RPC line spans multiple pipe reads.
+  proc.stderr.setEncoding('utf8');
+  proc.stdout.setEncoding('utf8');
+  proc.stderr.on('data', chunk => { stderr += chunk; });
   proc.stdout.on('data', chunk => {
-    buffer += chunk.toString('utf8');
+    buffer += chunk;
     let index;
     while ((index = buffer.indexOf('\n')) !== -1) {
       const line = buffer.slice(0, index).trim();

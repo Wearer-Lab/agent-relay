@@ -35,16 +35,22 @@ struct CoalescedMarkDelivered {
     through_cursor: i64,
 }
 
+struct CoalescedFlush {
+    reply: oneshot::Sender<()>,
+}
+
 enum WriteOp {
     Send(CoalescedSend),
     Ack(CoalescedAck),
     MarkDelivered(CoalescedMarkDelivered),
+    Flush(CoalescedFlush),
 }
 
 enum OpOutcome {
     Send(Result<Message>),
     Ack(Result<usize>),
     MarkDelivered,
+    Flush,
 }
 
 /// High-throughput `mpsc` group-commit writer running on a dedicated OS thread.
@@ -85,6 +91,9 @@ impl GroupCommitWriter {
                                 let _ = a.reply.send(r);
                             }
                             (WriteOp::MarkDelivered(_), OpOutcome::MarkDelivered) => {}
+                            (WriteOp::Flush(f), OpOutcome::Flush) => {
+                                let _ = f.reply.send(());
+                            }
                             _ => {}
                         }
                     }
@@ -171,6 +180,19 @@ impl GroupCommitWriter {
                 through_cursor,
             }));
     }
+
+    /// Wait until every previously queued write (including async delivery stamps)
+    /// has committed, so subsequent read-pool queries observe them.
+    pub async fn flush(&self) -> Result<()> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.tx
+            .send(WriteOp::Flush(CoalescedFlush { reply }))
+            .await
+            .map_err(|_| RelayError::Storage("group-commit writer closed".into()))?;
+        reply_rx
+            .await
+            .map_err(|_| RelayError::Storage("group-commit reply dropped".into()))
+    }
 }
 
 impl RelayStore {
@@ -186,6 +208,7 @@ impl RelayStore {
                         WriteOp::Send(_) => OpOutcome::Send(Err(RelayError::Storage(msg.clone()))),
                         WriteOp::Ack(_) => OpOutcome::Ack(Err(RelayError::Storage(msg.clone()))),
                         WriteOp::MarkDelivered(_) => OpOutcome::MarkDelivered,
+                        WriteOp::Flush(_) => OpOutcome::Flush,
                     })
                     .collect();
             }
@@ -208,6 +231,7 @@ impl RelayStore {
                             WriteOp::Send(_) => OpOutcome::Send(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::Ack(_) => OpOutcome::Ack(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::MarkDelivered(_) => OpOutcome::MarkDelivered,
+                            WriteOp::Flush(_) => OpOutcome::Flush,
                         })
                         .collect();
                 }
@@ -225,6 +249,7 @@ impl RelayStore {
                             WriteOp::Send(_) => OpOutcome::Send(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::Ack(_) => OpOutcome::Ack(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::MarkDelivered(_) => OpOutcome::MarkDelivered,
+                            WriteOp::Flush(_) => OpOutcome::Flush,
                         })
                         .collect();
                 }
@@ -241,6 +266,7 @@ impl RelayStore {
                             WriteOp::Send(_) => OpOutcome::Send(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::Ack(_) => OpOutcome::Ack(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::MarkDelivered(_) => OpOutcome::MarkDelivered,
+                            WriteOp::Flush(_) => OpOutcome::Flush,
                         })
                         .collect();
                 }
@@ -263,6 +289,7 @@ impl RelayStore {
                                 OpOutcome::Ack(Err(RelayError::Storage(msg.clone())))
                             }
                             WriteOp::MarkDelivered(_) => OpOutcome::MarkDelivered,
+                            WriteOp::Flush(_) => OpOutcome::Flush,
                         })
                         .collect();
                 }
@@ -281,6 +308,7 @@ impl RelayStore {
                             WriteOp::Send(_) => OpOutcome::Send(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::Ack(_) => OpOutcome::Ack(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::MarkDelivered(_) => OpOutcome::MarkDelivered,
+                            WriteOp::Flush(_) => OpOutcome::Flush,
                         })
                         .collect();
                 }
@@ -299,6 +327,7 @@ impl RelayStore {
                             WriteOp::Send(_) => OpOutcome::Send(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::Ack(_) => OpOutcome::Ack(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::MarkDelivered(_) => OpOutcome::MarkDelivered,
+                            WriteOp::Flush(_) => OpOutcome::Flush,
                         })
                         .collect();
                 }
@@ -317,6 +346,7 @@ impl RelayStore {
                             WriteOp::Send(_) => OpOutcome::Send(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::Ack(_) => OpOutcome::Ack(Err(RelayError::Storage(msg.clone()))),
                             WriteOp::MarkDelivered(_) => OpOutcome::MarkDelivered,
+                            WriteOp::Flush(_) => OpOutcome::Flush,
                         })
                         .collect();
                 }
@@ -444,6 +474,9 @@ impl RelayStore {
                         ]);
                         out.push(OpOutcome::MarkDelivered);
                     }
+                    WriteOp::Flush(_) => {
+                        out.push(OpOutcome::Flush);
+                    }
                 }
             }
         }
@@ -456,6 +489,7 @@ impl RelayStore {
                     WriteOp::Send(_) => OpOutcome::Send(Err(RelayError::Storage(msg.clone()))),
                     WriteOp::Ack(_) => OpOutcome::Ack(Err(RelayError::Storage(msg.clone()))),
                     WriteOp::MarkDelivered(_) => OpOutcome::MarkDelivered,
+                    WriteOp::Flush(_) => OpOutcome::Flush,
                 })
                 .collect();
         }

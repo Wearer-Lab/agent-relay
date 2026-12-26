@@ -87,7 +87,10 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund ../pack-out/*.tgz
           expected="$(node -p "require('../package.json').version")"
           actual="$(npx --no-install agent-relay --version)"
-          test "$actual" = "$expected" || { echo "::error::agent-relay reports $actual, expected $expected"; exit 1; }
+          case "$actual" in
+            "agent-relay $expected"|"$expected") ;;
+            *) echo "::error::agent-relay reports $actual, expected agent-relay $expected or $expected"; exit 1 ;;
+          esac
           help="$(npx --no-install agent-relay --help)"
           printf '%s\n' "$help" | grep -q 'daemon'
           printf '%s\n' "$help" | grep -q 'mcp'

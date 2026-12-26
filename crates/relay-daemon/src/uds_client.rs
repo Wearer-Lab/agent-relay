@@ -49,7 +49,9 @@ pub async fn uds_rpc_or_spawn(
                     .stderr(Stdio::null())
                     .spawn();
             }
-            for _ in 0..25 {
+            // Cold daemon startup on a busy/slow runner can take well over a second;
+            // wait up to ~5s for the fresh socket rather than falling back prematurely.
+            for _ in 0..200 {
                 tokio::time::sleep(Duration::from_millis(25)).await;
                 if let Ok(v) = uds_rpc(socket_path, payload).await {
                     return Ok(v);
@@ -134,7 +136,9 @@ pub async fn uds_rpc_or_spawn(
                     .stderr(Stdio::null())
                     .spawn();
             }
-            for _ in 0..25 {
+            // Cold daemon startup on a busy/slow runner can take well over a second;
+            // wait up to ~5s for the fresh named pipe rather than falling back prematurely.
+            for _ in 0..200 {
                 tokio::time::sleep(Duration::from_millis(25)).await;
                 if let Ok(v) = uds_rpc(pipe_path, payload).await {
                     return Ok(v);

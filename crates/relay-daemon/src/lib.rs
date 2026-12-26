@@ -384,6 +384,13 @@ pub async fn dispatch_rpc_async(state: &DaemonState, req: RpcRequest) -> RpcResp
                     Err(e) => err_resp(e.code(), &e.to_string()),
                 };
             }
+            // Read-your-writes for honest receipts: flush coalesced async delivery
+            // stamps before reading outbox/receipt/pending/history from the WAL pool.
+            "outbox" | "receipt" | "pending" | "history" => {
+                if let Err(e) = gc.flush().await {
+                    return err_resp(e.code(), &e.to_string());
+                }
+            }
             _ => {}
         }
     }

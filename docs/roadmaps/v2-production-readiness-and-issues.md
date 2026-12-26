@@ -97,7 +97,9 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 - [x] **Retired legacy Node runtime modules and migrated legacy test suites to the Rust binary** (`852e416`)
   - *Fix*: Removed `lib/*.mjs` broker/ledger/gateway/dashboard/MCP/remote runtime modules and all runtime npm dependencies; `bin/agent-relay.mjs` is now a zero-dependency launcher resolving `AGENT_RELAY_BIN`, a source `target/release/agent-relay`, or the platform `@wearer-haitch/agent-relay-*` package. Only `lib/opencode-shim.mjs` and Rust-embedded `lib/dashboard/assets/*` (including `voice.js`) remain. All legacy `test/*.test.mjs` suites now run against the Rust binary via `test/support/v2-client.mjs`; `npm test` 246 passing, `npm run test:v2` 75 passing, `cargo test --workspace` passing.
 - [x] **Idle daemon RSS measured below the `< 15 MB` target** (`5357e10`)
-  - *Measured*: Live installed 2.1.0 daemons on Apple Silicon sampled at **4.12 MiB and 6.03 MiB RSS** (10.16 MiB total for two daemons; `docs/roadmaps/reports/v2-macos-live-daemon-rss.json`); fresh benchmark daemon **8.88 MiB idle / 10.81 MiB after 200 UDS RPCs** (`docs/roadmaps/reports/v2-cli-uds-rss.json`).
+  - *Measured*: Live installed 2.1.0 daemons on Apple Silicon sampled at **4.12 MiB and 6.03 MiB RSS** (10.16 MiB total for two daemons; `docs/roadmaps/reports/v2-macos-live-daemon-rss.json`); fresh benchmark daemon **8.88 MiB idle / 10.81 MiB after 200 UDS RPCs** (`docs/roadmaps/reports/v2-cli-uds-rss.json`); Linux CI benchmark daemon **11.14 MiB idle / 11.70 MiB post-RPC**.
+- [x] **Linux benchmark workflow validated** (GitHub Actions run `51867432350`; `.github/workflows/bench.yml`)
+  - *Measured*: `v0.9.1` Node baseline checked out separately via `v0.9.1` ref; Rust v2 group-commit **32,924.9 ops/s** (target 20k), `send` p99 **0.074 ms**, `pending` p99 **0.792 ms**, CLI `--help` **2.1 ms** vs Node 37.34 ms (17.8x), UDS p50 **0.08–0.12 ms**, idle RSS **11.14 MiB**; mixed throughput **8,175.4 ops/s** on the shared 4-vCPU runner (below 10k target; Apple solo historical 13,422.7). Full report: `docs/roadmaps/reports/v2-linux-benchmark.json`; Linux baseline merged into `docs/roadmaps/reports/v2-baseline.json`.
 
 ---
 
@@ -133,6 +135,3 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 - [ ] **GitHub branch protection status checks on `main`**
   - *Impact*: Direct pushes report `Bypassed rule violations for refs/heads/main: 8 of 8 required status checks are expected.`
   - *Action*: Confirm GitHub Actions CI checks pass cleanly on the push to `main` and update branch protection required contexts from stale `macos-latest` names to the actual workflow contexts (e.g. `test (macos-15-intel, node 20)` etc.).
-- [ ] **Linux benchmark workflow verification**
-  - *Impact*: macOS RSS/throughput were measured locally, but Linux `relay-bench` + legacy v0.9.1 baseline metrics have not yet run on GitHub Actions.
-  - *Action*: Push `main` and run/observe `.github/workflows/bench.yml` (it now checks out `v0.9.1` as a separate baseline path and builds `relay-cli` + `relay-bench`); record Linux results in the roadmap.

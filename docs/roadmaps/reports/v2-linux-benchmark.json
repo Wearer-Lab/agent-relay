@@ -1,0 +1,786 @@
+{
+  "schema": "agent-relay-benchmark-report/v1",
+  "generatedAt": "2026-12-26T00:00:21.798Z",
+  "provenance": {
+    "platform": "linux-x64",
+    "os": "Linux 7.0.0-1021-aws x64",
+    "osVersion": "7.0.0-1021-aws",
+    "kernel": "Linux 7.0.0-1021-aws x86_64",
+    "nodeVersion": "v22.24.0",
+    "rustcVersion": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "cargoVersion": "cargo 1.101.0 (6b5fa4792 2026-12-16)",
+    "sourceCommit": "909974a0a45d1c722ef32af6fe95af04b98508aa",
+    "sourceBranch": "main",
+    "binary": {
+      "path": "/home/runner/work/agent-relay/agent-relay/target/release/agent-relay",
+      "sizeBytes": 10644560,
+      "sha256": "fc016473a90e444685393621f6665f1356026c66ed4251b5f8f7a000f678cf94",
+      "version": "agent-relay 2.1.1",
+      "mtimeUtc": "2026-12-25T23:59:39.164Z"
+    },
+    "baseline": {
+      "label": "legacy Node runtime (v0.9.1)",
+      "ref": "v0.9.1",
+      "nodeVersion": "v22.24.0"
+    },
+    "ci": {
+      "workflow": "Benchmark (Linux)",
+      "runId": "51867432350",
+      "runAttempt": "1",
+      "sha": "909974a0a45d1c722ef32af6fe95af04b98508aa",
+      "runnerOs": "Linux",
+      "runnerImage": "ubuntu26"
+    }
+  },
+  "freshMeasurements": {
+    "legacyNodeBaseline": {
+      "raw": {
+        "stateBytes": 17129122,
+        "agents": 1400,
+        "messages": 9000,
+        "previousWrite": {
+          "cloneMs": 52,
+          "validateMs": 27.6,
+          "stringifyMs": 33.3,
+          "writeMs": 24.7
+        },
+        "currentWrite": {
+          "mutateMs": 0.3,
+          "validateMs": 0.9,
+          "sizeMs": 3.4,
+          "encodeMs": 10
+        },
+        "load": {
+          "ops": {
+            "wait": {
+              "count": 293,
+              "p50Ms": 697.1,
+              "p99Ms": 2055
+            },
+            "send": {
+              "count": 190,
+              "p50Ms": 134.7,
+              "p99Ms": 244
+            },
+            "ack": {
+              "count": 186,
+              "p50Ms": 154.8,
+              "p99Ms": 191.6
+            },
+            "status": {
+              "count": 96,
+              "p50Ms": 134.9,
+              "p99Ms": 202.8
+            },
+            "claim": {
+              "count": 95,
+              "p50Ms": 135,
+              "p99Ms": 243.6
+            },
+            "inbox": {
+              "count": 96,
+              "p50Ms": 132.6,
+              "p99Ms": 243.2
+            }
+          },
+          "throughputOpsPerSec": 63.7,
+          "errors": {}
+        },
+        "compaction": {
+          "prunedIdentities": 917,
+          "archivedMessages": 5544,
+          "bytesBefore": 17271978,
+          "bytesAfter": 12631966
+        },
+        "loadAfterCompaction": {
+          "ops": {
+            "wait": {
+              "count": 363,
+              "p50Ms": 505.2,
+              "p99Ms": 2028.2
+            },
+            "send": {
+              "count": 260,
+              "p50Ms": 93.4,
+              "p99Ms": 157.1
+            },
+            "ack": {
+              "count": 256,
+              "p50Ms": 118.3,
+              "p99Ms": 204.7
+            },
+            "status": {
+              "count": 131,
+              "p50Ms": 92.7,
+              "p99Ms": 157
+            },
+            "claim": {
+              "count": 131,
+              "p50Ms": 92.3,
+              "p99Ms": 157.2
+            },
+            "inbox": {
+              "count": 131,
+              "p50Ms": 92.2,
+              "p99Ms": 157.1
+            }
+          },
+          "throughputOpsPerSec": 84.8,
+          "errors": {
+            "BROKER_UNAVAILABLE": 2
+          }
+        },
+        "finalStateBytes": 12797006
+      },
+      "meta": {
+        "label": "node-v0.9.1-bench-broker",
+        "command": [
+          "node",
+          "scripts/bench-broker.mjs",
+          "--json"
+        ],
+        "startedAt": "2026-12-25T23:59:41.320Z",
+        "endedAt": "2026-12-26T00:00:16.451Z",
+        "durationSeconds": 35.13,
+        "nodeVersion": "v22.24.0",
+        "platform": "linux-x64",
+        "exitCode": 0,
+        "signal": null,
+        "peakRssKb": 967416,
+        "peakRssMb": 944.74,
+        "rssSamples": 1397,
+        "rssSource": "/proc/status"
+      }
+    },
+    "v2Rust": {
+      "relayBench": {
+        "raw": {
+          "agents": 1400,
+          "dbBytes": 8417280,
+          "engine": "rust-sqlite-wal",
+          "groupCommit": {
+            "count": 2000,
+            "p50Ms": 10.676,
+            "p99Ms": 59.326,
+            "throughputOpsPerSec": 32924.9
+          },
+          "ops": {
+            "ack": {
+              "count": 2000,
+              "p50Ms": 0.02,
+              "p99Ms": 1.251
+            },
+            "claim": {
+              "count": 400,
+              "p50Ms": 0.021,
+              "p99Ms": 0.045
+            },
+            "inbox": {
+              "count": 2000,
+              "p50Ms": 0.025,
+              "p99Ms": 0.166
+            },
+            "pending": {
+              "count": 400,
+              "p50Ms": 0.605,
+              "p99Ms": 0.792
+            },
+            "send": {
+              "count": 2000,
+              "p50Ms": 0.031,
+              "p99Ms": 0.074
+            }
+          },
+          "seedMessages": 9000,
+          "seedMs": 941.7,
+          "throughputOpsPerSec": 8175.4,
+          "totalOps": 6800
+        },
+        "meta": {
+          "label": "relay-bench",
+          "command": [
+            "target/release/relay-bench"
+          ],
+          "startedAt": "2026-12-26T00:00:16.486Z",
+          "endedAt": "2026-12-26T00:00:18.331Z",
+          "durationSeconds": 1.845,
+          "nodeVersion": "v22.24.0",
+          "platform": "linux-x64",
+          "exitCode": 0,
+          "signal": null,
+          "peakRssKb": 21872,
+          "peakRssMb": 21.36,
+          "rssSamples": 74,
+          "rssSource": "/proc/status"
+        }
+      },
+      "cli": {
+        "raw": {
+          "measuredAt": "2026-12-26T00:00:21.246Z",
+          "binary": "/home/runner/work/agent-relay/agent-relay/target/release/agent-relay",
+          "legacyCli": "/home/runner/work/agent-relay/agent-relay/baseline-v0.9.1/bin/agent-relay.mjs",
+          "nodeVersion": "v22.24.0",
+          "nodeHelp": {
+            "label": "v0.9 Node CLI (--help)",
+            "iterations": 50,
+            "p50Ms": 37.34,
+            "p99Ms": 44.98
+          },
+          "rustHelp": {
+            "label": "v2.0 Rust CLI (--help)",
+            "iterations": 50,
+            "p50Ms": 2.1,
+            "p99Ms": 2.73
+          },
+          "coldStartSpeedup": 17.8,
+          "cliDirectSqlite": {
+            "send": {
+              "label": "v2.0 Rust CLI send (SQLite WAL)",
+              "iterations": 50,
+              "p50Ms": 3.22,
+              "p99Ms": 3.43
+            },
+            "inbox": {
+              "label": "v2.0 Rust CLI inbox (SQLite WAL)",
+              "iterations": 50,
+              "p50Ms": 2.57,
+              "p99Ms": 3.32
+            },
+            "ack": {
+              "label": "v2.0 Rust CLI ack (SQLite WAL)",
+              "iterations": 50,
+              "p50Ms": 2.52,
+              "p99Ms": 3.4
+            },
+            "agents": {
+              "label": "v2.0 Rust CLI agents (SQLite WAL)",
+              "iterations": 50,
+              "p50Ms": 2.51,
+              "p99Ms": 2.73
+            }
+          },
+          "udsDaemonRpc": {
+            "send": {
+              "label": "v2.0 UDS RPC send",
+              "iterations": 50,
+              "p50Ms": 0.1,
+              "p99Ms": 4.56
+            },
+            "inbox": {
+              "label": "v2.0 UDS RPC inbox",
+              "iterations": 50,
+              "p50Ms": 0.12,
+              "p99Ms": 0.36
+            },
+            "ack": {
+              "label": "v2.0 UDS RPC ack",
+              "iterations": 50,
+              "p50Ms": 0.1,
+              "p99Ms": 0.35
+            },
+            "agents": {
+              "label": "v2.0 UDS RPC agents",
+              "iterations": 50,
+              "p50Ms": 0.08,
+              "p99Ms": 0.27
+            }
+          },
+          "daemonIdleRssMb": 11.14,
+          "daemonPostBenchRssMb": 11.7,
+          "daemonRssSource": "ps",
+          "daemonPidObserved": 7243
+        },
+        "meta": {
+          "label": "bench-cli-v2",
+          "command": [
+            "env",
+            "RELAY_BIN=/home/runner/work/agent-relay/agent-relay/target/release/agent-relay",
+            "BENCH_LEGACY_CLI=/home/runner/work/agent-relay/agent-relay/baseline-v0.9.1/bin/agent-relay.mjs",
+            "node",
+            "scripts/bench-cli-v2.mjs"
+          ],
+          "startedAt": "2026-12-26T00:00:18.366Z",
+          "endedAt": "2026-12-26T00:00:21.250Z",
+          "durationSeconds": 2.884,
+          "nodeVersion": "v22.24.0",
+          "platform": "linux-x64",
+          "exitCode": 0,
+          "signal": null,
+          "peakRssKb": 59008,
+          "peakRssMb": 57.63,
+          "rssSamples": 115,
+          "rssSource": "/proc/status"
+        }
+      },
+      "gatewayDashboard": {
+        "raw": {
+          "engine": "agent-relay-v2-rust-axum",
+          "measuredAt": "2026-12-26T00:00:21.712Z",
+          "binary": "/home/runner/work/agent-relay/agent-relay/target/release/agent-relay",
+          "nodeVersion": "v22.24.0",
+          "dashboardHtml": {
+            "count": 200,
+            "p50Ms": 0.291,
+            "p99Ms": 0.564
+          },
+          "apiV1Snapshot": {
+            "count": 200,
+            "p50Ms": 1.019,
+            "p99Ms": 2.121
+          },
+          "remoteRpcAuth": {
+            "count": 40,
+            "p50Ms": 0.572,
+            "p99Ms": 1.661
+          }
+        },
+        "meta": null
+      }
+    }
+  },
+  "sideBySide": {
+    "targets": {
+      "groupCommitOpsPerSec": 20000,
+      "mixedOpsPerSec": 10000,
+      "writeP99Ms": 0.5,
+      "pendingP99Ms": 2,
+      "cliColdStartHelpP50Ms": 4,
+      "udsRpcP50Ms": 0.1,
+      "idleDaemonRssMb": 15
+    },
+    "freshNodeBaseline": {
+      "mixedOpsPerSecBeforeCompaction": 63.7,
+      "mixedOpsPerSecAfterCompaction": 84.8,
+      "ops": {
+        "wait": {
+          "count": 293,
+          "p50Ms": 697.1,
+          "p99Ms": 2055
+        },
+        "send": {
+          "count": 190,
+          "p50Ms": 134.7,
+          "p99Ms": 244
+        },
+        "ack": {
+          "count": 186,
+          "p50Ms": 154.8,
+          "p99Ms": 191.6
+        },
+        "status": {
+          "count": 96,
+          "p50Ms": 134.9,
+          "p99Ms": 202.8
+        },
+        "claim": {
+          "count": 95,
+          "p50Ms": 135,
+          "p99Ms": 243.6
+        },
+        "inbox": {
+          "count": 96,
+          "p50Ms": 132.6,
+          "p99Ms": 243.2
+        }
+      },
+      "afterCompactionOps": {
+        "wait": {
+          "count": 363,
+          "p50Ms": 505.2,
+          "p99Ms": 2028.2
+        },
+        "send": {
+          "count": 260,
+          "p50Ms": 93.4,
+          "p99Ms": 157.1
+        },
+        "ack": {
+          "count": 256,
+          "p50Ms": 118.3,
+          "p99Ms": 204.7
+        },
+        "status": {
+          "count": 131,
+          "p50Ms": 92.7,
+          "p99Ms": 157
+        },
+        "claim": {
+          "count": 131,
+          "p50Ms": 92.3,
+          "p99Ms": 157.2
+        },
+        "inbox": {
+          "count": 131,
+          "p50Ms": 92.2,
+          "p99Ms": 157.1
+        }
+      },
+      "errors": {},
+      "afterCompactionErrors": {
+        "BROKER_UNAVAILABLE": 2
+      },
+      "peakRssMb": 944.74,
+      "durationSeconds": 35.13,
+      "measuredAt": "2026-12-25T23:59:41.320Z",
+      "note": "Node baseline load is the legacy broker mixed-load bench (15 s, 25 long-pollers); throughput is total ops/s over that window. Peak RSS is the whole Node bench-broker process (fixture build, in-process broker and client traffic), not a steady-state idle daemon RSS."
+    },
+    "freshV2": {
+      "relayBench": {
+        "agents": 1400,
+        "dbBytes": 8417280,
+        "engine": "rust-sqlite-wal",
+        "groupCommit": {
+          "count": 2000,
+          "p50Ms": 10.676,
+          "p99Ms": 59.326,
+          "throughputOpsPerSec": 32924.9
+        },
+        "ops": {
+          "ack": {
+            "count": 2000,
+            "p50Ms": 0.02,
+            "p99Ms": 1.251
+          },
+          "claim": {
+            "count": 400,
+            "p50Ms": 0.021,
+            "p99Ms": 0.045
+          },
+          "inbox": {
+            "count": 2000,
+            "p50Ms": 0.025,
+            "p99Ms": 0.166
+          },
+          "pending": {
+            "count": 400,
+            "p50Ms": 0.605,
+            "p99Ms": 0.792
+          },
+          "send": {
+            "count": 2000,
+            "p50Ms": 0.031,
+            "p99Ms": 0.074
+          }
+        },
+        "seedMessages": 9000,
+        "seedMs": 941.7,
+        "throughputOpsPerSec": 8175.4,
+        "totalOps": 6800
+      },
+      "cli": {
+        "measuredAt": "2026-12-26T00:00:21.246Z",
+        "binary": "/home/runner/work/agent-relay/agent-relay/target/release/agent-relay",
+        "legacyCli": "/home/runner/work/agent-relay/agent-relay/baseline-v0.9.1/bin/agent-relay.mjs",
+        "nodeVersion": "v22.24.0",
+        "nodeHelp": {
+          "label": "v0.9 Node CLI (--help)",
+          "iterations": 50,
+          "p50Ms": 37.34,
+          "p99Ms": 44.98
+        },
+        "rustHelp": {
+          "label": "v2.0 Rust CLI (--help)",
+          "iterations": 50,
+          "p50Ms": 2.1,
+          "p99Ms": 2.73
+        },
+        "coldStartSpeedup": 17.8,
+        "cliDirectSqlite": {
+          "send": {
+            "label": "v2.0 Rust CLI send (SQLite WAL)",
+            "iterations": 50,
+            "p50Ms": 3.22,
+            "p99Ms": 3.43
+          },
+          "inbox": {
+            "label": "v2.0 Rust CLI inbox (SQLite WAL)",
+            "iterations": 50,
+            "p50Ms": 2.57,
+            "p99Ms": 3.32
+          },
+          "ack": {
+            "label": "v2.0 Rust CLI ack (SQLite WAL)",
+            "iterations": 50,
+            "p50Ms": 2.52,
+            "p99Ms": 3.4
+          },
+          "agents": {
+            "label": "v2.0 Rust CLI agents (SQLite WAL)",
+            "iterations": 50,
+            "p50Ms": 2.51,
+            "p99Ms": 2.73
+          }
+        },
+        "udsDaemonRpc": {
+          "send": {
+            "label": "v2.0 UDS RPC send",
+            "iterations": 50,
+            "p50Ms": 0.1,
+            "p99Ms": 4.56
+          },
+          "inbox": {
+            "label": "v2.0 UDS RPC inbox",
+            "iterations": 50,
+            "p50Ms": 0.12,
+            "p99Ms": 0.36
+          },
+          "ack": {
+            "label": "v2.0 UDS RPC ack",
+            "iterations": 50,
+            "p50Ms": 0.1,
+            "p99Ms": 0.35
+          },
+          "agents": {
+            "label": "v2.0 UDS RPC agents",
+            "iterations": 50,
+            "p50Ms": 0.08,
+            "p99Ms": 0.27
+          }
+        },
+        "daemonIdleRssMb": 11.14,
+        "daemonPostBenchRssMb": 11.7,
+        "daemonRssSource": "ps",
+        "daemonPidObserved": 7243
+      },
+      "gatewayDashboard": {
+        "engine": "agent-relay-v2-rust-axum",
+        "measuredAt": "2026-12-26T00:00:21.712Z",
+        "binary": "/home/runner/work/agent-relay/agent-relay/target/release/agent-relay",
+        "nodeVersion": "v22.24.0",
+        "dashboardHtml": {
+          "count": 200,
+          "p50Ms": 0.291,
+          "p99Ms": 0.564
+        },
+        "apiV1Snapshot": {
+          "count": 200,
+          "p50Ms": 1.019,
+          "p99Ms": 2.121
+        },
+        "remoteRpcAuth": {
+          "count": 40,
+          "p50Ms": 0.572,
+          "p99Ms": 1.661
+        }
+      },
+      "idleDaemonRss": {
+        "benchmarkDaemon": {
+          "daemonIdleRssMb": 11.14,
+          "daemonPostBenchRssMb": 11.7,
+          "rssSource": "ps",
+          "targetMaxMb": 15,
+          "idleStatus": "met"
+        },
+        "liveInstalledDaemon": null
+      },
+      "relayBenchMeta": {
+        "label": "relay-bench",
+        "command": [
+          "target/release/relay-bench"
+        ],
+        "startedAt": "2026-12-26T00:00:16.486Z",
+        "endedAt": "2026-12-26T00:00:18.331Z",
+        "durationSeconds": 1.845,
+        "nodeVersion": "v22.24.0",
+        "platform": "linux-x64",
+        "exitCode": 0,
+        "signal": null,
+        "peakRssKb": 21872,
+        "peakRssMb": 21.36,
+        "rssSamples": 74,
+        "rssSource": "/proc/status"
+      },
+      "cliMeta": {
+        "label": "bench-cli-v2",
+        "command": [
+          "env",
+          "RELAY_BIN=/home/runner/work/agent-relay/agent-relay/target/release/agent-relay",
+          "BENCH_LEGACY_CLI=/home/runner/work/agent-relay/agent-relay/baseline-v0.9.1/bin/agent-relay.mjs",
+          "node",
+          "scripts/bench-cli-v2.mjs"
+        ],
+        "startedAt": "2026-12-26T00:00:18.366Z",
+        "endedAt": "2026-12-26T00:00:21.250Z",
+        "durationSeconds": 2.884,
+        "nodeVersion": "v22.24.0",
+        "platform": "linux-x64",
+        "exitCode": 0,
+        "signal": null,
+        "peakRssKb": 59008,
+        "peakRssMb": 57.63,
+        "rssSamples": 115,
+        "rssSource": "/proc/status"
+      },
+      "gatewayMeta": null
+    },
+    "comparison": {
+      "mixedOpsPerSec": {
+        "nodeBaselineBeforeCompaction": 63.7,
+        "nodeBaselineAfterCompaction": 84.8,
+        "rustRelayBench": 8175.4,
+        "nodeBaselineNote": "Legacy Node bench-broker reports mixed workload total ops/s over its 15 s window; Rust relay-bench throughputOpsPerSec is the sequential 6,800-op mixed loop average.",
+        "targetMin": 10000,
+        "status": "missed",
+        "speedupVsNodeBeforeCompaction": 128.3,
+        "speedupVsNodeAfterCompaction": 96.4
+      },
+      "writeLatencyP99Ms": {
+        "send": {
+          "node": 244,
+          "rust": 0.074,
+          "targetMax": 0.5,
+          "status": "met"
+        },
+        "claim": {
+          "node": 243.6,
+          "rust": 0.045,
+          "targetMax": 0.5,
+          "status": "met"
+        },
+        "ack": {
+          "node": 191.6,
+          "rust": 1.251,
+          "targetMax": 0.5,
+          "status": "missed"
+        },
+        "pending": {
+          "node": null,
+          "rust": 0.792,
+          "targetMax": 2,
+          "status": "met",
+          "nodeNote": "Legacy bench-broker does not expose a standalone pending aggregation op; the full JS scan is part of its mixed workload."
+        }
+      },
+      "cliHelp": {
+        "nodeP50Ms": 37.34,
+        "rustP50Ms": 2.1,
+        "speedup": 17.8,
+        "targetMaxMs": 4,
+        "status": "met"
+      },
+      "idleRssMb": {
+        "nodeBaselinePeakMb": 944.74,
+        "rustBenchmarkDaemonIdleMb": 11.14,
+        "rustBenchmarkDaemonPostBenchMb": 11.7,
+        "targetMaxMb": 15,
+        "status": "met"
+      }
+    },
+    "statuses": {
+      "groupCommitOpsPerSec": {
+        "target": ">= 20000",
+        "fresh": 32924.9,
+        "status": "met"
+      },
+      "mixedOpsPerSec": {
+        "target": ">= 10000",
+        "fresh": 8175.4,
+        "status": "missed"
+      },
+      "sendP99Ms": {
+        "target": "<= 0.5",
+        "fresh": 0.074,
+        "status": "met"
+      },
+      "claimP99Ms": {
+        "target": "<= 0.5",
+        "fresh": 0.045,
+        "status": "met"
+      },
+      "ackP99Ms": {
+        "target": "<= 0.5",
+        "fresh": 1.251,
+        "status": "missed"
+      },
+      "pendingP99Ms": {
+        "target": "<= 2",
+        "fresh": 0.792,
+        "status": "met"
+      },
+      "cliHelpP50Ms": {
+        "target": "< 4",
+        "fresh": 2.1,
+        "status": "met"
+      },
+      "cliHelpSpeedup": {
+        "fresh": 17.8,
+        "nodeHelpP50Ms": 37.34,
+        "rustHelpP50Ms": 2.1,
+        "status": "informational"
+      },
+      "cliDirectSqliteP50Ms": {
+        "send": 3.22,
+        "inbox": 2.57,
+        "ack": 2.52,
+        "agents": 2.51,
+        "target": "spawn + 1 SQLite operation; no fixed numeric target",
+        "status": "informational"
+      },
+      "udsRpcP50Ms": {
+        "send": {
+          "fresh": 0.1,
+          "p99": 4.56,
+          "target": "< 0.1",
+          "status": "met"
+        },
+        "inbox": {
+          "fresh": 0.12,
+          "p99": 0.36,
+          "target": "< 0.1",
+          "status": "missed"
+        },
+        "ack": {
+          "fresh": 0.1,
+          "p99": 0.35,
+          "target": "< 0.1",
+          "status": "met"
+        },
+        "agents": {
+          "fresh": 0.08,
+          "p99": 0.27,
+          "target": "< 0.1",
+          "status": "met"
+        }
+      },
+      "idleDaemonRssMb": {
+        "daemonIdleRssMb": 11.14,
+        "daemonPostBenchRssMb": 11.7,
+        "rssSource": "ps",
+        "targetMaxMb": 15,
+        "idleStatus": "met"
+      }
+    }
+  },
+  "historicalReference": {
+    "source": "docs/roadmaps/v2-rust-sqlite-migration.md (Target Metrics table) and CHANGELOG.md",
+    "note": "Historical solo Apple Silicon figures recorded in the roadmap/CHANGELOG. Not measurements from this run; kept for comparison only.",
+    "legacyNodeBaselineOpsPerSecApprox": 118,
+    "legacyNodeBaselineSendP99MsApprox": 170,
+    "groupCommitOpsPerSec": 73809.5,
+    "groupCommitP50Ms": 10.357,
+    "groupCommitP99Ms": 25.978,
+    "mixedOpsPerSec": 13422.7,
+    "sendP50Ms": 0.045,
+    "sendP99Ms": 0.148,
+    "claimP99Ms": 0.112,
+    "ackP50Ms": 0.026,
+    "ackP99Ms": 1.403,
+    "pendingP50Ms": 0.396,
+    "pendingP99Ms": 0.874,
+    "cliHelpNodeP50Ms": 45.83,
+    "cliHelpRustP50Ms": 4.87,
+    "cliHelpSpeedup": 9.4,
+    "cliDirectSqliteP50RangeMs": [
+      6.14,
+      6.55
+    ],
+    "udsRpcP50Ms": {
+      "agents": 0.05,
+      "ack": 0.06,
+      "inbox": 0.08,
+      "send": 0.12
+    },
+    "idleDaemonRssMb": null,
+    "linuxBenchmark": "pending CI runner"
+  }
+}
