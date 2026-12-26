@@ -114,15 +114,13 @@ jobs:
           else
             echo "::error::Could not query the npm registry"; echo "$out"; exit 1
           fi
-      # Trusted publishing needs no secret. If NPM_TOKEN exists it is used as a fallback.
-      - name: Use the NPM_TOKEN fallback when set
-        if: steps.published.outputs.exists == 'false'
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -n "$NPM_TOKEN" ]; then echo "NODE_AUTH_TOKEN=$NPM_TOKEN" >> "$GITHUB_ENV"; fi
+      # Trusted publishing needs no token. If NPM_TOKEN exists it is used as a fallback.
+      # NODE_AUTH_TOKEN is always set (possibly empty) so setup-node's ${NODE_AUTH_TOKEN}
+      # .npmrc placeholder is never sent as a literal token when OIDC exchange fails.
       - name: Publish to npm
         if: steps.published.outputs.exists == 'false'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish "$ARCHIVE" --access public --provenance --tag "$NPM_TAG"
       - name: Wait for the registry to serve the version
         run: |

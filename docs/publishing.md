@@ -65,40 +65,80 @@ using local Wrangler auth. `.github/workflows/cloudflare.yml` validates `site/` 
 mirror, and `.github/workflows/surveillance.yml` checks the live surfaces every six
 hours and after every Cloudflare deploy.
 
-1. **npm trusted publishers** (preferred, no stored secret). On npmjs.com open each
-   package > Settings > Trusted Publisher > GitHub Actions and enter organization or
-   user `Wearer-Lab`, repository `agent-relay`, environment `npm`, and the workflow
-   filename:
+1. **npm trusted publishers** (preferred, no stored secret). Each package needs a
+   Trusted Publisher for GitHub organization `Wearer-Lab`, repository `agent-relay`,
+   environment `npm`, and:
 
    - Root `@wearer-haitch/agent-relay`: workflow filename `release.yml` (already
      configured; keep the existing 0.1.0-and-later package setup).
-   - `@wearer-haitch/agent-relay-darwin-arm64`: workflow filename `release-v2.yml`.
-   - `@wearer-haitch/agent-relay-darwin-x64`: workflow filename `release-v2.yml`.
-   - `@wearer-haitch/agent-relay-linux-arm64`: workflow filename `release-v2.yml`.
-   - `@wearer-haitch/agent-relay-linux-x64`: workflow filename `release-v2.yml`.
-   - `@wearer-haitch/agent-relay-win32-x64`: workflow filename `release-v2.yml`.
+   - All five `@wearer-haitch/agent-relay-<platform>` packages: workflow filename
+     `release-v2.yml`.
 
-   npm only exposes package settings, including the Trusted Publisher form, after a
-   package exists on the registry. The five platform packages do not exist yet, so
-   bootstrap them once before relying on OIDC/trusted publishing: either publish a
-   first version locally (for example `npm publish packaging/npm/agent-relay-<platform>
-   --access public --provenance=false --registry=https://registry.npmjs.org/` after
-   staging the built binary and running `chmod +x`), or set the repository/environment
-   secret `NPM_TOKEN` to an npm automation token with permission to publish under the
-   `wearer-haitch` scope and run `release-v2.yml` once. Once each of the five packages
-   exists, add its Trusted Publisher entry above (workflow `release-v2.yml`, environment
-   `npm`) and remove `NPM_TOKEN` so later releases use short-lived OIDC credentials and
-   provenance. The root package's trusted publisher was already configured earlier and
-   needs no change.
+   **Direct `npm publish` must be explicitly allowed.** npm defaults newly created
+   trusted publisher entries (after Sep 3, 2026) to `npm stage publish` only. In the
+   npmjs.com UI (package > Settings > Trusted Publisher > GitHub Actions) tick
+   **Allow npm publish**, or register from the CLI with `--allow-publish` (npm 11.17+
+   or 12):
+
+   ```sh
+   npm trust github @wearer-haitch/agent-relay-darwin-arm64 \
+     --file release-v2.yml --repo Wearer-Lab/agent-relay --env npm --allow-publish
+   ```
+
+   **Bootstrapping brand-new packages (first publish only).** npm only exposes a
+   package's Trusted Publisher settings after the package exists on the registry, so
+   OIDC trusted publishing cannot create a brand-new package name. If you run
+   `release-v2.yml` before the five platform packages exist, OIDC token exchange fails
+   and `npm publish` fails (with `E404` on `PUT` if a token placeholder is present, or
+   `ENEEDAUTH` without one), even though provenance signing already logged a Sigstore
+   entry.
+
+   Bootstrap a new set of platform packages once with a maintainer login on an account
+   that owns the `wearer-haitch` scope (`npm whoami`), using the CI-built packages from
+   the `release-v2.yml` run (`npm-package-*` artifacts) so no local Rust rebuild is
+   needed:
+
+   ```sh
+   npm login --registry=https://registry.npmjs.org
+   # Downloads the 5 staged platform packages from run <run-id>, chmods and packs them,
+   # publishes any that are not yet on npm (--provenance=false for local publishes),
+   # and registers Trusted Publishers with --allow-publish via `npm trust`:
+   node scripts/bootstrap-npm-platforms.mjs --run-id <release-v2-run-id>
+   ```
+
+   - If running non-interactively with 2FA enabled, pass a fresh authenticator code
+     with `--otp <code>`. The script is idempotent: versions already on npm are
+     skipped, so re-run safely if a code expires mid-run.
+   - To only register or repair Trusted Publishers without publishing, add
+     `--trust-only`. Use `--dry-run` to preview planned commands.
+   - Alternative token bootstrap: set `NPM_TOKEN` (an npm granular access token with
+     publish rights on the `wearer-haitch` scope) as a secret on the `npm` environment
+     (or repo secret) and re-run `release-v2.yml` once; CI then publishes with
+     provenance. You must still attach a Trusted Publisher to each new package
+     afterwards, then remove `NPM_TOKEN` so later releases use short-lived OIDC
+     credentials. The root package's trusted publisher is already configured.
 
 2. **GitHub environment.** In the repository, Settings > Environments > New
    environment named `npm`. Optionally require a reviewer to approve every release,
    and restrict deployment to tags matching `v*`. Both release workflows use this
    environment for their npm publish jobs; the workflows also need `id-token: write`
-   (already set) for trusted publishing and provenance. Note that a tag-restricted
-   environment evaluates the workflow run's `github.ref`, so `workflow_dispatch`
-   releases should be dispatched from the `main` branch with the tag input after the
-   tag exists (or adjust the environment's protection rules for manual dispatches).
+   (already set) for trusted publishing and provenance.
+
+   The `npm` environment on this repository currently restricts deployment to **tags**
+   matching `v*.*.*`, and GitHub evaluates that policy against the workflow run's ref
+   (`github.ref`). A `workflow_dispatch` run launched from `main` has
+   `refs/heads/main` and is **rejected** by the environment tag policy. To run manually
+   for an existing tag, target the tag ref itself:
+
+   ```sh
+   gh workflow run release-v2.yml --repo Wearer-Lab/agent-relay --ref v2.1.1 -f tag=v2.1.1
+   gh workflow run release.yml --repo Wearer-Lab/agent-relay --ref v2.1.1 -f tag=v2.1.1
+   # Or re-run only failed jobs of an earlier tag push run:
+   gh run rerun --repo Wearer-Lab/agent-relay <run-id> --failed
+   ```
+
+   (Alternatively, add a `main` branch rule to the `npm` environment's deployment
+   branch/tag policies before dispatching from `main`.)
 
 3. **The site.** The canonical site is **https://relay.next-notes.com**, served
    by Cloudflare Workers static assets (`wrangler.jsonc` holds the custom
@@ -178,9 +218,10 @@ the five platform npm packages; `release.yml`:
    with generated notes (grouped by `.github/release.yml`) and the `.tgz`
    attached, or uploads the archive to the existing release.
 
-To release an existing tag by hand without a push, dispatch `release-v2.yml` for the
-tag first so the platform packages and binary archives are built, then dispatch
-`release.yml` for the same tag. If npm publication failed after a platform package
+To release an existing tag by hand without a push, dispatch `release-v2.yml` on the
+tag ref first (`--ref vX.Y.Z -f tag=vX.Y.Z`, so the tag-restricted `npm` environment
+allows the run) to build and publish the platform packages, then dispatch
+`release.yml` on the same tag ref. If npm publication failed after a platform package
 was published, re-run `release-v2.yml`: already published platform versions are
 skipped and the missing ones are published. Re-running `release.yml` is also safe;
 if npm succeeded but the release step failed, the re-run skips publishing and finishes

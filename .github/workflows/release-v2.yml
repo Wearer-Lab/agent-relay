@@ -150,12 +150,12 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path "target\${{ matrix.target }}\release\${{ matrix.bin }}" -DestinationPath "dist\agent-relay-$env:TAG-${{ matrix.pkg }}.zip" -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: agent-relay-${{ matrix.pkg }}
           path: dist/*
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: npm-package-${{ matrix.pkg }}
           path: packaging/npm/agent-relay-${{ matrix.pkg }}
@@ -186,7 +186,7 @@ jobs:
           node scripts/gen-platform-packages.mjs "${{ needs.prepare.outputs.version }}"
           git diff --exit-code -- packaging/npm
       - name: Download staged platform packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: npm-package-*
           path: .platform-artifacts
@@ -209,17 +209,15 @@ jobs:
             test -f "packaging/npm/$pkg/bin/"*
             ls -l "packaging/npm/$pkg/bin"
           done
-      # Trusted publishing needs no secret. If NPM_TOKEN exists it is used as a fallback.
-      - name: Use the NPM_TOKEN fallback when set
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -n "$NPM_TOKEN" ]; then echo "NODE_AUTH_TOKEN=$NPM_TOKEN" >> "$GITHUB_ENV"; fi
+      # Trusted publishing needs no token. If NPM_TOKEN exists it is used as a fallback.
+      # Set NODE_AUTH_TOKEN even when empty so setup-node's .npmrc placeholder
+      # (${NODE_AUTH_TOKEN}) never gets sent as a literal bearer token after a failed OIDC exchange.
       - name: Publish platform packages before the root package
         shell: bash
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           NPM_TAG: ${{ needs.prepare.outputs.npm_tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           mkdir -p "$RUNNER_TEMP/platform-packages"
           for pkg in agent-relay-darwin-arm64 agent-relay-darwin-x64 agent-relay-linux-arm64 agent-relay-linux-x64 agent-relay-win32-x64; do
@@ -230,6 +228,10 @@ jobs:
             if out="$(npm view "$name@$VERSION" version 2>&1)"; then
               echo "$name@$VERSION is already published; skipping."
             elif grep -q 'E404' <<<"$out"; then
+              if [ -z "$NODE_AUTH_TOKEN" ] && ! npm view "$name" name >/dev/null 2>&1; then
+                echo "::error::$name has never been published and NPM_TOKEN is not set. npm Trusted Publishing (OIDC) cannot create a brand-new package. Bootstrap it once with a maintainer login (node scripts/bootstrap-npm-platforms.mjs --run-id $GITHUB_RUN_ID, see docs/publishing.md), attach a Trusted Publisher for release-v2.yml / environment npm with npm publish allowed, then re-run this job."
+                exit 1
+              fi
               archive="$(npm pack "$dir" --ignore-scripts --json --pack-destination "$RUNNER_TEMP/platform-packages" | node -p "JSON.parse(require('fs').readFileSync(0,'utf8'))[0].filename")"
               npm publish "$RUNNER_TEMP/platform-packages/$archive" --access public --provenance --tag "$NPM_TAG"
             else
@@ -254,7 +256,7 @@ jobs:
         with:
           node-version: 22
       - name: Download all platform archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: agent-relay-*
           path: release-assets
