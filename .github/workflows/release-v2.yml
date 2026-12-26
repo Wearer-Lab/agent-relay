@@ -150,12 +150,12 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path "target\${{ matrix.target }}\release\${{ matrix.bin }}" -DestinationPath "dist\agent-relay-$env:TAG-${{ matrix.pkg }}.zip" -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: agent-relay-${{ matrix.pkg }}
           path: dist/*
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: npm-package-${{ matrix.pkg }}
           path: packaging/npm/agent-relay-${{ matrix.pkg }}
@@ -186,7 +186,7 @@ jobs:
           node scripts/gen-platform-packages.mjs "${{ needs.prepare.outputs.version }}"
           git diff --exit-code -- packaging/npm
       - name: Download staged platform packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: npm-package-*
           path: .platform-artifacts
@@ -254,7 +254,7 @@ jobs:
         with:
           node-version: 22
       - name: Download all platform archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: agent-relay-*
           path: release-assets
