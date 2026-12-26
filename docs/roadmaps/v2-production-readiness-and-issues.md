@@ -1,23 +1,33 @@
 # Agent Relay v2: Production Readiness, User Flow & Issue Tracker
 
-Status: Active (`v2.1.x` stabilization, audit follow-ups resolved `2026-12-26`)
+Status: Active (`v2.1.x` stabilization; audit follow-ups and npm `v2.1.1` distribution completed `2026-12-26`; only real-device cross-browser voice QA remains open, plus partial cloud sandbox / benchmark scope tracked in the parent roadmap)
 Parent Roadmap: `docs/roadmaps/v2-rust-sqlite-migration.md`
 Labels: production, user-flow, auth, connection, local-env, cloud-agent, issues, roadmap
 
 This roadmap tracks every error, UX friction point, authentication issue, local-to-cloud connection failure, local environment quirk, and production blocker discovered during live end-to-end testing of Agent Relay v2 (`relay.localhost` and `relay.next-notes.com`).
 
-## Status Summary (Audited 2026-12-25; all audit findings resolved 2026-12-26)
+## Status Summary (Re-audited against code and live state 2026-12-26)
 
-| Category | Fixed | In Progress (Audit Gaps) | Pending / Not Yet Fixed |
+Checkbox legend:
+- `[x]` = implemented and verified (or a completed scope/governance decision).
+- `[-]` = partially implemented (core code is present, but part of the stated implementation scope is unshipped, unwired, or narrower than the original spec).
+- `[ ]` = open (not implemented, or implementation exists but the stated verification step has not been performed).
+
+| Section / Category | Done `[x]` | Partial `[-]` | Open `[ ]` |
 | --- | --- | --- | --- |
-| Local Environment & Daemon Lifecycle | 5 | 0 | 0 |
-| User Flow & UI/UX (Dashboard, PWA, Site) | 5 | 0 | 1 |
-| Authentication & Token Management | 3 | 0 | 0 |
-| Local-to-Cloud Connection & External Bridge | 4 | 0 | 0 |
-| Production Infrastructure, Sandboxes & Team Cloud | 4 | 0 | 0 |
-| Build, Packaging, Git & Deployment | 9 | 0 | 1 |
-| Performance, QA & Tech Debt | 2 | 0 | 0 |
-| **Total** | **32** | **0** | **2** |
+| §1 Local Environment & Daemon Lifecycle | 4 | 0 | 0 |
+| §1 User Flow & UI/UX (Dashboard, PWA, Site) | 5 | 0 | 0 |
+| §1 Authentication & Token Management | 3 | 0 | 0 |
+| §1 Local-to-Cloud Connection & External Bridge | 4 | 0 | 0 |
+| §1 Production Infrastructure & Cloudflare Quota | 2 | 0 | 0 |
+| §1 Build, Packaging, Git & Deployment | 8 | 0 | 0 |
+| §1 Performance, QA & Tech Debt | 2 | 0 | 0 |
+| §2 Audit Follow-Up Findings (items 1-7) | 6 | 1 | 0 |
+| §3 P1 Distribution (npm `v2.1.1` + platform packages) | 1 | 0 | 0 |
+| §3 P2 UX QA (cross-browser voice dictation) | 0 | 0 | 1 |
+| **Total (37 tracked items)** | **35** | **1** | **1** |
+
+> Cross-reference not duplicated as a checkbox below: the parent roadmap Phase 7 final side-by-side benchmark gate is `- [-]` partial (Linux CI mixed throughput `8,175.4` vs `10,000 ops/s` target on a shared 4-vCPU runner, plus `ack` p99 and `--help` targets noted in `v2-rust-sqlite-migration.md`).
 
 ---
 
@@ -88,7 +98,7 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 ### Build, Packaging, Git & Deployment
 - [x] **macOS external volume AppleDouble (`._*`) packfile git errors and repo clutter** (`5dffa6d`, `e98b43b`)
   - *Symptom*: macOS created `._*` files inside `.git/objects/pack/` and beside site/config files on `/Volumes/Hard Drive`, causing git pack warnings and site-test failures; `._Cargo.lock` cluttered the repo.
-  - *Fix*: Ignored `._*` in `.gitignore`; `.githooks/pre-push` removes `.git/objects/pack/._*` and runs `scripts/clean-macos-files.mjs` (now skips huge generated trees and cleans `.git/objects/pack` directly; cleans 46 stray files in ~8 s); `test/site.test.mjs` ignores `.DS_Store`/`._*` AppleDouble entries; site tests pass 13/13.
+  - *Fix*: Ignored `._*` in `.gitignore`; `.githooks/pre-push` removes `.git/objects/pack/._*` and runs `scripts/clean-macos-files.mjs` (now skips huge generated trees and cleans `.git/objects/pack` directly; cleans 46 stray files in ~8 s); `test/site.test.mjs` ignores `.DS_Store`/`._*` AppleDouble entries; site tests pass 14/14 (re-verified 2026-12-26).
 - [x] **Cloudflare Worker deployment & test suite parity** (`a4bad32`, `1fede89`, `1845dc1`)
   - *Symptom*: Needed end-to-end verification across Cloud PWA, external bridge, and static site.
   - *Fix*: Verified `test/cloud-pwa.test.mjs`, `test/external-bridge.test.mjs`, `test/site.test.mjs`, `test/voice-dictation.test.mjs`, and `test/waitlist.test.mjs` (34/34 passing locally), plus `npm run release:check`; Node 20 `node:sqlite` guards added and Google CTA defaults hidden.
@@ -111,13 +121,13 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 - [x] **Idle daemon RSS measured below the `< 15 MB` target** (`5357e10`)
   - *Measured*: Live installed 2.1.0 daemons on Apple Silicon sampled at **4.12 MiB and 6.03 MiB RSS** (10.16 MiB total for two daemons; `docs/roadmaps/reports/v2-macos-live-daemon-rss.json`); fresh benchmark daemon **8.88 MiB idle / 10.81 MiB after 200 UDS RPCs** (`docs/roadmaps/reports/v2-cli-uds-rss.json`); Linux CI benchmark daemon **11.14 MiB idle / 11.70 MiB post-RPC**.
 - [x] **Linux benchmark workflow validated** (GitHub Actions run `51867432350`; `.github/workflows/bench.yml`)
-  - *Measured*: `v0.9.1` Node baseline checked out separately via `v0.9.1` ref; Rust v2 group-commit **32,924.9 ops/s** (target 20k), `send` p99 **0.074 ms**, `pending` p99 **0.792 ms**, CLI `--help` **2.1 ms** vs Node 37.34 ms (17.8x), UDS p50 **0.08–0.12 ms**, idle RSS **11.14 MiB**; mixed throughput **8,175.4 ops/s** on the shared 4-vCPU runner (below 10k target; Apple solo historical 13,422.7). Full report: `docs/roadmaps/reports/v2-linux-benchmark.json`; Linux baseline merged into `docs/roadmaps/reports/v2-baseline.json`.
+  - *Measured*: `v0.9.1` Node baseline checked out separately via `v0.9.1` ref; Rust v2 group-commit **32,924.9 ops/s** (target 20k), `send` p99 **0.074 ms**, `pending` p99 **0.792 ms**, CLI `--help` **2.1 ms** vs Node 37.34 ms (17.8x), UDS p50 **0.08–0.12 ms**, idle RSS **11.14 MiB**; mixed throughput **8,175.4 ops/s** on the shared 4-vCPU runner (below 10k target; Apple solo historical 13,422.7). Full report: `docs/roadmaps/reports/v2-linux-benchmark.json`; Linux baseline merged into `docs/roadmaps/reports/v2-baseline.json`. *(Caveat: Linux mixed throughput `8,175.4 ops/s` is below the `10,000 ops/s` target on the shared 4-vCPU runner; closing that benchmark gate is tracked as `- [-]` in parent roadmap Phase 7, not as an open workflow-validation bug here.)*
 
 ---
 
 ## 2. Audit Findings Resolved in v2.1.1 (2026-12-25 → 2026-12-26)
 
-All seven items reopened by the 2026-12-25 audit are now resolved. Items 1, 4, 5, 6 and 7 are production implementations; item 3 explicitly rescopes deferred cloud sandbox tiers as planned/experimental in both roadmap Phase 10 and `site/skills/cloud-sandboxes/SKILL.md`; item 2 is live-verified. The remaining two items in Section 3 are external (npm bootstrap/publish and real-device browser voice QA), not code gaps.
+Six of the seven items reopened by the 2026-12-25 audit are fully implemented/resolved (`[x]`). Item 3 is `- [-]` partial implementation: its *claim-honesty* audit finding is resolved (local Docker/SSH + opt-in adapters shipped, unsupported cloud tiers explicitly rescoped as planned/experimental in both roadmap Phase 10 and `site/skills/cloud-sandboxes/SKILL.md`, and PWA copy corrected), while the deferred cloud sandbox tiers themselves remain unimplemented. Item 2 is live-verified (re-confirmed `2026-12-26` on the running daemon). Of the two items in Section 3, npm `v2.1.1` publication is now complete (`[x]`) and only real-device browser voice QA remains open (`[ ]`).
 
 - [x] **1. Local Dashboard (`/`) hold-to-record voice dictation** *(Resolved)*
   - `lib/dashboard/index.html` loads `/assets/voice.js` before `dashboard.js` and includes the Control Mode composer (`#control-composer`, recipient, message input, SVG hold-to-record mic, live transcript, send status).
@@ -128,9 +138,10 @@ All seven items reopened by the 2026-12-25 audit are now resolved. Items 1, 4, 5
   - Rebuilt/installed `/opt/homebrew/bin/agent-relay` with the updated embedded assets, disabled/backed up the conflicting legacy LaunchAgent (`com.wearer-lab.agent-relay`, now preserved at `~/.agent-relay/launchagents-disabled/`; it kept respawning a direct `--http 127.0.0.1:47820` daemon and overwriting `daemon.pid`), then ran `agent-relay dashboard --restart --control --hub relay.next-notes.com` without `--no-portless`. Also fixed `stop` so an isolated `--db`/`--http` invocation never probes the shared `relay.localhost` Portless alias (regression pinned by a Rust CLI unit test; previously a test `stop` could terminate the live dashboard daemon).
   - Verified live: `/health` reports `portless: true`, `hubConnected: true`, `control: true`, `hubError: null`, `engine: agent-relay-v2-rust`; `curl -sk https://relay.localhost/` and `https://relay.localhost/pwa` both return HTTP 200 (no Portless 404).
 
-- [x] **3. Phase 10 Sandboxes (`Lifo`, `Unkernel`, `Cloudflare Sandboxes`, `Blaxel`, `Fly.io Sprites`, `Outbound Worker`)** *(Resolved by implementation + explicit rescope)*
+- [-] **3. Phase 10 Sandboxes (`Lifo`, `Unkernel`, `Cloudflare Sandboxes`, `Blaxel`, `Fly.io Sprites`, `Outbound Worker`)** *(Audit honesty finding resolved; implementation partial: local/adapters shipped, cloud tiers deferred and not shipped)*
   - *Supported now*: `crates/relay-mcp/src/lib.rs::dispatch_sandbox_provider` runs real local `docker:`/`ssh:` subprocesses and dispatches configured Team Cloud HTTP (`AGENT_RELAY_SANDBOX_API_URL` / token) to `worker/team-worker.mjs` RBAC-checked `/sandboxes/*`; `worker/sandbox-provider.mjs` includes working opt-in REST adapters for Blaxel (`BLAXEL_API_KEY`) and Fly.io Sprites (`FLY_API_TOKEN`), tested with mocked fetch. Missing provider credentials return an explicit `SANDBOX_RUNTIME_UNAVAILABLE` (501) instead of pretending to run.
-  - *Explicitly planned/experimental (not bundled/deployed in v2.1.1)*: Tier 1 Lifo QuickJS/DO runtime (`@lifo-sh/core`/`@lifo-sh/ui`), Tier 2 Unkernel Wasm Linux (`unkernel`), Tier 3 Cloudflare Containers (`@cloudflare/sandbox` + Container binding), and Cloudflare Outbound Worker deployment. Their adapters fail explicitly without an injected optional runtime/binding; `RoomDO` `lifo_exec`/`lifo_snapshot`/`lifo_restore` are labeled SQLite key-value/JSON envelopes (`format: lifo-sqlite-json-v1`), not tar.gz or QuickJS. `worker/outbound-proxy.mjs` exports a testable allowlist-only handler but is intentionally unwired because Sandboxes/Containers are deferred. Documented in `docs/roadmaps/v2-rust-sqlite-migration.md` Phase 10, `site/skills/cloud-sandboxes/SKILL.md`, `README.md`, `docs/threat-model.md`, and engine docs; the PWA no longer advertises a fake Lifo Browser Preview.
+  - *Explicitly planned/experimental (not bundled/deployed in v2.1.1, why this item is `[-]`)*: Tier 1 Lifo QuickJS/DO runtime (`@lifo-sh/core`/`@lifo-sh/ui`), Tier 2 Unkernel Wasm Linux (`unkernel`), Tier 3 Cloudflare Containers (`@cloudflare/sandbox` + Container binding), Cloudflare Container filesystem snapshots, and Cloudflare Outbound Worker deployment. Their adapters fail explicitly without an injected optional runtime/binding; `RoomDO` `lifo_exec`/`lifo_snapshot`/`lifo_restore` are labeled SQLite key-value/JSON envelopes (`format: lifo-sqlite-json-v1`), not tar.gz or QuickJS. `worker/outbound-proxy.mjs` exports a testable allowlist-only handler but is intentionally unwired because Sandboxes/Containers are deferred. Documented in `docs/roadmaps/v2-rust-sqlite-migration.md` Phase 10, `site/skills/cloud-sandboxes/SKILL.md`, `README.md`, `docs/threat-model.md`, and engine docs; the PWA no longer advertises a fake Lifo Browser Preview.
+  - *Additional verified limitations in the shipped parts (2026-12-26 code audit)*: `SandboxProvider` `attach_ws` is not implemented in `worker/sandbox-provider.mjs`; local Docker dispatch targets an already-running container (`docker exec` for spawn/exec, `docker pause`/`docker unpause` for snapshot/resume, `docker rm -f` for kill); Blaxel/Fly adapters are unit-tested with mocked fetch; `assertToSCompliantMode` OAuth-key blocking runs in the JS `SandboxProvider` adapters but is not applied in Rust's local `docker:`/`ssh:` subprocess path. The documentation/claim-honesty audit finding itself is closed.
 
 - [x] **4. Phase 10 `RoomDO` Slack and webhook notifications** *(Resolved)*
   - `worker/webhooks.mjs` validates public HTTP(S) webhook URLs (blocks loopback/private IPv4/IPv6/link-local/internal), formats generic and Slack payloads, signs `X-Agent-Relay-Signature: sha256=<hmac>` over `<timestamp>.<raw-body>`, and computes exponential backoff.
@@ -138,7 +149,7 @@ All seven items reopened by the 2026-12-25 audit are now resolved. Items 1, 4, 5
 
 - [x] **5. Homebrew formula (`packaging/homebrew/agent-relay.rb`) incomplete and unusable** *(Resolved)*
   - Formula now has `on_macos` (`on_arm`/`on_intel`) and `on_linux` (`on_intel`/`on_arm`) blocks, versioned GitHub Release tarball URLs, four 64-hex `sha256` fields, no em-dash, and a `--version` test.
-  - `scripts/update-homebrew-formula.mjs` regenerates the formula from the release job's `SHA256SUMS.txt` and fails if any archive checksum is missing. `.github/workflows/release-v2.yml` validates the generator in `prepare`, regenerates the formula from built archives in `release`, attaches it to the GitHub release, and publishes `Formula/agent-relay.rb` to `Wearer-Lab/homebrew-tap` via `HOMEBREW_TAP_DEPLOY_KEY` (or `HOMEBREW_TAP_TOKEN`). The public tap repository now exists, a write-enabled deploy key secret is configured, and docs/publishing.md documents the setup/fallback. Checked-in checksums remain placeholders only until the v2.1.1 tag release computes real archive hashes (tag publication is blocked on npm bootstrap per Section 3).
+  - `scripts/update-homebrew-formula.mjs` regenerates the formula from the release job's `SHA256SUMS.txt` and fails if any archive checksum is missing. `.github/workflows/release-v2.yml` validates the generator in `prepare`, regenerates the formula from built archives in `release`, attaches it to the GitHub release, and publishes `Formula/agent-relay.rb` to `Wearer-Lab/homebrew-tap` via `HOMEBREW_TAP_DEPLOY_KEY` (or `HOMEBREW_TAP_TOKEN`). The public tap repository now exists, a write-enabled deploy key secret is configured, and docs/publishing.md documents the setup/fallback. The `v2.1.1` tag release (`2026-12-26`) generated real archive hashes: `agent-relay.rb` on GitHub Release `v2.1.1` and `Formula/agent-relay.rb` in `Wearer-Lab/homebrew-tap` both carry the four real `2.1.1` SHA-256 checksums (verified). The checked-in `packaging/homebrew/agent-relay.rb` on `main` still carries placeholder `000...` hashes (release jobs attach/upload the generated formula without committing back to `main`), so install via the tap or the release-attached formula rather than the raw checked-in file.
   - `scripts/release-check.mjs` validates formula structure, version URL sync, four checksums, release workflow wiring and the generator's checksum coverage/failure behavior.
 
 - [x] **6. Em-dashes and stale `v2.0` text in `site/skills/` and `site/README.md`** *(Resolved)*
@@ -150,18 +161,21 @@ All seven items reopened by the 2026-12-25 audit are now resolved. Items 1, 4, 5
 
 ---
 
-## 3. Pending / Not Yet Fixed (Open Blockers & Backlog)
+## 3. Distribution & Remaining Backlog (Status per item)
 
 ### P0 - Production Blocker
 None currently open. The Durable Objects free-tier quota block cleared after the 00:20 UTC push/deploy; if it recurs during a future UTC day, upgrade to Workers Paid or wait for the next reset/redeploy.
 
 ### P1 - Distribution
-- [ ] **Publish npm `@wearer-haitch/agent-relay` `v2.1.1` + platform `optionalDependencies` binary packages**
-  - *Implemented*: Version bumped to `2.1.1` across `package.json`, both lockfiles, `Cargo.toml`/`Cargo.lock`, platform manifests and `CHANGELOG.md`; `scripts/gen-platform-packages.mjs` + `packaging/npm/*` + `release-v2.yml` (builds and publishes five platform packages first) + `release.yml` (waits for them then publishes root) + `docs/publishing.md` + `release:check` validation are complete and `npm run release:check` passes locally (`Verified wearer-haitch-agent-relay-2.1.1.tgz: 40 files, 243.2 KiB, zero-dependency launcher/CLI help and version pass`).
-  - *Blocked externally*: Local `npm whoami` returns E401 (no npm auth) and `npm view` returns E404 for the five `@wearer-haitch/agent-relay-{darwin-arm64,darwin-x64,linux-arm64,linux-x64,win32-x64}` packages. First publish needs an npm automation token (`NPM_TOKEN` secret) or a manual authenticated `npm publish` for each platform package (bootstrap), then configure npm Trusted Publishers (`release-v2.yml`, environment `npm`) and remove the token. Tag `v2.1.1` only after that bootstrap is ready. GitHub repository secrets currently hold `CLOUDFLARE_ACCOUNT_ID` and `HOMEBREW_TAP_DEPLOY_KEY`; `NPM_TOKEN` is absent.
+- [x] **Publish npm `@wearer-haitch/agent-relay` `v2.1.1` + platform `optionalDependencies` binary packages** *(Completed 2026-12-26)*
+  - *Published*: All five `@wearer-haitch/agent-relay-{darwin-arm64,darwin-x64,linux-arm64,linux-x64,win32-x64}@2.1.1` packages and root `@wearer-haitch/agent-relay@2.1.1` (`dist-tag latest = 2.1.1`) are live on npm and verified via `npm view` and `npx --yes @wearer-haitch/agent-relay@2.1.1 --version` (returns `agent-relay 2.1.1`). Published `darwin-arm64` tarball verified to contain `bin/agent-relay` with mode `0755`.
+  - *How the OIDC bootstrap blocker was cleared*: `release-v2.yml` run `51886607411` initially failed `E404` on `PUT` because npm Trusted Publishing (OIDC) cannot create a package name that has never existed on npm (OIDC token exchange 404s for unregistered package names, and npm then sent `setup-node`'s unset `${NODE_AUTH_TOKEN}` `.npmrc` placeholder as a literal bearer token). A maintainer (`haitch.diy`) logged in via `npm login` and bootstrap-published the five missing platform packages from the exact CI-built `npm-package-*` artifacts of run `51886607411` (local publishes use `--provenance=false`), then registered a Trusted Publisher on each via `npm trust github ... --file release-v2.yml --repo Wearer-Lab/agent-relay --env npm --allow-publish` (grants both `publish` and `stage publish`). Root `2.1.1` was published by `release.yml` via OIDC trusted publishing with provenance.
+  - *Workflows green*: Re-ran failed jobs; `release-v2.yml` run `51886607411` and `release.yml` run `51886607405` both concluded `success`. GitHub Release `v2.1.1` holds all five binary archives, `SHA256SUMS.txt`, generated `agent-relay.rb` (also pushed to `Wearer-Lab/homebrew-tap`), and `wearer-haitch-agent-relay-2.1.1.tgz`. No `NPM_TOKEN` secret is needed for future releases.
+  - *CI hardening committed on `main` (`d5b0edc`)*: `release-v2.yml` now fails fast with an actionable error if a brand-new platform package is unpublished without `NPM_TOKEN`; publish steps set `NODE_AUTH_TOKEN` explicitly (empty when unset) so `.npmrc` never sends literal `${NODE_AUTH_TOKEN}`; bumped `upload-artifact@v7` and `download-artifact@v8` (removes the Node 20 deprecation warnings); added `scripts/bootstrap-npm-platforms.mjs` and corrected `docs/publishing.md` (`--allow-publish` default and tag-ref `workflow_dispatch` rules).
 
 ### P2 - UX, Deploy Pipeline & Performance QA
-- [ ] **Cross-browser verification of hold-to-record voice dictation**
+- [ ] **Cross-browser verification of hold-to-record voice dictation** *(Still open - only remaining open item in this file)*
   - *Impact*: `SpeechRecognition` / `webkitSpeechRecognition` works in Chromium/Safari but is unavailable in Firefox and some embedded WebViews (currently falls back to a toast advising OS dictation).
-  - *Verified so far*: Shared module `lib/dashboard/assets/voice.js` wired into Local Dashboard, Local PWA and Cloud PWA; 8 deterministic Node DOM tests in `test/voice-dictation.test.mjs` cover hold/cancel/keyboard/missing-SpeechRecognition/error cleanup/mobile touch guards, Local Dashboard binding and Control Mode nudge gating.
+  - *Verified so far*: Shared module `lib/dashboard/assets/voice.js` wired into Local Dashboard (`--control` composer only), Local PWA, and Cloud PWA (`site/` hosts `site/assets/voice.js` as the shared static module; marketing HTML pages do not mount a voice composer). 8 deterministic Node DOM tests in `test/voice-dictation.test.mjs` cover hold/cancel/keyboard/missing-SpeechRecognition/error cleanup/mobile touch guards, Local Dashboard binding and Control Mode nudge gating.
   - *Action*: Test hold-to-record mic on real macOS Chrome, macOS Safari, iOS Safari PWA, and Android Chrome PWA; refine mobile touch/scroll conflict handling if needed.
+  - *Related partial benchmark item (tracked in parent Phase 7, not counted in totals above)*: closing the remaining benchmark target misses (`ack` p99 `1.403 ms` vs `<0.5 ms`, `send` UDS p50 `0.12 ms` vs `<0.1 ms`, Apple solo `--help` `4.87 ms` vs `<4 ms`, and Linux shared-runner mixed throughput `8,175.4` vs `10,000 ops/s`).
