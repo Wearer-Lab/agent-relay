@@ -1,6 +1,6 @@
 # Agent Relay v2: Production Readiness, User Flow & Issue Tracker
 
-Status: Active (`v2.1.x` stabilization, updated `2026-12-25`)
+Status: Active (`v2.1.x` stabilization, updated `2026-12-26`)
 Parent Roadmap: `docs/roadmaps/v2-rust-sqlite-migration.md`
 Labels: production, user-flow, auth, connection, local-env, cloud-agent, issues, roadmap
 
@@ -15,9 +15,9 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 | Authentication & Token Management | 3 | 0 | 0 |
 | Local-to-Cloud Connection & External Bridge | 4 | 0 | 0 |
 | Production Infrastructure & Cloudflare Quota | 2 | 0 | 0 |
-| Build, Packaging, Git & Deployment | 6 | 0 | 2 |
+| Build, Packaging, Git & Deployment | 8 | 0 | 1 |
 | Performance, QA & Tech Debt | 2 | 0 | 1 |
-| **Total** | **26** | **0** | **3** |
+| **Total** | **28** | **0** | **2** |
 
 ---
 
@@ -95,7 +95,7 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
   - *Symptom*: Needed end-to-end verification across Cloud PWA, external bridge, and static site.
   - *Fix*: Verified `test/cloud-pwa.test.mjs`, `test/external-bridge.test.mjs`, `test/site.test.mjs`, `test/voice-dictation.test.mjs`, and `test/waitlist.test.mjs` (34/34 passing locally), plus `npm run release:check`; Node 20 `node:sqlite` guards added and Google CTA defaults hidden.
 - [x] **Local 2.1.1 rebuild, install, and Cloudflare deploy** (installed/codesigned 2026-12-26 00:19 UTC; Worker version `69829cb2-574f-4927-9638-76fa1476bc6d`)
-  - *Action*: Built stripped release `target/release/agent-relay` (2.1.1), installed to `/opt/homebrew/bin/agent-relay` + ad-hoc `codesign --force --sign -`, restarted background daemon with `dashboard --restart --control --hub relay.next-notes.com --no-portless` (first PID 87407, then latest build with delivery-flush/auto-spawn fixes installed and restarted as PID 90209, RSS ~9.9–12.7 MiB, `hubConnected: true`), and pushed `main` so `.githooks/pre-push` deployed `site/` + `worker/` to Cloudflare (versions `08656714-5f5c-4a39-9558-aeca2cf0900e` and `69829cb2-574f-4927-9638-76fa1476bc6d`).
+  - *Action*: Built stripped release `target/release/agent-relay` (2.1.1), installed to `/opt/homebrew/bin/agent-relay` + ad-hoc `codesign --force --sign -`, restarted background daemon with `dashboard --restart --control --hub relay.next-notes.com --no-portless` (first PID 87407, then latest build with delivery-flush/auto-spawn fixes installed and restarted as PID 90209, then final Windows-fix build restarted as PID 13181, RSS ~9.9–12.7 MiB, `hubConnected: true`), and pushed `main` so `.githooks/pre-push` deployed `site/` + `worker/` to Cloudflare (versions `08656714-5f5c-4a39-9558-aeca2cf0900e` and `69829cb2-574f-4927-9638-76fa1476bc6d`).
 - [x] **Duplicate Cloudflare deploys eliminated; `cf` 1.0 CLI migration evaluated** (`e98b43b`)
   - *Symptom*: Both the local pre-push hook and GitHub Actions `cloudflare.yml` ran `wrangler deploy`, so one push could deploy twice; Wrangler recommends `cf` 1.0.
   - *Fix*: Single canonical deploy path is local `git push origin main` -> `.githooks/pre-push` -> `scripts/deploy-cloudflare.mjs`; `.github/workflows/cloudflare.yml` is validation-only on push and only deploys on explicit `workflow_dispatch` with `deploy=true` (fails clearly if repository secrets are missing). `npx cf migrate --dry-run` was evaluated; the incomplete `cloudflare.config.ts` / `wrangler.config.ts` / `tsconfig.json` files were archived outside the repo and removed, and the project stays on Wrangler as canonical for now.
@@ -104,6 +104,11 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
   - *Action*: `.gitignore` + `Cargo.lock` committed in `5dffa6d`; the three incomplete `cf` 1.0 migration files were copied to a temp archive for reference and removed so `git status` is clean.
 - [x] **Retired legacy Node runtime modules and migrated legacy test suites to the Rust binary** (`852e416`)
   - *Fix*: Removed `lib/*.mjs` broker/ledger/gateway/dashboard/MCP/remote runtime modules and all runtime npm dependencies; `bin/agent-relay.mjs` is now a zero-dependency launcher resolving `AGENT_RELAY_BIN`, a source `target/release/agent-relay`, or the platform `@wearer-haitch/agent-relay-*` package. Only `lib/opencode-shim.mjs` and Rust-embedded `lib/dashboard/assets/*` (including `voice.js`) remain. All legacy `test/*.test.mjs` suites now run against the Rust binary via `test/support/v2-client.mjs`; `npm test` 246 passing, `npm run test:v2` 75 passing, `cargo test --workspace` passing.
+- [x] **GitHub branch protection status checks on `main`** (verified 2026-12-26 ~01:10 UTC)
+  - *Fix*: Required contexts updated from stale `macos-latest` labels to the actual CI matrix names: `test (macos-15-intel, node 20)`, `test (macos-15-intel, node 22)`, plus the Ubuntu/Windows test and packed-install contexts. All 8 checks passed in CI run `51874752947` (commit `495952e`), Rust v2 CI run `51874752964` passed on macOS/Linux/Windows, and the latest Linux benchmark workflow run passed (`51872716741` / `51867432350`).
+- [x] **Windows test/CLI parity fixes** (`e8ef410`, `f994039`, `caee399`, `495952e`)
+  - *Fix*: Windows named-pipe path mapping in test helpers (`\\.\pipe\agent-relay-<hash>`) and direct spawns, daemon cleanup ordered before temp-directory removal (preventing 300s file timeouts), newline-based UDS RPC clients avoiding Windows half-close truncation, `socketPath` in `diagnose-codex` (real named-pipe connection probe), native Windows path normalization in `gate` (`\\?\` verbatim prefix stripped, mount-point matching) and `ownership` worktree paths, clearer `work-import` missing-file error, and ephemeral free-port allocation in gateway tests. Windows Node 20 and 22 now pass all 246 tests in CI run `51874752947`.
+
 ### Performance, QA & Tech Debt
 - [x] **Idle daemon RSS measured below the `< 15 MB` target** (`5357e10`)
   - *Measured*: Live installed 2.1.0 daemons on Apple Silicon sampled at **4.12 MiB and 6.03 MiB RSS** (10.16 MiB total for two daemons; `docs/roadmaps/reports/v2-macos-live-daemon-rss.json`); fresh benchmark daemon **8.88 MiB idle / 10.81 MiB after 200 UDS RPCs** (`docs/roadmaps/reports/v2-cli-uds-rss.json`); Linux CI benchmark daemon **11.14 MiB idle / 11.70 MiB post-RPC**.
@@ -133,6 +138,3 @@ None currently open. The Durable Objects free-tier quota block cleared after the
   - *Impact*: `SpeechRecognition` / `webkitSpeechRecognition` works in Chromium/Safari but is unavailable in Firefox and some embedded WebViews (currently falls back to a toast advising OS dictation).
   - *Verified so far*: Shared module `lib/dashboard/assets/voice.js` wired into Local Dashboard, Local PWA and Cloud PWA; 7 deterministic Node DOM tests in `test/voice-dictation.test.mjs` cover hold/cancel/keyboard/missing-SpeechRecognition/error cleanup/mobile touch guards.
   - *Action*: Test hold-to-record mic on real macOS Chrome, macOS Safari, iOS Safari PWA, and Android Chrome PWA; refine mobile touch/scroll conflict handling if needed.
-- [ ] **GitHub branch protection status checks on `main`**
-  - *Impact*: Direct pushes report `Bypassed rule violations for refs/heads/main: 8 of 8 required status checks are expected.` and current required contexts still name the retired `macos-latest` runner label instead of `macos-15-intel`.
-  - *Action*: Confirm all CI jobs pass on the latest `main` push and update branch protection required contexts from stale `macos-latest` names to the actual workflow contexts (`test (macos-15-intel, node 20)`, `test (macos-15-intel, node 22)`, etc.).
