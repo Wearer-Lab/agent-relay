@@ -5,7 +5,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { socketPath, stopProcess, trackProcess } from './support/v2-client.mjs';
+import { freePort, socketPath, stopProcess, trackProcess } from './support/v2-client.mjs';
 
 const DEFAULT_BIN = path.resolve('target/release', process.platform === 'win32' ? 'agent-relay.exe' : 'agent-relay');
 const BIN = process.env.AGENT_RELAY_BIN || DEFAULT_BIN;
@@ -67,10 +67,18 @@ function udsRpc(sockPath, payload) {
   return new Promise((resolve, reject) => {
     const s = net.createConnection(socketPath(sockPath));
     let buf = '';
-    s.on('connect', () => s.end(`${JSON.stringify(payload)}\n`));
-    s.on('data', (c) => { buf += c.toString('utf8'); });
-    s.on('end', () => resolve(JSON.parse(buf.trim())));
-    s.on('error', reject);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      try { resolve(JSON.parse(buf.trim())); } catch (error) { reject(error); }
+      s.destroy();
+    };
+    s.setEncoding('utf8');
+    s.on('connect', () => { s.write(`${JSON.stringify(payload)}\n`); });
+    s.on('data', (c) => { buf += c; if (buf.includes('\n')) finish(); });
+    s.on('end', finish);
+    s.on('error', (error) => { if (!settled) { settled = true; reject(error); } });
   });
 }
 
@@ -178,7 +186,7 @@ test('v2 MCP --channel mode pushes notifications/claude/channel over UDS without
   const udsPath = socketPath(path.join(tmp, 'relay.sock'));
   const project = path.join(tmp, 'proj');
   fs.mkdirSync(project);
-  const port = 49900 + Math.floor(Math.random() * 500);
+  const port = await freePort();
   const host = `127.0.0.1:${port}`;
   const baseUrl = `http://${host}`;
 

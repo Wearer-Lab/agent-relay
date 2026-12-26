@@ -139,12 +139,21 @@ export function udsRpc(socketPathArg, payload) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(resolved);
     let buffer = '';
-    socket.on('connect', () => socket.end(`${JSON.stringify(payload)}\n`));
-    socket.on('data', chunk => { buffer += chunk.toString('utf8'); });
-    socket.on('end', () => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
       try { resolve(JSON.parse(buffer.trim())); } catch (error) { reject(error); }
+      socket.destroy();
+    };
+    socket.setEncoding('utf8');
+    socket.on('connect', () => { socket.write(`${JSON.stringify(payload)}\n`); });
+    socket.on('data', chunk => {
+      buffer += chunk;
+      if (buffer.includes('\n')) finish();
     });
-    socket.on('error', reject);
+    socket.on('end', finish);
+    socket.on('error', error => { if (!settled) { settled = true; reject(error); } });
   });
 }
 

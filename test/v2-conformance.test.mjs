@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { createOpenCodeRelayShim } from '../lib/opencode-shim.mjs';
-import { socketPath, stopProcess, trackProcess } from './support/v2-client.mjs';
+import { freePort, socketPath, stopProcess, trackProcess } from './support/v2-client.mjs';
 import { verifyTeamJwt } from '../worker/team-worker.mjs';
 import { createSandboxProvider, assertToSCompliantMode } from '../worker/sandbox-provider.mjs';
 
@@ -18,10 +18,18 @@ function udsRpc(sockPath, payload) {
   return new Promise((resolve, reject) => {
     const s = net.createConnection(socketPath(sockPath));
     let buf = '';
-    s.on('connect', () => s.end(`${JSON.stringify(payload)}\n`));
-    s.on('data', (c) => { buf += c.toString('utf8'); });
-    s.on('end', () => resolve(JSON.parse(buf.trim())));
-    s.on('error', reject);
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      try { resolve(JSON.parse(buf.trim())); } catch (error) { reject(error); }
+      s.destroy();
+    };
+    s.setEncoding('utf8');
+    s.on('connect', () => { s.write(`${JSON.stringify(payload)}\n`); });
+    s.on('data', (c) => { buf += c; if (buf.includes('\n')) finish(); });
+    s.on('end', finish);
+    s.on('error', (error) => { if (!settled) { settled = true; reject(error); } });
   });
 }
 
@@ -42,7 +50,7 @@ test('Agent Relay v2 end-to-end conformance across Phases 1–10', { skip: SKIP_
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-e2e-'));
   const dbPath = path.join(tmp, 'relay.db');
   const udsPath = socketPath(path.join(tmp, 'relay.sock'));
-  const port = 47910 + Math.floor(Math.random() * 500);
+  const port = await freePort();
   const host = `127.0.0.1:${port}`;
   const baseUrl = ['http', '://', host].join('');
   const wsUrl = ['ws', '://', host, '/ws'].join('');
@@ -372,7 +380,7 @@ test('Phase 5: Dashboard bearer-secret auth enforced across /api/v1/* read route
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-auth-'));
   const dbPath = path.join(tmp, 'relay.db');
   const udsPath = socketPath(path.join(tmp, 'relay.sock'));
-  const port = 48510 + Math.floor(Math.random() * 400);
+  const port = await freePort();
   const host = `127.0.0.1:${port}`;
   const baseUrl = ['http', '://', host].join('');
   const secret = 'dash-super-secret-token';
