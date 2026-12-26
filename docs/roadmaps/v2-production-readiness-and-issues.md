@@ -6,18 +6,18 @@ Labels: production, user-flow, auth, connection, local-env, cloud-agent, issues,
 
 This roadmap tracks every error, UX friction point, authentication issue, local-to-cloud connection failure, local environment quirk, and production blocker discovered during live end-to-end testing of Agent Relay v2 (`relay.localhost` and `relay.next-notes.com`).
 
-## Status Summary (as of 2026-12-25)
+## Status Summary (Audited 2026-12-25)
 
-| Category | Fixed | In Progress | Pending / Not Yet Fixed |
+| Category | Fixed | In Progress (Audit Gaps) | Pending / Not Yet Fixed |
 | --- | --- | --- | --- |
-| Local Environment & Daemon Lifecycle | 4 | 0 | 0 |
-| User Flow & UI/UX (Dashboard, PWA, Site) | 5 | 0 | 0 |
+| Local Environment & Daemon Lifecycle | 4 | 1 | 0 |
+| User Flow & UI/UX (Dashboard, PWA, Site) | 3 | 2 | 1 |
 | Authentication & Token Management | 3 | 0 | 0 |
 | Local-to-Cloud Connection & External Bridge | 4 | 0 | 0 |
-| Production Infrastructure & Cloudflare Quota | 2 | 0 | 0 |
-| Build, Packaging, Git & Deployment | 8 | 0 | 1 |
-| Performance, QA & Tech Debt | 2 | 0 | 1 |
-| **Total** | **28** | **0** | **2** |
+| Production Infrastructure, Sandboxes & Team Cloud | 2 | 2 | 0 |
+| Build, Packaging, Git & Deployment | 7 | 2 | 1 |
+| Performance, QA & Tech Debt | 2 | 0 | 0 |
+| **Total** | **25** | **7** | **2** |
 
 ---
 
@@ -44,12 +44,12 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 - [x] **Missing copy buttons on code snippets and CLI commands** (`c29dcf0`)
   - *Symptom*: Users had to manually highlight and copy CLI commands, tokens, invite URLs, and code blocks across the site and apps.
   - *Fix*: Added universal one-click `Copy` buttons (with `Copied` feedback and clipboard fallback) on every command and snippet across Local Dashboard, Local PWA, Cloud PWA (`/login`, `#connect`, `#external`, `#team`), and the marketing site (`site/`).
-- [x] **Text-only `mic` button without hold-to-record voice UX** (`c29dcf0`)
-  - *Symptom*: The microphone button rendered as plain `mic` text without intuitive hold-to-record feedback or live transcription preview.
-  - *Fix*: Replaced text with an SVG microphone icon and implemented hold-to-record (`pointerdown` to record, pulsing recording state, live interim transcript preview, `pointerup` to finalize into the message input) across Local Dashboard, Local PWA, and Cloud PWA.
-- [x] **Website copy contradictions, em-dashes, and obsolete Team waitlist popup** (`dd0c969`)
-  - *Symptom*: Marketing pages contradicted Cloud Workspace with "no cloud / no account" statements, contained 26 em-dashes, and displayed an old Team waitlist modal.
-  - *Fix*: Rewrote website copy for clarity, removed all em-dashes across `site/` and `worker/cloud-pwa.mjs`, and replaced the waitlist form/popup with live GitHub/Google OAuth sign-up CTAs.
+- [-] **Hold-to-record SVG voice UX (Local PWA & Cloud PWA done; Local Dashboard missing)** (`c29dcf0`, `1845dc1`)
+  - *Done*: Shared `lib/dashboard/assets/voice.js` is wired into Local PWA (`lib/dashboard/pwa.html`, `pwa.js`) and Cloud PWA (`worker/cloud-pwa.mjs`), with 6 unit tests passing in `test/voice-dictation.test.mjs`.
+  - *Moved back to In Progress*: `lib/dashboard/index.html` and `lib/dashboard/assets/dashboard.js` have zero voice/mic code and do not load `/assets/voice.js`. See Section 2 for exact tasks.
+- [-] **Website copy contradictions, em-dashes, and obsolete Team waitlist popup (HTML/PWA clean; `site/skills/` still has em-dashes & `v2.0`)** (`dd0c969`)
+  - *Done*: All `site/*.html`, `site/*/*.html`, `site/*.js`, `site/*.css`, and `worker/cloud-pwa.mjs` files have zero em-dashes and use live GitHub OAuth CTAs.
+  - *Moved back to In Progress*: `site/skills/agent-relay/SKILL.md` (served at `/api/skills/agent-relay`), `site/README.md`, and `packaging/homebrew/agent-relay.rb` still contain em-dashes and stale `v2.0` version text. See Section 2.
 - [x] **Missing Cloud Command Center PWA & room-by-room Team invite UI** (`3c3973c`)
   - *Symptom*: Users signing in via OAuth had no dedicated per-tenant browser workspace or invite acceptance page.
   - *Fix*: Shipped `/login`, `/u/<tenantId>` Cloud Command Center PWA (with strict cross-tenant `403` isolation), and `/join?team=...&room=...&invite=...` one-time invite flow.
@@ -94,8 +94,9 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 - [x] **Cloudflare Worker deployment & test suite parity** (`a4bad32`, `1fede89`, `1845dc1`)
   - *Symptom*: Needed end-to-end verification across Cloud PWA, external bridge, and static site.
   - *Fix*: Verified `test/cloud-pwa.test.mjs`, `test/external-bridge.test.mjs`, `test/site.test.mjs`, `test/voice-dictation.test.mjs`, and `test/waitlist.test.mjs` (34/34 passing locally), plus `npm run release:check`; Node 20 `node:sqlite` guards added and Google CTA defaults hidden.
-- [x] **Local 2.1.1 rebuild, install, and Cloudflare deploy** (installed/codesigned 2026-12-26 00:19 UTC; Worker version `69829cb2-574f-4927-9638-76fa1476bc6d`)
-  - *Action*: Built stripped release `target/release/agent-relay` (2.1.1), installed to `/opt/homebrew/bin/agent-relay` + ad-hoc `codesign --force --sign -`, restarted background daemon with `dashboard --restart --control --hub relay.next-notes.com --no-portless` (first PID 87407, then latest build with delivery-flush/auto-spawn fixes installed and restarted as PID 90209, then final Windows-fix build restarted as PID 13181, RSS ~9.9–12.7 MiB, `hubConnected: true`), and pushed `main` so `.githooks/pre-push` deployed `site/` + `worker/` to Cloudflare (versions `08656714-5f5c-4a39-9558-aeca2cf0900e` and `69829cb2-574f-4927-9638-76fa1476bc6d`).
+- [-] **Local 2.1.1 rebuild, install, and Cloudflare deploy (binary & Worker deployed; local daemon started with `--no-portless`)** (installed/codesigned 2026-12-26 00:19 UTC; Worker version `69829cb2-574f-4927-9638-76fa1476bc6d`)
+  - *Done*: Built stripped release `target/release/agent-relay` (2.1.1), installed to `/opt/homebrew/bin/agent-relay` + ad-hoc `codesign --force --sign -`, and pushed `main` so `.githooks/pre-push` deployed `site/` + `worker/` to Cloudflare.
+  - *Moved back to In Progress*: The daemon was restarted with `--no-portless`, bypassing `relay.localhost` Portless routing. Restart without `--no-portless` and verify `relay.localhost` and `relay.localhost/pwa` serve HTTP 200 with `portless: true` and `hubConnected: true`. See Section 2.
 - [x] **Duplicate Cloudflare deploys eliminated; `cf` 1.0 CLI migration evaluated** (`e98b43b`)
   - *Symptom*: Both the local pre-push hook and GitHub Actions `cloudflare.yml` ran `wrangler deploy`, so one push could deploy twice; Wrangler recommends `cf` 1.0.
   - *Fix*: Single canonical deploy path is local `git push origin main` -> `.githooks/pre-push` -> `scripts/deploy-cloudflare.mjs`; `.github/workflows/cloudflare.yml` is validation-only on push and only deploys on explicit `workflow_dispatch` with `deploy=true` (fails clearly if repository secrets are missing). `npx cf migrate --dry-run` was evaluated; the incomplete `cloudflare.config.ts` / `wrangler.config.ts` / `tsconfig.json` files were archived outside the repo and removed, and the project stays on Wrangler as canonical for now.
@@ -117,9 +118,40 @@ This roadmap tracks every error, UX friction point, authentication issue, local-
 
 ---
 
-## 2. In Progress (Committed or Built, Pending Final Live Verification)
+## 2. In Progress (Audit Findings: Half-Done, Skipped, or Needs Completion)
 
-None currently open. Both the 2.1.1 rebuild/deploy and the live Cloud Hub / external-agent verification completed on 2026-12-26 ~00:20 UTC and are recorded under Fixed Issues above.
+The following 7 items were identified during the full codebase audit on 2026-12-25 and moved back to In Progress with exact file paths and acceptance criteria so agents can finish them cleanly:
+
+- [-] **1. Local Dashboard (`/`) missing hold-to-record voice dictation** *(Half-Done)*
+  - *What exists*: `lib/dashboard/assets/voice.js` is wired into Local PWA (`lib/dashboard/pwa.html`, `lib/dashboard/assets/pwa.js`) and Cloud PWA (`worker/cloud-pwa.mjs`).
+  - *What is missing*: `lib/dashboard/index.html` and `lib/dashboard/assets/dashboard.js` have zero references to `voice.js`, `mic`, or `SpeechRecognition`.
+  - *Required action*: Load `/assets/voice.js` in `lib/dashboard/index.html`, wire the hold-to-record SVG mic button into any message/escalation input in `lib/dashboard/assets/dashboard.js` (or Control Mode composer), and extend `test/voice-dictation.test.mjs` to assert Local Dashboard parity.
+
+- [-] **2. Local daemon restarted with `--no-portless` instead of default Portless (`relay.localhost`)** *(Half-Done)*
+  - *What happened*: The previous restart used `agent-relay dashboard --restart --control --hub relay.next-notes.com --no-portless`, leaving the default Portless user flow unverified on the latest 2.1.1 binary.
+  - *Required action*: Run `agent-relay dashboard --restart --control --hub relay.next-notes.com` (without `--no-portless`), verify `GET /health` reports `portless: true` and `hubConnected: true`, and verify both `relay.localhost/` and `relay.localhost/pwa` return HTTP 200 (no Portless 404).
+
+- [-] **3. Phase 10 Sandboxes (`Lifo`, `Unkernel`, `Cloudflare Sandboxes`, `Blaxel`, `Fly.io Sprites`, `Outbound Worker`) are half-done or metadata-only** *(Half-Done / Skipped)*
+  - *What exists*: `crates/relay-mcp/src/lib.rs::dispatch_sandbox_provider` supports real local `docker:` and `ssh:` subprocesses plus a generic HTTP POST to `AGENT_RELAY_SANDBOX_API_URL`, otherwise returning `{"dispatched": false, "mode": "metadata-only"}`. `worker/room-do.mjs` implements SQLite tables `sandboxes`, `lifo_vfs`, and `lifo_snapshots` (JSON payload labeled `'tar.gz'`). `worker/outbound-proxy.mjs` exists as an unwired standalone file.
+  - *What is missing / skipped*: (a) Tier 1 Lifo has no `@lifo-sh/core`, `@lifo-sh/ui`, QuickJS Wasm runtime, or real `tar.gz` snapshot format; (b) Tier 2 Unkernel is only an enum variant (`UnkernelLocal`) and SQLite row with no Wasm VM integration; (c) Tier 3 Cloudflare Sandboxes (`@cloudflare/sandbox` + Containers) is not bound in `wrangler.jsonc` or `wrangler.team.jsonc`, and Blaxel / Fly.io Sprites have no provider adapters; (d) `worker/outbound-proxy.mjs` is not bound or deployed in any Wrangler config.
+  - *Required action*: Implement real provider adapters and Wrangler bindings for the tiers intended for production, or explicitly mark deferred tiers as planned/experimental in `v2-rust-sqlite-migration.md` Phase 10 and `site/skills/cloud-sandboxes/SKILL.md`.
+
+- [-] **4. Phase 10 `RoomDO` Slack and webhook notifications skipped** *(Skipped)*
+  - *What is missing*: Zero occurrences of `slack`, `webhook`, or Cloudflare Queues exist in `worker/room-do.mjs`, `worker/team-worker.mjs`, or `wrangler.jsonc` / `wrangler.team.jsonc`.
+  - *Required action*: Implement room-level webhook/Slack notification dispatch (with HMAC signing and failure backoff) in `worker/room-do.mjs` (or Cloudflare Queues binding) plus unit tests in `test/team-worker.test.mjs`, or move out of v2.1 scope.
+
+- [-] **5. Homebrew formula (`packaging/homebrew/agent-relay.rb`) incomplete and unusable** *(Half-Done)*
+  - *What exists*: `packaging/homebrew/agent-relay.rb` has `version "2.1.1"` and a `test` block, plus an em-dash in `desc`.
+  - *What is missing*: Zero `url` fields, zero `sha256` checksums, and no `on_macos` / `on_arm` / `on_intel` / `on_linux` architecture blocks. It cannot be installed via `brew install`.
+  - *Required action*: Add full multi-arch GitHub Release archive `url` + `sha256` blocks (auto-updated in `.github/workflows/release-v2.yml`), remove the em-dash from `desc`, and publish to `Wearer-Lab/homebrew-tap` on tag release.
+
+- [-] **6. Em-dashes and stale `v2.0` text remain in `site/skills/` and `site/README.md`** *(Half-Done)*
+  - *What is missing*: `site/skills/agent-relay/SKILL.md` (served live at `/api/skills/agent-relay`) contains 25+ em-dashes and still references `Agent Relay v2.0` instead of `v2.1.1`; `site/README.md` (line 45) also contains an em-dash. Check `site/skills/cloud-sandboxes/SKILL.md` and `site/skills/remote-fleet/SKILL.md` as well.
+  - *Required action*: Remove all em-dashes across `site/skills/**/*.md` and `site/README.md`, update version strings to `v2.1.1`, and add an em-dash assertion in `test/site.test.mjs` covering `site/skills/`.
+
+- [-] **7. Secondary roadmaps stale at `v2.1.0`** *(Half-Done)*
+  - *What is missing*: `docs/roadmaps/external-agent-bridge.md`, `docs/roadmaps/remote-agents.md`, and `docs/roadmaps/ack-backlog.md` still reference `v2.1.0` in their status headers and do not note `v2.1.1` daemon token rotation, diff-only `rooms_sync`, or quota backoff.
+  - *Required action*: Sync status headers and recent bridge/runtime notes in all three roadmaps to `v2.1.1`.
 
 ---
 
