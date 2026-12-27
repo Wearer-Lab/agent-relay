@@ -35,15 +35,19 @@ pub fn exec_in_docker_or_ssh(target: &str, command: &str) -> anyhow::Result<Sand
 
 /// Generates systemd unit + Docker Compose + Cloudflare Tunnel deployment artifacts
 /// for `agent-relay remote host` (Phase 4 & Phase 10).
+///
+/// The tunnel names the gateway port, so the daemon is told to use that port too. It then stops with an
+/// error when something else holds it, and the tunnel never leads to another program.
 pub fn generate_remote_host_plan(hostname: &str, data_dir: &str) -> Value {
     let systemd_unit = format!(
         "[Unit]\nDescription=Agent Relay v2 Daemon\nAfter=network-online.target\n\n\
-         [Service]\nExecStart=/usr/local/bin/agent-relay --db {data_dir}/relay.db daemon --http 127.0.0.1:47820\n\
+         [Service]\nEnvironment=AGENT_RELAY_GATEWAY_PORT=47821\nExecStart=/usr/local/bin/agent-relay --db {data_dir}/relay.db daemon --http 127.0.0.1:47820\n\
          Restart=always\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n"
     );
     let compose = format!(
         "services:\n  agent-relay:\n    image: ghcr.io/wearer-lab/agent-relay:v2\n    \
          restart: unless-stopped\n    volumes:\n      - {data_dir}:/data\n    \
+         environment:\n      AGENT_RELAY_GATEWAY_PORT: \"47821\"\n    \
          command: [\"--db\", \"/data/relay.db\", \"daemon\", \"--http\", \"0.0.0.0:47820\"]\n"
     );
     let cloudflared = format!(

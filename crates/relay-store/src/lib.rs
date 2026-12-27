@@ -733,6 +733,34 @@ impl RelayStore {
         snapshot_id: Option<&str>,
         endpoint_url: Option<&str>,
     ) -> Result<SandboxRecord> {
+        self.write_sandbox(
+            id,
+            room_id,
+            spawned_by,
+            tier,
+            instance_type,
+            state,
+            snapshot_id,
+            endpoint_url,
+            false,
+        )
+    }
+
+    /// With `owner_only`, a sandbox that another agent started stays as it is. The rule is part of the
+    /// write, so two first calls with one id cannot both pass it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_sandbox(
+        &self,
+        id: &str,
+        room_id: &str,
+        spawned_by: &str,
+        tier: &str,
+        instance_type: &str,
+        state: &str,
+        snapshot_id: Option<&str>,
+        endpoint_url: Option<&str>,
+        owner_only: bool,
+    ) -> Result<SandboxRecord> {
         let conn = self.writer.lock();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
@@ -744,13 +772,14 @@ impl RelayStore {
                 snapshot_id = COALESCE(excluded.snapshot_id, sandboxes.snapshot_id),
                 endpoint_url = COALESCE(excluded.endpoint_url, sandboxes.endpoint_url),
                 updated_at = excluded.updated_at
-             WHERE sandboxes.room_id = excluded.room_id",
-            params![id, room_id, spawned_by, tier, instance_type, state, snapshot_id, endpoint_url, now_str],
+             WHERE sandboxes.room_id = excluded.room_id
+               AND (?10 = 0 OR sandboxes.spawned_by = excluded.spawned_by)",
+            params![id, room_id, spawned_by, tier, instance_type, state, snapshot_id, endpoint_url, now_str, owner_only],
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
         if written == 0 {
             return Err(RelayError::Unauthorized(format!(
-                "sandbox '{id}' belongs to another project"
+                "sandbox '{id}' belongs to another agent or project"
             )));
         }
 

@@ -140,7 +140,8 @@ impl RelayStore {
         self.message_history_visible_to(room_id, None, limit)
     }
 
-    /// Room history. With an agent, only broadcasts and the messages that agent sent or received.
+    /// Room history. With an agent, only broadcasts and the messages that agent sent or received. An
+    /// empty agent is nobody yet: it reads broadcasts, not the messages stored with an empty name.
     pub fn message_history_visible_to(
         &self,
         room_id: &str,
@@ -154,7 +155,8 @@ impl RelayStore {
                         summary, body, reply_to, cloud_json, created_at
                  FROM messages
                  WHERE room_id = ?1
-                   AND (?3 IS NULL OR kind = 'broadcast' OR from_agent = ?3 OR to_target = ?3)
+                   AND (?3 IS NULL OR kind = 'broadcast'
+                        OR (?3 <> '' AND (from_agent = ?3 OR to_target = ?3)))
                  ORDER BY cursor DESC LIMIT ?2",
             )
             .map_err(|e| RelayError::Storage(e.to_string()))?;
@@ -310,6 +312,17 @@ impl RelayStore {
         responder: &str,
         accept: bool,
     ) -> Result<Handoff> {
+        self.answer_handoff(handoff_id, responder, accept, false)
+    }
+
+    /// With `project_only`, accepting moves project claims and leaves machine-wide claims where they are.
+    pub fn answer_handoff(
+        &self,
+        handoff_id: &str,
+        responder: &str,
+        accept: bool,
+        project_only: bool,
+    ) -> Result<Handoff> {
         let mut conn = self.writer.lock();
         let tx = conn
             .transaction()
@@ -364,8 +377,9 @@ impl RelayStore {
                 tx.execute(
                     "UPDATE claims
                      SET agent_id = ?1, transferred_from = ?2, transferred_at = ?3
-                     WHERE room_id = ?4 AND resource = ?5 AND agent_id = ?2",
-                    params![to_agent, from_agent, now_str, room_id, res],
+                     WHERE room_id = ?4 AND resource = ?5 AND agent_id = ?2
+                       AND (?6 = 0 OR scope = 'project')",
+                    params![to_agent, from_agent, now_str, room_id, res, project_only],
                 )
                 .map_err(|e| RelayError::Storage(e.to_string()))?;
             }
@@ -598,7 +612,7 @@ impl RelayStore {
         agent_id: Option<&str>,
         ttl_hours: i64,
     ) -> Result<IssuedToken> {
-        // The gate gives a role it does not know the rights of a collaborator, so a misspelt one is refused here.
+        // The gate lets a role it does not know only read, so a misspelt one is refused here.
         if !REMOTE_TOKEN_ROLES.contains(&role) {
             return Err(RelayError::InvalidInput(format!(
                 "role must be one of {}",
@@ -735,6 +749,17 @@ impl RelayStore {
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
         Ok(())
+    }
+
+    /// Fleet settings without the entries that describe other projects (their paths and Git origins).
+    pub fn fleet_settings_of_room(&self, room_id: &str) -> Result<Value> {
+        let mut settings = self.get_fleet_settings()?;
+        if let Some(map) = settings.as_object_mut() {
+            map.retain(|key, value| {
+                !key.starts_with("remote_room:") || value["roomId"].as_str() == Some(room_id)
+            });
+        }
+        Ok(settings)
     }
 
     pub fn get_fleet_settings(&self) -> Result<Value> {

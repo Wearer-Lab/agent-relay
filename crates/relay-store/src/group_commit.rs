@@ -220,7 +220,7 @@ impl RelayStore {
 
         {
             let mut lookup_dup = match tx.prepare_cached(
-                "SELECT cursor, body, summary, reply_to, cloud_json, room_id, from_agent, to_target FROM messages WHERE message_id = ?1",
+                "SELECT cursor, body, summary, reply_to, cloud_json, room_id, from_agent, to_target, kind, created_at FROM messages WHERE message_id = ?1",
             ) {
                 Ok(s) => s,
                 Err(e) => {
@@ -363,7 +363,7 @@ impl RelayStore {
                         if req.message_id.is_some() {
                             if let Ok(Some((
                                 (cursor, body, summary, reply_to, cloud_str),
-                                (room, from, to_target),
+                                (room, from, to_target, kind, created_at),
                             ))) = lookup_dup
                                 .query_row(params![mid], |r| {
                                     Ok((
@@ -378,6 +378,8 @@ impl RelayStore {
                                             r.get::<_, String>(5)?,
                                             r.get::<_, String>(6)?,
                                             r.get::<_, String>(7)?,
+                                            r.get::<_, String>(8)?,
+                                            r.get::<_, String>(9)?,
                                         ),
                                     ))
                                 })
@@ -396,13 +398,17 @@ impl RelayStore {
                                     message_id: mid,
                                     from_agent: from,
                                     to_target,
-                                    kind: MessageKind::Direct,
+                                    kind: if kind == "broadcast" {
+                                        MessageKind::Broadcast
+                                    } else {
+                                        MessageKind::Direct
+                                    },
                                     summary,
                                     body,
                                     reply_to,
                                     cloud_json: cloud_str
                                         .and_then(|s| serde_json::from_str(&s).ok()),
-                                    created_at: now,
+                                    created_at: crate::parse_dt(&created_at),
                                 })));
                                 continue;
                             }

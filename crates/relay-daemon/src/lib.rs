@@ -415,6 +415,8 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
         Ok(r) => r,
         Err(e) => return err_resp(e.code(), &e.to_string()),
     };
+    // Only the gate of the remote gateway says who may see the answer.
+    let remote = req.visible_to.is_some();
 
     match req.op.as_str() {
         "register" => {
@@ -940,7 +942,7 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
             let Some(accept) = req.params.get("accept").and_then(Value::as_bool) else {
                 return err_resp("INVALID_INPUT", "accept must be true or false");
             };
-            match state.store.respond_handoff(id, responder, accept) {
+            match state.store.answer_handoff(id, responder, accept, remote) {
                 Ok(h) => ok_resp(json!(h)),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
@@ -1297,7 +1299,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
-        "fleet_settings_get" => match state.store.get_fleet_settings() {
+        "fleet_settings_get" => match if remote {
+            state.store.fleet_settings_of_room(&room.id)
+        } else {
+            state.store.get_fleet_settings()
+        } {
             Ok(settings) => ok_resp(json!({ "settings": settings })),
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
@@ -1329,7 +1335,7 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 .unwrap_or("running");
             let snapshot_id = req.params.get("snapshotId").and_then(Value::as_str);
             let endpoint_url = req.params.get("endpointUrl").and_then(Value::as_str);
-            match state.store.upsert_sandbox(
+            match state.store.write_sandbox(
                 id,
                 &room.id,
                 by,
@@ -1338,6 +1344,7 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 sbx_state,
                 snapshot_id,
                 endpoint_url,
+                remote,
             ) {
                 Ok(rec) => {
                     state.publish(
@@ -2145,7 +2152,9 @@ fn authorize_remote(
 
     if !(token.role == "fleet" && FLEET_REMOTE_OPS.contains(&req.op.as_str())) {
         validate_remote_op(&req.op, &req.params)?;
-        if token.role == "observer" && !REMOTE_READ_OPS.contains(&req.op.as_str()) {
+        // Only these roles write. An older token may carry a name that is no role at all, and it only reads.
+        let may_write = matches!(token.role.as_str(), "collaborator" | "fleet");
+        if !may_write && !REMOTE_READ_OPS.contains(&req.op.as_str()) {
             return Err(RemoteDenial::new(
                 StatusCode::FORBIDDEN,
                 "UNAUTHORIZED",
@@ -2162,21 +2171,6 @@ fn authorize_remote(
             token.agent_id = Some(agent);
         }
         impose_remote_identity(&req.op, &mut req.params, token.agent_id.as_deref())?;
-        // A sandbox is also looked up by its id, and only the agent that started it may change it.
-        if req.op == "sandbox_upsert" {
-            let id = req.params.get("id").and_then(Value::as_str).unwrap_or("");
-            let rows = state.store.list_sandboxes(&token.room_id)?;
-            if id.is_empty()
-                || rows
-                    .iter()
-                    .any(|s| s.id == id && Some(&s.spawned_by) != token.agent_id.as_ref())
-            {
-                return Err(relay_core::RelayError::Unauthorized(format!(
-                    "sandbox '{id}' was started by another agent"
-                ))
-                .into());
-            }
-        }
         // Handoffs are looked up by id alone, so check the id belongs to this room.
         if req.op == "handoff_respond" {
             let id = req.params.get("id").and_then(Value::as_str).unwrap_or("");
@@ -3022,6 +3016,159 @@ mod tests {
         .await;
         assert!(r.ok);
         assert_eq!(r.result.unwrap()["message"]["body"], "via group commit");
+    }
+
+    #[tokio::test]
+    async fn a_token_cannot_reach_what_belongs_to_another_agent_or_project() {
+        let dir = tempdir().unwrap();
+        let store = RelayStore::open(dir.path().join("reach.db")).unwrap();
+        let room = store.ensure_room("/work/a", None).unwrap();
+        let other = store.ensure_room("/work/b", None).unwrap();
+        let state = DaemonState::new(store.clone());
+        let issue = |role: &str, agent: Option<&str>| {
+            store
+                .issue_remote_token(&room.id, role, None, agent, 1)
+                .unwrap()
+                .token
+        };
+        macro_rules! remote {
+            ($token:expr, $op:expr, $params:expr) => {{
+                let mut req = RpcRequest {
+                    visible_to: None,
+                    op: $op.into(),
+                    project: None,
+                    params: $params,
+                };
+                match authorize_remote(&state, $token, &mut req) {
+                    Ok(token) => json!(dispatch_remote(&state, req, &token).await),
+                    Err(_) => json!({ "ok": false }),
+                }
+            }};
+        }
+        macro_rules! local {
+            ($op:expr, $params:expr) => {{
+                let req = RpcRequest {
+                    visible_to: None,
+                    op: $op.into(),
+                    project: Some("/work/a".into()),
+                    params: $params,
+                };
+                let answer = json!(dispatch_rpc_async(&state, req).await);
+                assert_eq!(answer["ok"], true, "{answer}");
+                answer
+            }};
+        }
+
+        // A name that only started a sandbox, was offered work or asked the person is a used name.
+        local!(
+            "sandbox_upsert",
+            json!({ "id": "s1", "spawnedBy": "helper" })
+        );
+        local!(
+            "handoff_request",
+            json!({ "from": "cap", "to": "waiting", "resources": ["x"] })
+        );
+        for name in ["helper", "waiting"] {
+            let fresh = issue("collaborator", None);
+            let taken = remote!(&fresh, "register", json!({ "agentId": name }));
+            assert_eq!(taken["ok"], false, "{name}");
+        }
+
+        // One sandbox id has one owner, also when two agents name it for the first time together.
+        let (a, b) = (
+            issue("collaborator", Some("cloud-a")),
+            issue("collaborator", Some("cloud-b")),
+        );
+        let sandbox = |url: &str| json!({ "id": "s2", "endpointUrl": url });
+        assert_eq!(
+            remote!(&a, "sandbox_upsert", sandbox("https://a"))["ok"],
+            true
+        );
+        assert_eq!(
+            remote!(&b, "sandbox_upsert", sandbox("https://b"))["ok"],
+            false
+        );
+        assert_eq!(
+            remote!(&a, "sandbox_upsert", sandbox("https://a2"))["ok"],
+            true
+        );
+        let taken = store.write_sandbox(
+            "s2",
+            &room.id,
+            "cloud-b",
+            "t",
+            "i",
+            "running",
+            None,
+            Some("https://b"),
+            true,
+        );
+        assert!(taken.is_err(), "the write itself keeps the owner");
+
+        // Another project's path stays unknown to a second machine of this project.
+        for (alias, id, path) in [("a", &room.id, "/work/a"), ("b", &other.id, "/work/b")] {
+            store
+                .set_fleet_setting(
+                    &format!("remote_room:{alias}"),
+                    &json!({ "alias": alias, "path": path, "roomId": id }),
+                )
+                .unwrap();
+        }
+        let fleet = issue("fleet", None);
+        let seen = remote!(&fleet, "fleet_settings_get", json!({}));
+        assert!(seen["result"]["settings"]["remote_room:a"].is_object());
+        assert!(!seen.to_string().contains("/work/b"), "{seen}");
+        assert_eq!(
+            local!("fleet_settings_get", json!({}))["result"]["settings"]["remote_room:b"]["path"],
+            "/work/b"
+        );
+
+        // A direct message stored with an empty name is not addressed to a token without an agent.
+        local!(
+            "send",
+            json!({ "from": "alice", "to": "", "body": "private words" })
+        );
+        local!(
+            "send",
+            json!({ "from": "alice", "to": "*", "body": "for everyone" })
+        );
+        let read = remote!(&issue("observer", None), "history", json!({})).to_string();
+        assert!(read.contains("for everyone") && !read.contains("private words"));
+
+        // Accepting work over the gateway moves the project claim and leaves the machine-wide one.
+        for scope in ["project", "machine"] {
+            local!(
+                "claim",
+                json!({ "agentId": "cap", "resource": "src", "scope": scope })
+            );
+        }
+        let offer = local!(
+            "handoff_request",
+            json!({ "from": "cap", "to": "cloud-a", "resources": ["src"] })
+        );
+        let id = offer["result"]["id"].as_str().unwrap().to_string();
+        let answer = json!({ "id": id, "accept": true });
+        assert_eq!(remote!(&a, "handoff_respond", answer)["ok"], true);
+        let owners: Vec<(String, String)> = store
+            .list_claims(&room.id)
+            .unwrap()
+            .iter()
+            .filter(|c| c.resource == "src")
+            .map(|c| {
+                (
+                    json!(c.scope).as_str().unwrap().to_lowercase(),
+                    c.agent_id.clone(),
+                )
+            })
+            .collect();
+        assert!(
+            owners.contains(&("project".into(), "cloud-a".into())),
+            "{owners:?}"
+        );
+        assert!(
+            owners.contains(&("machine".into(), "cap".into())),
+            "{owners:?}"
+        );
     }
 
     #[tokio::test]

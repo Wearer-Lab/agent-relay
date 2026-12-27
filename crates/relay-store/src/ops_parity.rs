@@ -695,7 +695,12 @@ impl RelayStore {
                      OR EXISTS(SELECT 1 FROM messages WHERE room_id = ?1 AND (from_agent = ?2 OR to_target = ?2))
                      OR EXISTS(SELECT 1 FROM deliveries WHERE room_id = ?1 AND agent_id = ?2)
                      OR EXISTS(SELECT 1 FROM claims WHERE room_id = ?1 AND agent_id = ?2)
-                     OR EXISTS(SELECT 1 FROM remote_tokens WHERE room_id = ?1 AND agent_id = ?2)",
+                     OR EXISTS(SELECT 1 FROM remote_tokens WHERE room_id = ?1 AND agent_id = ?2)
+                     OR EXISTS(SELECT 1 FROM sandboxes WHERE room_id = ?1 AND spawned_by = ?2)
+                     OR EXISTS(SELECT 1 FROM handoffs WHERE room_id = ?1 AND (from_agent = ?2 OR to_agent = ?2))
+                     OR EXISTS(SELECT 1 FROM work_items WHERE room_id = ?1 AND owner = ?2)
+                     OR EXISTS(SELECT 1 FROM human_inbox WHERE room_id = ?1 AND from_agent = ?2)
+                     OR EXISTS(SELECT 1 FROM bulletin_acks WHERE room_id = ?1 AND agent_id = ?2)",
                 params![room_id, agent_id],
                 |r| r.get(0),
             )
