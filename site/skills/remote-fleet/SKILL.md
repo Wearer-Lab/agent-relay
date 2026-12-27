@@ -48,7 +48,7 @@ agent-relay daemon --http 127.0.0.1:47820 --control
 
 # On each secondary dev machine over Tailscale:
 # On the primary: agent-relay token-issue --role fleet --ttl-hours 720
-agent-relay node-join --leader ws://<leader-tailscale-host>:47820/remote/ws --token <fleet-token>
+agent-relay --token <fleet-token> node-join ws://<leader-tailscale-host>:47820/remote/ws
 ```
 
 ## 3. Embedded Dashboard & Mobile PWA Command Center (`/pwa`)

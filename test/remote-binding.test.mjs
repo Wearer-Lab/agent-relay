@@ -51,7 +51,7 @@ test('a key issued for an agent acts only as that agent', {skip: SKIP_NO_BIN}, a
   await d.rpc('send', {from: 'local-1', to: 'local-2', body: 'between us'});
   await d.rpc('send', {from: 'local-1', to: 'cloud-1', body: 'to you'});
   await d.rpc('send', {from: 'local-1', to: '*', body: 'to everyone'});
-  const history = await call('history', {visibleTo: 'local-2'});
+  const history = await call('history', {visibleTo: 'local-2', visible_to: 'local-2'});
   assert.deepEqual(history.data.result.messages.map(m => m.body).sort(), ['hello', 'to everyone', 'to you']);
 });
 
@@ -84,6 +84,18 @@ test('a key without an agent can only read until it registers, and cannot take a
   assert.match(taken.data.error.message, /IDENTITY_TAKEOVER/);
   assert.equal((await call('register', {agentId: 'cloud-1'})).status, 200);
   assert.equal((await call('send', {from: 'cloud-1', to: '*', body: 'x'})).status, 200);
+});
+
+test('a handoff is answered once, by its recipient, with a clear yes or no', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t);
+  await d.rpc('register', {agentId: 'local-1', runner: 'test'});
+  const call = caller(d, d.cliJson(['token-issue', '--agent', 'cloud-1']).token);
+  await call('register', {runner: 'claude'});
+  await d.rpc('claim', {agentId: 'local-1', resource: 'src/a.js'});
+  const {id} = await d.rpc('handoff_request', {from: 'local-1', to: 'cloud-1', resources: ['src/a.js']});
+  assert.deepEqual((await call('handoff_list')).data.result.handoffs.map(h => h.id), [id]);
+  assert.equal((await call('handoff_respond', {id, accept: 'true'})).data.ok, false);
+  assert.equal((await call('handoff_respond', {id, accept: true})).data.result.state, 'accepted');
 });
 
 test('an observer key reads and never writes', {skip: SKIP_NO_BIN}, async t => {

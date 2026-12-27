@@ -240,6 +240,9 @@ pub struct RpcRequest {
     pub project: Option<String>,
     #[serde(default)]
     pub params: Value,
+    /// Set by the remote gateway only, never read from a request: whose messages `history` shows.
+    #[serde(skip)]
+    pub visible_to: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -682,11 +685,9 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 .get("limit")
                 .and_then(Value::as_i64)
                 .unwrap_or(50);
-            // Set by the remote gateway, so a cloud agent reads its own conversations and the broadcasts.
-            let visible_to = req.params.get("visibleTo").and_then(Value::as_str);
             match state
                 .store
-                .message_history_visible_to(&room.id, visible_to, limit)
+                .message_history_visible_to(&room.id, req.visible_to.as_deref(), limit)
             {
                 Ok(msgs) => ok_resp(json!({ "messages": msgs })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
@@ -930,16 +931,19 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 .get("responder")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let accept = req
-                .params
-                .get("accept")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            // An answer is final, so an unreadable one must not count as a rejection.
+            let Some(accept) = req.params.get("accept").and_then(Value::as_bool) else {
+                return err_resp("INVALID_INPUT", "accept must be true or false");
+            };
             match state.store.respond_handoff(id, responder, accept) {
                 Ok(h) => ok_resp(json!(h)),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
+        "handoff_list" => match state.store.list_handoffs(&room.id) {
+            Ok(handoffs) => ok_resp(json!({ "handoffs": handoffs })),
+            Err(e) => err_resp(e.code(), &e.to_string()),
+        },
         "handoff_cancel_orphan" => match state.store.cancel_orphan_handoffs(&room.id) {
             Ok(n) => ok_resp(json!({ "cancelled": n })),
             Err(e) => err_resp(e.code(), &e.to_string()),
@@ -2170,11 +2174,9 @@ fn authorize_remote(
             "cloud".into(),
             json!({ "via": "remote-gateway", "role": token.role }),
         );
-        obj.insert(
-            "visibleTo".into(),
-            json!(token.agent_id.as_deref().unwrap_or("")),
-        );
     }
+    // Nobody yet means nobody's direct messages, not everybody's.
+    req.visible_to = Some(token.agent_id.clone().unwrap_or_default());
     Ok(token)
 }
 
@@ -2228,6 +2230,7 @@ async fn control_respond_human(
     let resp = dispatch_rpc_async(
         &state,
         RpcRequest {
+            visible_to: None,
             op: "respond_human".into(),
             project: None,
             params,
@@ -2256,6 +2259,7 @@ async fn control_nudge(
         .and_then(Value::as_str)
         .unwrap_or("Human nudge from Command Center");
     let resp = dispatch_rpc_async(&state, RpcRequest {
+        visible_to: None,
         op: "send".into(),
         project: params.get("project").and_then(Value::as_str).map(ToString::to_string),
         params: json!({ "from": "human-control", "to": to, "body": body, "summary": "control-nudge" }),
@@ -2345,26 +2349,61 @@ async fn remote_ws_handler(
     Query(q): Query<ProjectQuery>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if !state.verify_cf_access(&headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     let bearer = bearer_token(&headers).to_string();
     let Some(token) = state.store.verify_remote_token(&bearer).ok().flatten() else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    // Another machine of the fleet dials this daemon directly, not through Cloudflare.
+    if token.role != "fleet" && !state.verify_cf_access(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     if let Err(denial) = check_token_project(&token, q.project.as_deref()) {
         return (denial.status, Json(denial.body)).into_response();
     }
-    let hash = sha256_hex(bearer.as_bytes());
-    let mut count = state.active_ws_per_token.entry(hash).or_insert(0);
-    if *count >= 4 {
+    let Some(slot) = WsSlot::take(&state, &bearer) else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
-    *count += 1;
-    drop(count);
+    };
     let project = token.project_path.clone();
     let remote = RemoteSocket { bearer, token };
-    ws.on_upgrade(move |socket| handle_ws(socket, state, project, Some(remote)))
+    ws.on_upgrade(move |socket| async move {
+        handle_ws(socket, state, project, Some(remote)).await;
+        drop(slot);
+    })
+}
+
+/// One of the four connections a token may hold. Dropping it gives the place back, also when the
+/// upgrade fails or the connection ends early.
+struct WsSlot {
+    counts: Arc<DashMap<String, usize>>,
+    token_hash: String,
+}
+
+impl WsSlot {
+    fn take(state: &DaemonState, bearer: &str) -> Option<Self> {
+        let token_hash = sha256_hex(bearer.as_bytes());
+        let mut count = state
+            .active_ws_per_token
+            .entry(token_hash.clone())
+            .or_insert(0);
+        if *count >= 4 {
+            return None;
+        }
+        *count += 1;
+        Some(Self {
+            counts: state.active_ws_per_token.clone(),
+            token_hash,
+        })
+    }
+}
+
+impl Drop for WsSlot {
+    fn drop(&mut self) {
+        if let Some(mut count) = self.counts.get_mut(&self.token_hash) {
+            *count = count.saturating_sub(1);
+        }
+        self.counts
+            .remove_if(&self.token_hash, |_, count| *count == 0);
+    }
 }
 
 /// A WebSocket opened with a remote token.
@@ -2405,18 +2444,27 @@ async fn handle_ws(
     let (resp_tx, mut resp_rx) = tokio::sync::mpsc::channel::<String>(64);
 
     // Fleet events cover every room on this machine, so a token for one room does not get them.
-    let sees_fleet = remote.as_ref().map_or(true, |r| r.token.role == "fleet");
+    let sees_fleet = !matches!(&remote, Some(r) if r.token.role != "fleet");
     let events_state = state.clone();
     let events_remote = remote.clone();
     let mut send_task = tokio::spawn(async move {
         loop {
             let text = tokio::select! {
-                Ok(evt) = rx.recv() => event_text(&events_state, events_remote.as_ref(), &evt),
-                Ok(evt) = fleet_rx.recv(), if sees_fleet => {
-                    event_text(&events_state, events_remote.as_ref(), &evt)
-                }
-                Some(direct) = resp_rx.recv() => Some(direct),
-                else => break,
+                evt = rx.recv() => match evt {
+                    Ok(evt) => event_text(&events_state, events_remote.as_ref(), &evt),
+                    // A slow reader missed events. The room keeps them, so go on with the next one.
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                evt = fleet_rx.recv(), if sees_fleet => match evt {
+                    Ok(evt) => event_text(&events_state, events_remote.as_ref(), &evt),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                direct = resp_rx.recv() => match direct {
+                    Some(direct) => Some(direct),
+                    None => break,
+                },
             };
             let Some(text) = text else { break };
             if sender.send(WsMessage::Text(text)).await.is_err() {
@@ -2457,12 +2505,6 @@ async fn handle_ws(
         }
     }
     send_task.abort();
-    if let Some(remote) = remote {
-        let hash = sha256_hex(remote.bearer.as_bytes());
-        if let Some(mut c) = state.active_ws_per_token.get_mut(&hash) {
-            *c = c.saturating_sub(1);
-        }
-    }
 }
 
 pub fn build_router(state: DaemonState) -> Router {
@@ -2821,6 +2863,7 @@ mod tests {
         let r1 = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "register".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({"agentId": "captain", "role": "captain"}),
@@ -2831,6 +2874,7 @@ mod tests {
         let r2 = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "sandbox_upsert".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({"id": "sbx-1", "spawnedBy": "captain", "tier": "cloudflare-container", "instanceType": "standard-2", "state": "running"}),
@@ -2841,6 +2885,7 @@ mod tests {
         let r3 = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "sandbox_list".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({}),
@@ -2853,6 +2898,7 @@ mod tests {
         let att = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "attach".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({"filename": "spec.txt", "contentText": "hello attachment"}),
@@ -2863,6 +2909,7 @@ mod tests {
         let fetched = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "fetch".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({"sha256": sha}),
@@ -2874,6 +2921,7 @@ mod tests {
         let audit = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "auditAttachments".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({}),
@@ -2897,6 +2945,7 @@ mod tests {
         let r = dispatch_rpc_async(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "send".into(),
                 project: Some("/tmp/gc-d".into()),
                 params: json!({"from": "cap", "to": "w1", "body": "via group commit"}),
@@ -2919,6 +2968,7 @@ mod tests {
             .unwrap()
             .token;
         let state = DaemonState::new(store.clone());
+        let gate = state.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, build_router(state)).await });
@@ -2956,6 +3006,16 @@ mod tests {
         );
         let sent = ask!("send", json!({ "to": "cloud-2", "body": "hello" }));
         assert_eq!(sent["result"]["message"]["from_agent"], "cloud-1");
+
+        assert_eq!(ask!("handoff_list", json!({}))["ok"], true);
+
+        // A token holds four connections, and one that ends or never opens gives its place back.
+        let taken: Vec<_> = (0..3)
+            .map(|_| WsSlot::take(&gate, &token).unwrap())
+            .collect();
+        assert!(open("").await.is_err());
+        drop(taken);
+        assert!(open("").await.is_ok());
 
         // Revoking the token ends the connection, not only the next call.
         let prefix = sha256_hex(token.as_bytes());

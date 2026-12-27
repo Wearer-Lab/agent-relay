@@ -820,7 +820,9 @@ pub fn execute_tool(
         "relay_handoff_respond" => {
             let id = args.get("id").and_then(Value::as_str).unwrap_or("");
             let resp = args.get("responder").and_then(Value::as_str).unwrap_or("");
-            let accept = args.get("accept").and_then(Value::as_bool).unwrap_or(false);
+            let Some(accept) = args.get("accept").and_then(Value::as_bool) else {
+                return json!({ "ok": false, "error": "accept must be true or false" });
+            };
             match store.respond_handoff(id, resp, accept) {
                 Ok(h) => json!({ "ok": true, "handoff": h }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),

@@ -9,6 +9,7 @@ All notable changes to `@wearer-haitch/agent-relay` are recorded here. The forma
 - **A remote token works for one room and one agent, and expires**: The v2 gateway verified a token and then trusted the project and the agent name in the request, so a token could read or write another room and send as another agent. Tokens never expired. Every call on `/remote/rpc` and `/remote/ws` now passes one gate that takes the room and the agent from the token, and refuses any other. `/remote/ws` had no operation allowlist and now has the same one. Tokens expire after 24 hours unless `--ttl-hours` says otherwise. Tokens issued by 2.1.1 or earlier have no expiry stored and keep working until you run `agent-relay remote revoke`.
 - A token without an agent can only read until it registers. Its first registration cannot take the name of a local agent or of another working token.
 - An `observer` token can only read. Remote claims cannot be machine-wide, and `--force` is refused on every remote operation.
+- `handoff_list` answers over the gateway. A dropped WebSocket upgrade gives its place back, a slow reader keeps receiving events, and a handoff answer that is neither `true` nor `false` is refused instead of counting as a rejection.
 - Remote `history` returns broadcasts and the agent's own messages. Work items, sandboxes and handoffs of another room can no longer be changed by id.
 
 ### Added

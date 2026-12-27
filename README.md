@@ -336,7 +336,7 @@ See [registry hygiene](docs/registry.md), [branch ownership](docs/branches.md), 
 
 Agent Relay v2 compiles the SQLite WAL store, push-first UDS / Windows Named Pipe daemon, embedded 6-view Dashboard, `/pwa` Command Center (with real P-256 ES256 VAPID + RFC 8291 AES-128-GCM Web Push), Remote Gateway, Peer-Leader Fleet (`node-join`), 46-tool stdio MCP server, and CLI into a single **8.4 MB** static Rust binary (`target/release/agent-relay`).
 
-- **Peer-Leader Fleet (`node-join`)**: Connect secondary dev machines over Tailscale or LAN to a leader daemon (`agent-relay node-join --leader ws://... --token ...`) with outbound WebSocket sync of `fleet_settings`.
+- **Peer-Leader Fleet (`node-join`)**: Connect secondary dev machines over Tailscale or LAN to a leader daemon (`agent-relay --token ... node-join ws://...`) with outbound WebSocket sync of `fleet_settings`.
 - **Cloudflare Team Cloud & Sandboxes**: Cloudflare Workers + `RoomDO` Durable Objects SQLite + WebSocket Hibernation (`worker/room-do.mjs`, `worker/team-worker.mjs`, `wrangler.team.jsonc`), signed Slack/webhook notifications with retry backoff, local Docker/SSH sandbox execution, and opt-in Blaxel/Fly.io Sprites provider adapters. Lifo, Unkernel and Cloudflare Containers adapters are experimental/planned in v2.1.1 (optional runtimes/bindings not bundled), as is `worker/outbound-proxy.mjs` egress injection.
 - **Verified Benchmarks (Apple Silicon macOS, release build, 1,400 agents / 9,000 seeded messages)**:
   - **Group-commit burst (2,000 concurrent sends)**: **73,809.5 ops/s**, p50 **10.357 ms**, p99 **25.978 ms**.

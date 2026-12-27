@@ -143,6 +143,11 @@ pub fn scrub_paths(value: &mut Value, project_root: &str) {
         return;
     }
     let posix_root = project_root.replace('\\', "/");
+    let posix_root = posix_root.trim_end_matches('/').to_string();
+    // A project named by a bare word is no path: replacing it would cut words out of messages.
+    if !posix_root.contains('/') {
+        return;
+    }
     let win_root = posix_root.replace('/', "\\");
     scrub_inner(value, &posix_root, &win_root);
 }
@@ -233,5 +238,8 @@ mod tests {
         let mut v = json!({ "path": "/Users/dev/project/src/lib.rs" });
         scrub_paths(&mut v, "/Users/dev/project");
         assert_eq!(v["path"], "./src/lib.rs");
+        let mut text = json!({ "body": "happy" });
+        scrub_paths(&mut text, "app");
+        assert_eq!(text["body"], "happy");
     }
 }

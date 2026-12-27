@@ -85,7 +85,7 @@ Secondary machines on your Tailscale tailnet or LAN can join your primary daemon
 
 ```sh
 # On the primary: agent-relay token-issue --role fleet --ttl-hours 720
-agent-relay node-join --leader ws://<leader-host>:47820/remote/ws --token <fleet-token>
+agent-relay --token <fleet-token> node-join ws://<leader-host>:47820/remote/ws
 ```
 
 ---
