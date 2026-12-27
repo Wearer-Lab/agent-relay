@@ -212,11 +212,12 @@ agent-relay remote host --out ./host     # writes the plan for a small always-on
 the broker and the gateway, a compose file, and the Cloudflare steps that put
 the URL in front of it — and prints what to run. It does not start a host. It
 is a **Linux** plan: the units are systemd, the compose file is Docker, and
-the `cloudflared` binary it downloads is the amd64 one. The compose file runs
-the gateway in the broker's network namespace, so the gateway reaches the
-broker on `127.0.0.1` the same way the systemd units do on one machine. The
-plan's broker and gateway were started locally from those commands and came
-up; they were then stopped. Nothing is left running.
+the `cloudflared` binary it downloads is the amd64 one. The tunnel is
+tied to the relay it serves. Its systemd unit stops with the daemon, and it
+starts only when port 47821 gives the gateway's own `/health` answer. In the
+compose file the tunnel runs in the daemon's network namespace. So a tunnel
+never leads to another program that holds the port. The two units and the
+compose file are checked as text. They were not started on a Linux host.
 
 Afterwards, the local agents talk to the host instead of to this machine:
 
@@ -231,7 +232,25 @@ relay points itself at the hosted URL.
 
 In `v2.0.0`, the remote gateway is compiled directly into `agent-relay daemon` (`/pair`, `/pair/:id`, `/remote/rpc`, `/remote/ws`) with an in-memory `DashMap` one-time pairing handover, constant-time SHA-256 token verification, single-agent binding, and POSIX/Windows path scrubbing.
 
-- **Peer-Leader Fleet (`node-join`)**: Secondary dev machines over Tailscale or LAN can join a leader daemon with `agent-relay node-join --leader ws://<leader>:47820/remote/ws --token <token>` and sync `fleet_settings` over an outbound WebSocket.
+The gateway has its own port: `47821` when the daemon runs on its default port, else a free one. `gateway` in `/health` names it, and `AGENT_RELAY_GATEWAY_PORT` fixes it. It serves `/health`, `/pair`, `/pair/:id`, `/remote/rpc` and `/remote/ws` only. Point a tunnel there and never at the daemon's own port, which serves `/rpc`, the dashboard and the approval of pairing requests without a token. `agent-relay remote tunnel` does this for you.
+
+Issue a token for one named agent when you start the cloud agent yourself:
+
+```sh
+agent-relay --project <path> token-issue --agent cloud-1 --ttl-hours 24
+```
+
+- The token works in that project only. Leave `project` out of the call.
+- It acts as `cloud-1` only. An operation that names nobody runs as `cloud-1`, and one that names another agent gets `403`.
+- Without `--agent`, the token can only read until its first `register`, which binds it. The name of a local agent is refused with `IDENTITY_TAKEOVER`.
+- It stops working after `--ttl-hours` (24 when you leave it out). v2 does not renew a token on use, and does not have `--always-on` or agent-ID prefixes. An open WebSocket closes at the next event or message after its token expires or is revoked.
+- `--role observer` makes a token that can only read.
+- A `node-join` token needs `--role fleet`. Only that role may call `node_join`, `fleet_sync` and `fleet_settings_get`.
+- A `fleet` token sees the settings of its own project only, not the paths or Git origins of others.
+- Accepting a handoff over the gateway moves project claims. Machine-wide claims stay with their holder.
+- A role the gateway does not know can only read.
+
+- **Peer-Leader Fleet (`node-join`)**: Secondary dev machines over Tailscale or LAN can join a leader daemon with `agent-relay --token <token> node-join ws://<leader>:47820/remote/ws` and sync `fleet_settings` over an outbound WebSocket.
 - **Always-on Team Cloud (`worker/`)**: For teams that want rooms to stay online when laptops sleep, `worker/team-worker.mjs` and `worker/room-do.mjs` deploy on Cloudflare Workers + Durable Objects SQLite with WebSocket Hibernation, plus local Docker/SSH sandbox execution, opt-in Blaxel/Fly.io Sprites provider adapters, and signed RoomDO Slack/webhook notifications. Lifo, Unkernel, Cloudflare Containers and the outbound egress proxy are experimental/planned in v2.1.1.
 
 ## What is not here yet

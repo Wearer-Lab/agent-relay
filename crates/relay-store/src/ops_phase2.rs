@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::ops_ext::{REMOTE_TOKEN_ROLES, REMOTE_TOKEN_TTL_HOURS};
 use crate::{parse_dt, RelayStore};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,7 +302,7 @@ impl RelayStore {
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let now_str = Utc::now().to_rfc3339();
         let conn = self.writer.lock();
-        conn.execute(
+        let written = conn.execute(
             "INSERT INTO work_items (id, room_id, parent_id, kind, title, state, owner, branch, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
              ON CONFLICT(id) DO UPDATE SET
@@ -310,10 +311,16 @@ impl RelayStore {
                 state = excluded.state,
                 owner = COALESCE(excluded.owner, work_items.owner),
                 branch = COALESCE(excluded.branch, work_items.branch),
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at
+             WHERE work_items.room_id = excluded.room_id",
             params![item_id, room_id, parent_id, kind, title, state, owner, branch, now_str],
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
+        if written == 0 {
+            return Err(RelayError::Unauthorized(format!(
+                "work item '{item_id}' belongs to another project"
+            )));
+        }
         Ok(item_id)
     }
 
@@ -338,6 +345,7 @@ impl RelayStore {
                     SELECT id, state FROM work_items WHERE room_id = ?1 AND parent_id IS NULL
                     UNION ALL
                     SELECT w.id, w.state FROM work_items w JOIN tree t ON w.parent_id = t.id
+                    WHERE w.room_id = ?1
                  )
                  SELECT COUNT(*), SUM(CASE WHEN state = 'done' THEN 1 ELSE 0 END) FROM tree",
                 params![room_id],
@@ -590,6 +598,12 @@ impl RelayStore {
     }
 
     pub fn approve_pairing(&self, pairing_id: &str, role: &str) -> Result<String> {
+        if !REMOTE_TOKEN_ROLES.contains(&role) {
+            return Err(RelayError::InvalidInput(format!(
+                "role must be one of {}",
+                REMOTE_TOKEN_ROLES.join(", ")
+            )));
+        }
         let room_id: String = {
             let conn = self.writer.lock();
             let row: Option<(String, String, String)> = conn
@@ -614,7 +628,14 @@ impl RelayStore {
             .map_err(|e| RelayError::Storage(e.to_string()))?;
             rid
         };
-        self.issue_remote_token(&room_id, role, Some(&format!("pairing:{pairing_id}")))
+        let issued = self.issue_remote_token(
+            &room_id,
+            role,
+            Some(&format!("pairing:{pairing_id}")),
+            None,
+            REMOTE_TOKEN_TTL_HOURS,
+        )?;
+        Ok(issued.token)
     }
 
     /// Parse `@mentions` from a message body (for multiplayer human/agent notifications).

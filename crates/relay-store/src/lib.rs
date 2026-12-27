@@ -38,6 +38,35 @@ pub struct RelayStore {
     read_idx: Arc<AtomicUsize>,
 }
 
+/// Refuses a claim on a resource that overlaps one another agent holds.
+pub(crate) fn refuse_claim_overlap(
+    conn: &rusqlite::Connection,
+    room_id: &str,
+    scope: ClaimScope,
+    resource: &str,
+    agent_id: &str,
+) -> Result<()> {
+    let storage = |e: rusqlite::Error| RelayError::Storage(e.to_string());
+    let mut stmt = conn
+        .prepare_cached("SELECT resource, agent_id FROM claims WHERE room_id = ?1 AND scope = ?2")
+        .map_err(storage)?;
+    let existing = stmt
+        .query_map(params![room_id, scope.as_str()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(storage)?;
+    for row in existing {
+        let (held, holder) = row.map_err(storage)?;
+        if holder != agent_id && resources_overlap(resource, &held) {
+            return Err(RelayError::ClaimConflict {
+                resource: held,
+                holder,
+            });
+        }
+    }
+    Ok(())
+}
+
 impl RelayStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_readers(path, READ_POOL_SIZE)
@@ -342,6 +371,12 @@ impl RelayStore {
                 .optional()
                 .map_err(|e| RelayError::Storage(e.to_string()))?
             {
+                // The same sender sending again gets its message back. Anyone else learns nothing about it.
+                if existing.room_id != room_id || existing.from_agent != from_agent {
+                    return Err(RelayError::InvalidInput(
+                        "this message id is already used".into(),
+                    ));
+                }
                 return Ok(existing);
             }
         }
@@ -572,27 +607,7 @@ impl RelayStore {
             .transaction()
             .map_err(|e| RelayError::Storage(e.to_string()))?;
 
-        {
-            let mut stmt = tx
-                .prepare_cached(
-                    "SELECT resource, agent_id FROM claims WHERE room_id = ?1 AND scope = ?2",
-                )
-                .map_err(|e| RelayError::Storage(e.to_string()))?;
-            let existing = stmt
-                .query_map(params![room_id, scope.as_str()], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|e| RelayError::Storage(e.to_string()))?;
-            for row in existing {
-                let (other_res, holder) = row.map_err(|e| RelayError::Storage(e.to_string()))?;
-                if holder != agent_id && resources_overlap(&norm, &other_res) {
-                    return Err(RelayError::ClaimConflict {
-                        resource: other_res,
-                        holder,
-                    });
-                }
-            }
-        }
+        refuse_claim_overlap(&tx, room_id, scope, &norm, agent_id)?;
 
         let id = Uuid::new_v4().to_string();
         let now = Utc::now();
@@ -718,20 +733,55 @@ impl RelayStore {
         snapshot_id: Option<&str>,
         endpoint_url: Option<&str>,
     ) -> Result<SandboxRecord> {
+        self.write_sandbox(
+            id,
+            room_id,
+            spawned_by,
+            tier,
+            instance_type,
+            state,
+            snapshot_id,
+            endpoint_url,
+            false,
+        )
+    }
+
+    /// With `owner_only`, a sandbox that another agent started stays as it is. The rule is part of the
+    /// write, so two first calls with one id cannot both pass it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_sandbox(
+        &self,
+        id: &str,
+        room_id: &str,
+        spawned_by: &str,
+        tier: &str,
+        instance_type: &str,
+        state: &str,
+        snapshot_id: Option<&str>,
+        endpoint_url: Option<&str>,
+        owner_only: bool,
+    ) -> Result<SandboxRecord> {
         let conn = self.writer.lock();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
-        conn.execute(
+        let written = conn.execute(
             "INSERT INTO sandboxes (id, room_id, spawned_by, tier, instance_type, state, snapshot_id, endpoint_url, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
              ON CONFLICT(id) DO UPDATE SET
                 state = excluded.state,
                 snapshot_id = COALESCE(excluded.snapshot_id, sandboxes.snapshot_id),
                 endpoint_url = COALESCE(excluded.endpoint_url, sandboxes.endpoint_url),
-                updated_at = excluded.updated_at",
-            params![id, room_id, spawned_by, tier, instance_type, state, snapshot_id, endpoint_url, now_str],
+                updated_at = excluded.updated_at
+             WHERE sandboxes.room_id = excluded.room_id
+               AND (?10 = 0 OR sandboxes.spawned_by = excluded.spawned_by)",
+            params![id, room_id, spawned_by, tier, instance_type, state, snapshot_id, endpoint_url, now_str, owner_only],
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
+        if written == 0 {
+            return Err(RelayError::Unauthorized(format!(
+                "sandbox '{id}' belongs to another agent or project"
+            )));
+        }
 
         Ok(SandboxRecord {
             id: id.to_string(),

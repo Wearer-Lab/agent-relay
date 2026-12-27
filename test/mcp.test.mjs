@@ -232,7 +232,7 @@ test('MCP --channel pushes notifications/claude/channel over UDS without auto-ac
   await d.rpc('register', {agentId: 'peer', runner: 'test'});
   const mcp = startMcp(t, {dbPath: d.dbPath, udsPath: d.udsPath, project: d.project, extraArgs: ['--channel', '--agent', 'claude-ch']});
   const init = await mcp.request('initialize');
-  assert.equal(init.capabilities.experimental.claudeChannel, true);
+  assert.deepEqual(init.capabilities.experimental['claude/channel'], {});
   await sleep(250);
   const sent = await d.rpc('send', {from: 'peer', to: 'claude-ch', body: 'Channel push works', messageId: 'chan-1'});
   const notification = await mcp.waitForNotification(message => message.method === 'notifications/claude/channel', 5000);

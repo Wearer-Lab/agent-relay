@@ -654,33 +654,67 @@ impl RelayStore {
         Ok(())
     }
 
-    /// Bind a remote bearer token to a single `agent_id` on its first `register` call (threat-model single-agent binding).
+    /// Bind a remote bearer token to a single `agent_id` on its first `register` call.
+    ///
+    /// The first bind may not take over somebody else: an agent that registered on this machine, or
+    /// one that another working token already speaks for.
     pub fn bind_token_agent(&self, raw_token: &str, agent_id: &str) -> Result<()> {
+        let storage = |e: rusqlite::Error| RelayError::Storage(e.to_string());
+        if agent_id.trim().is_empty() {
+            return Err(RelayError::InvalidInput(
+                "register needs an agent id".into(),
+            ));
+        }
         let hash = sha256_hex(raw_token.as_bytes());
         let conn = self.writer.lock();
-        let current: Option<Option<String>> = conn
+        let (room_id, bound): (String, Option<String>) = conn
             .query_row(
-                "SELECT agent_id FROM remote_tokens WHERE token_hash = ?1",
+                "SELECT room_id, agent_id FROM remote_tokens WHERE token_hash = ?1",
                 params![hash],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|e| RelayError::Storage(e.to_string()))?;
-        match current {
-            Some(Some(bound)) if bound != agent_id => {
-                return Err(RelayError::Unauthorized(format!(
+            .map_err(storage)?
+            .ok_or_else(|| RelayError::Unauthorized("unknown remote token".into()))?;
+        if let Some(bound) = bound {
+            return if bound == agent_id {
+                Ok(())
+            } else {
+                Err(RelayError::Unauthorized(format!(
                     "token is bound to agent '{bound}' and cannot impersonate '{agent_id}'"
-                )));
-            }
-            Some(None) => {
-                conn.execute(
-                    "UPDATE remote_tokens SET agent_id = ?1 WHERE token_hash = ?2",
-                    params![agent_id, hash],
-                )
-                .map_err(|e| RelayError::Storage(e.to_string()))?;
-            }
-            _ => {}
+                )))
+            };
         }
+
+        // A name that left any trace in this room belongs to whoever used it, also after its agent row was
+        // pruned or its token stopped working. The owner of the machine hands a used name on with
+        // `token-issue --agent`.
+        let used: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM agents WHERE room_id = ?1 AND agent_id = ?2)
+                     OR EXISTS(SELECT 1 FROM messages WHERE room_id = ?1 AND (from_agent = ?2 OR to_target = ?2))
+                     OR EXISTS(SELECT 1 FROM deliveries WHERE room_id = ?1 AND agent_id = ?2)
+                     OR EXISTS(SELECT 1 FROM claims WHERE room_id = ?1 AND agent_id = ?2)
+                     OR EXISTS(SELECT 1 FROM remote_tokens WHERE room_id = ?1 AND agent_id = ?2)
+                     OR EXISTS(SELECT 1 FROM sandboxes WHERE room_id = ?1 AND spawned_by = ?2)
+                     OR EXISTS(SELECT 1 FROM handoffs WHERE room_id = ?1 AND (from_agent = ?2 OR to_agent = ?2))
+                     OR EXISTS(SELECT 1 FROM work_items WHERE room_id = ?1 AND owner = ?2)
+                     OR EXISTS(SELECT 1 FROM human_inbox WHERE room_id = ?1 AND from_agent = ?2)
+                     OR EXISTS(SELECT 1 FROM bulletin_acks WHERE room_id = ?1 AND agent_id = ?2)",
+                params![room_id, agent_id],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        if used {
+            return Err(RelayError::Unauthorized(format!(
+                "IDENTITY_TAKEOVER: '{agent_id}' is already used in this project. Use another id, or ask for a token issued to it"
+            )));
+        }
+        conn.execute(
+            "UPDATE remote_tokens SET agent_id = ?1 WHERE token_hash = ?2",
+            params![agent_id, hash],
+        )
+        .map_err(storage)?;
         Ok(())
     }
 

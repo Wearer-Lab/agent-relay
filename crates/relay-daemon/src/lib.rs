@@ -22,9 +22,13 @@ use axum::{Json, Router};
 use chrono::Utc;
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
-use relay_core::security::{scrub_paths, validate_remote_op};
+use relay_core::security::{
+    impose_remote_identity, same_project_path, scrub_paths, validate_remote_op, FLEET_REMOTE_OPS,
+    REMOTE_READ_OPS,
+};
 use relay_core::{sha256_hex, AgentRole, ClaimScope, RoomEvent, Urgency};
 use relay_store::group_commit::GroupCommitWriter;
+use relay_store::ops_ext::VerifiedToken;
 use relay_store::RelayStore;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
@@ -47,12 +51,16 @@ struct TokenBucket {
     last_refill: Instant,
 }
 
+const DEFAULT_HTTP_PORT: u16 = 47820;
+
 #[derive(Clone)]
 pub struct DaemonRuntimeInfo {
     pub pid: u32,
     pub portless: bool,
     pub display_origin: String,
     pub loopback: String,
+    /// Where the gateway listens: the only address a tunnel may point at.
+    pub gateway: Option<String>,
     pub hub_status: Option<Arc<hub_bridge::HubBridgeStatus>>,
 }
 
@@ -63,6 +71,7 @@ impl Default for DaemonRuntimeInfo {
             portless: false,
             display_origin: "http://relay.localhost:47820".to_string(),
             loopback: "http://127.0.0.1:47820".to_string(),
+            gateway: None,
             hub_status: None,
         }
     }
@@ -236,6 +245,9 @@ pub struct RpcRequest {
     pub project: Option<String>,
     #[serde(default)]
     pub params: Value,
+    /// Set by the remote gateway only, never read from a request: whose messages `history` shows.
+    #[serde(skip)]
+    pub visible_to: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -403,6 +415,8 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
         Ok(r) => r,
         Err(e) => return err_resp(e.code(), &e.to_string()),
     };
+    // Only the gate of the remote gateway says who may see the answer.
+    let remote = req.visible_to.is_some();
 
     match req.op.as_str() {
         "register" => {
@@ -678,7 +692,10 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 .get("limit")
                 .and_then(Value::as_i64)
                 .unwrap_or(50);
-            match state.store.message_history(&room.id, limit) {
+            match state
+                .store
+                .message_history_visible_to(&room.id, req.visible_to.as_deref(), limit)
+            {
                 Ok(msgs) => ok_resp(json!({ "messages": msgs })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
@@ -921,16 +938,19 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 .get("responder")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let accept = req
-                .params
-                .get("accept")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            match state.store.respond_handoff(id, responder, accept) {
+            // An answer is final, so an unreadable one must not count as a rejection.
+            let Some(accept) = req.params.get("accept").and_then(Value::as_bool) else {
+                return err_resp("INVALID_INPUT", "accept must be true or false");
+            };
+            match state.store.answer_handoff(id, responder, accept, remote) {
                 Ok(h) => ok_resp(json!(h)),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
+        "handoff_list" => match state.store.list_handoffs(&room.id) {
+            Ok(handoffs) => ok_resp(json!({ "handoffs": handoffs })),
+            Err(e) => err_resp(e.code(), &e.to_string()),
+        },
         "handoff_cancel_orphan" => match state.store.cancel_orphan_handoffs(&room.id) {
             Ok(n) => ok_resp(json!({ "cancelled": n })),
             Err(e) => err_resp(e.code(), &e.to_string()),
@@ -1279,7 +1299,11 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
         }
-        "fleet_settings_get" => match state.store.get_fleet_settings() {
+        "fleet_settings_get" => match if remote {
+            state.store.fleet_settings_of_room(&room.id)
+        } else {
+            state.store.get_fleet_settings()
+        } {
             Ok(settings) => ok_resp(json!({ "settings": settings })),
             Err(e) => err_resp(e.code(), &e.to_string()),
         },
@@ -1311,7 +1335,7 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 .unwrap_or("running");
             let snapshot_id = req.params.get("snapshotId").and_then(Value::as_str);
             let endpoint_url = req.params.get("endpointUrl").and_then(Value::as_str);
-            match state.store.upsert_sandbox(
+            match state.store.write_sandbox(
                 id,
                 &room.id,
                 by,
@@ -1320,6 +1344,7 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 sbx_state,
                 snapshot_id,
                 endpoint_url,
+                remote,
             ) {
                 Ok(rec) => {
                     state.publish(
@@ -1398,6 +1423,7 @@ async fn health(State(state): State<DaemonState>) -> impl IntoResponse {
         "portless": state.runtime.portless,
         "displayUrl": state.runtime.display_origin,
         "loopback": state.runtime.loopback,
+        "gateway": state.runtime.gateway,
         "hub": hub,
         "machineId": machine_id,
         "hubConnected": hub_connected,
@@ -2044,9 +2070,146 @@ async fn http_rpc(
     Json(dispatch_rpc_async(&state, req).await)
 }
 
-/// Threat-model-enforced remote gateway endpoint (`/remote/rpc`):
-/// CF Access check, constant-time token verification, token-bucket rate limit (429 + Retry-After),
-/// ALLOWED_REMOTE_OPS, single-agent identity binding, `cloud` marker stamping, and path scrubbing.
+/// Why the remote gateway refused a call.
+struct RemoteDenial {
+    status: StatusCode,
+    retry_after: Option<u64>,
+    body: RpcResponse,
+}
+
+impl RemoteDenial {
+    fn new(status: StatusCode, code: &str, message: &str) -> Self {
+        Self {
+            status,
+            retry_after: None,
+            body: err_resp(code, message),
+        }
+    }
+}
+
+impl From<relay_core::RelayError> for RemoteDenial {
+    fn from(e: relay_core::RelayError) -> Self {
+        Self::new(StatusCode::FORBIDDEN, e.code(), &e.to_string())
+    }
+}
+
+fn bearer_token(headers: &HeaderMap) -> &str {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("")
+}
+
+/// The token's own room when a call names no project or names that room. Any other room is refused.
+fn check_token_project(token: &VerifiedToken, asked: Option<&str>) -> Result<(), RemoteDenial> {
+    match asked {
+        None | Some("" | ".") => Ok(()),
+        Some(p) if same_project_path(p, &token.project_path) => Ok(()),
+        Some(_) => Err(RemoteDenial::new(
+            StatusCode::FORBIDDEN,
+            "ROOM_MISMATCH",
+            "this token is bound to one room: leave the project out",
+        )),
+    }
+}
+
+/// The one gate every remote call passes, over HTTP and over a WebSocket. The room and the acting
+/// agent come from the token and are written into the request, so nothing after this trusts the caller.
+fn authorize_remote(
+    state: &DaemonState,
+    bearer: &str,
+    req: &mut RpcRequest,
+) -> Result<VerifiedToken, RemoteDenial> {
+    let mut token = match state.store.verify_remote_token(bearer) {
+        Ok(Some(v)) => v,
+        _ => {
+            return Err(RemoteDenial::new(
+                StatusCode::UNAUTHORIZED,
+                "UNAUTHORIZED",
+                "invalid, expired or revoked remote token",
+            ))
+        }
+    };
+    if let Some(retry_after) =
+        state.check_rate_limit(&format!("tok:{}", sha256_hex(bearer.as_bytes())), 60.0, 2.0)
+    {
+        return Err(RemoteDenial {
+            retry_after: Some(retry_after),
+            ..RemoteDenial::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                "per-token rate limit exceeded",
+            )
+        });
+    }
+
+    check_token_project(&token, req.project.as_deref())?;
+    req.project = Some(token.project_path.clone());
+    if req.params.is_null() {
+        req.params = json!({});
+    }
+
+    if !(token.role == "fleet" && FLEET_REMOTE_OPS.contains(&req.op.as_str())) {
+        validate_remote_op(&req.op, &req.params)?;
+        // Only these roles write. An older token may carry a name that is no role at all, and it only reads.
+        let may_write = matches!(token.role.as_str(), "collaborator" | "fleet");
+        if !may_write && !REMOTE_READ_OPS.contains(&req.op.as_str()) {
+            return Err(RemoteDenial::new(
+                StatusCode::FORBIDDEN,
+                "UNAUTHORIZED",
+                "an observer token can only read",
+            ));
+        }
+        if req.op == "register" {
+            let named = req.params.get("agentId").and_then(Value::as_str);
+            let agent = named
+                .or(token.agent_id.as_deref())
+                .unwrap_or("")
+                .to_string();
+            state.store.bind_token_agent(bearer, &agent)?;
+            token.agent_id = Some(agent);
+        }
+        impose_remote_identity(&req.op, &mut req.params, token.agent_id.as_deref())?;
+        // Handoffs are looked up by id alone, so check the id belongs to this room.
+        if req.op == "handoff_respond" {
+            let id = req.params.get("id").and_then(Value::as_str).unwrap_or("");
+            let here = state.store.list_handoffs(&token.room_id)?;
+            if !here.iter().any(|h| h["id"] == id) {
+                return Err(
+                    relay_core::RelayError::NotFound(format!("handoff '{id}' not found")).into(),
+                );
+            }
+        }
+    }
+
+    state.record_token_used(bearer);
+    if let Some(obj) = req.params.as_object_mut() {
+        obj.insert(
+            "cloud".into(),
+            json!({ "via": "remote-gateway", "role": token.role }),
+        );
+    }
+    // Nobody yet means nobody's direct messages, not everybody's.
+    req.visible_to = Some(token.agent_id.clone().unwrap_or_default());
+    Ok(token)
+}
+
+/// Remote gateway endpoint (`/remote/rpc`): CF Access check, then `authorize_remote`, then the call,
+/// with local paths scrubbed from the answer.
+/// Runs a call that passed the gate. Neither its answer nor its error may name a local path.
+async fn dispatch_remote(
+    state: &DaemonState,
+    req: RpcRequest,
+    token: &VerifiedToken,
+) -> RpcResponse {
+    let mut resp = dispatch_rpc_async(state, req).await;
+    for part in [&mut resp.result, &mut resp.error].into_iter().flatten() {
+        scrub_paths(part, &token.project_path);
+    }
+    resp
+}
+
 async fn remote_rpc(
     State(state): State<DaemonState>,
     headers: HeaderMap,
@@ -2062,79 +2225,17 @@ async fn remote_rpc(
             )),
         );
     }
-
-    let bearer = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .unwrap_or("");
-
-    let verified = match state.store.verify_remote_token(bearer) {
-        Ok(Some(v)) => v,
-        _ => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                HeaderMap::new(),
-                Json(err_resp("UNAUTHORIZED", "invalid or revoked remote token")),
-            )
+    let token = match authorize_remote(&state, bearer_token(&headers), &mut req) {
+        Ok(token) => token,
+        Err(denial) => {
+            let mut h = HeaderMap::new();
+            if let Some(seconds) = denial.retry_after {
+                h.insert(header::RETRY_AFTER, seconds.into());
+            }
+            return (denial.status, h, Json(denial.body));
         }
     };
-
-    if let Some(retry_after) =
-        state.check_rate_limit(&format!("tok:{}", sha256_hex(bearer.as_bytes())), 60.0, 2.0)
-    {
-        let mut h = HeaderMap::new();
-        h.insert(
-            header::RETRY_AFTER,
-            retry_after.to_string().parse().unwrap(),
-        );
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            h,
-            Json(err_resp("RATE_LIMITED", "per-token rate limit exceeded")),
-        );
-    }
-
-    if let Err(e) = validate_remote_op(&req.op, &req.params) {
-        return (
-            StatusCode::FORBIDDEN,
-            HeaderMap::new(),
-            Json(err_resp(e.code(), &e.to_string())),
-        );
-    }
-
-    // Single-agent identity binding on first register
-    if req.op == "register" {
-        let aid = req
-            .params
-            .get("agentId")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !aid.is_empty() {
-            if let Err(e) = state.store.bind_token_agent(bearer, aid) {
-                return (
-                    StatusCode::FORBIDDEN,
-                    HeaderMap::new(),
-                    Json(err_resp(e.code(), &e.to_string())),
-                );
-            }
-        }
-    }
-
-    state.record_token_used(bearer);
-
-    if let Some(obj) = req.params.as_object_mut() {
-        obj.insert(
-            "cloud".into(),
-            json!({ "via": "remote-gateway", "role": verified.role }),
-        );
-    }
-
-    let project = req.project.clone().unwrap_or_else(|| ".".into());
-    let mut resp = dispatch_rpc_async(&state, req).await;
-    if let Some(ref mut result) = resp.result {
-        scrub_paths(result, &project);
-    }
+    let resp = dispatch_remote(&state, req, &token).await;
     (StatusCode::OK, HeaderMap::new(), Json(resp))
 }
 
@@ -2154,6 +2255,7 @@ async fn control_respond_human(
     let resp = dispatch_rpc_async(
         &state,
         RpcRequest {
+            visible_to: None,
             op: "respond_human".into(),
             project: None,
             params,
@@ -2182,6 +2284,7 @@ async fn control_nudge(
         .and_then(Value::as_str)
         .unwrap_or("Human nudge from Command Center");
     let resp = dispatch_rpc_async(&state, RpcRequest {
+        visible_to: None,
         op: "send".into(),
         project: params.get("project").and_then(Value::as_str).map(ToString::to_string),
         params: json!({ "from": "human-control", "to": to, "body": body, "summary": "control-nudge" }),
@@ -2271,37 +2374,90 @@ async fn remote_ws_handler(
     Query(q): Query<ProjectQuery>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let bearer = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .unwrap_or("")
-        .to_string();
-    if state
-        .store
-        .verify_remote_token(&bearer)
-        .ok()
-        .flatten()
-        .is_none()
-    {
+    let bearer = bearer_token(&headers).to_string();
+    let Some(token) = state.store.verify_remote_token(&bearer).ok().flatten() else {
         return StatusCode::UNAUTHORIZED.into_response();
+    };
+    // Another machine of the fleet dials this daemon directly, not through Cloudflare.
+    if token.role != "fleet" && !state.verify_cf_access(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
     }
-    let hash = sha256_hex(bearer.as_bytes());
-    let mut count = state.active_ws_per_token.entry(hash.clone()).or_insert(0);
-    if *count >= 4 {
+    if let Err(denial) = check_token_project(&token, q.project.as_deref()) {
+        return (denial.status, Json(denial.body)).into_response();
+    }
+    let Some(slot) = WsSlot::take(&state, &bearer) else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let project = token.project_path.clone();
+    let remote = RemoteSocket { bearer, token };
+    ws.on_upgrade(move |socket| async move {
+        handle_ws(socket, state, project, Some(remote)).await;
+        drop(slot);
+    })
+}
+
+/// One of the four connections a token may hold. Dropping it gives the place back, also when the
+/// upgrade fails or the connection ends early.
+struct WsSlot {
+    counts: Arc<DashMap<String, usize>>,
+    token_hash: String,
+}
+
+impl WsSlot {
+    fn take(state: &DaemonState, bearer: &str) -> Option<Self> {
+        let token_hash = sha256_hex(bearer.as_bytes());
+        let mut count = state
+            .active_ws_per_token
+            .entry(token_hash.clone())
+            .or_insert(0);
+        if *count >= 4 {
+            return None;
+        }
+        *count += 1;
+        Some(Self {
+            counts: state.active_ws_per_token.clone(),
+            token_hash,
+        })
     }
-    *count += 1;
-    drop(count);
-    let project = q.project.unwrap_or_else(|| ".".into());
-    ws.on_upgrade(move |socket| handle_ws(socket, state, project, Some(hash)))
+}
+
+impl Drop for WsSlot {
+    fn drop(&mut self) {
+        if let Some(mut count) = self.counts.get_mut(&self.token_hash) {
+            *count = count.saturating_sub(1);
+        }
+        self.counts
+            .remove_if(&self.token_hash, |_, count| *count == 0);
+    }
+}
+
+/// A WebSocket opened with a remote token.
+#[derive(Clone)]
+struct RemoteSocket {
+    bearer: String,
+    token: VerifiedToken,
+}
+
+/// One event as this socket may see it. Nothing once the token stopped working, and a remote reader
+/// never gets a local path.
+fn event_text<T: Serialize>(
+    state: &DaemonState,
+    remote: Option<&RemoteSocket>,
+    event: &T,
+) -> Option<String> {
+    let mut value = serde_json::to_value(event).ok()?;
+    if let Some(remote) = remote {
+        state.store.verify_remote_token(&remote.bearer).ok()??;
+        scrub_paths(&mut value, &remote.token.project_path);
+    }
+    Some(value.to_string())
 }
 
 async fn handle_ws(
     socket: WebSocket,
     state: DaemonState,
     project: String,
-    token_hash: Option<String>,
+    remote: Option<RemoteSocket>,
 ) {
     let (mut sender, mut receiver) = socket.split();
     let room = match state.resolve_room(&project) {
@@ -2312,43 +2468,74 @@ async fn handle_ws(
     let mut fleet_rx = state.fleet_bus.subscribe();
     let (resp_tx, mut resp_rx) = tokio::sync::mpsc::channel::<String>(64);
 
-    let send_task = tokio::spawn(async move {
+    // Fleet events cover every room on this machine, so a token for one room does not get them.
+    let sees_fleet = remote.is_none();
+    let events_state = state.clone();
+    let events_remote = remote.clone();
+    let mut send_task = tokio::spawn(async move {
         loop {
-            tokio::select! {
-                Ok(evt) = rx.recv() => {
-                    if let Ok(text) = serde_json::to_string(&evt) {
-                        if sender.send(WsMessage::Text(text)).await.is_err() { break; }
-                    }
-                }
-                Ok(fleet_evt) = fleet_rx.recv() => {
-                    if let Ok(text) = serde_json::to_string(&fleet_evt) {
-                        if sender.send(WsMessage::Text(text)).await.is_err() { break; }
-                    }
-                }
-                Some(direct) = resp_rx.recv() => {
-                    if sender.send(WsMessage::Text(direct)).await.is_err() { break; }
-                }
-                else => break,
+            let text = tokio::select! {
+                evt = rx.recv() => match evt {
+                    Ok(evt) => event_text(&events_state, events_remote.as_ref(), &evt),
+                    // A slow reader missed events. The room keeps them, so go on with the next one.
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                evt = fleet_rx.recv(), if sees_fleet => match evt {
+                    Ok(evt) => event_text(&events_state, events_remote.as_ref(), &evt),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                direct = resp_rx.recv() => match direct {
+                    Some(direct) => Some(direct),
+                    None => break,
+                },
+            };
+            let Some(text) = text else { break };
+            if sender.send(WsMessage::Text(text)).await.is_err() {
+                break;
             }
         }
     });
 
-    while let Some(Ok(msg)) = receiver.next().await {
-        if let WsMessage::Text(txt) = msg {
-            if let Ok(req) = serde_json::from_str::<RpcRequest>(&txt) {
-                let resp = dispatch_rpc_async(&state, req).await;
-                if let Ok(out) = serde_json::to_string(&resp) {
-                    let _ = resp_tx.send(out).await;
-                }
-            }
+    loop {
+        // The sending half ends when the token stops working, and that ends the whole connection.
+        let msg = tokio::select! {
+            _ = &mut send_task => break,
+            msg = receiver.next() => msg,
+        };
+        let Some(Ok(msg)) = msg else { break };
+        let WsMessage::Text(txt) = msg else { continue };
+        let Ok(mut req) = serde_json::from_str::<RpcRequest>(&txt) else {
+            continue;
+        };
+        let (resp, ended) = match remote {
+            None => (dispatch_rpc_async(&state, req).await, false),
+            Some(ref remote) => match authorize_remote(&state, &remote.bearer, &mut req) {
+                Ok(token) => (dispatch_remote(&state, req, &token).await, false),
+                Err(denial) => (denial.body, denial.status == StatusCode::UNAUTHORIZED),
+            },
+        };
+        if ended {
+            break;
+        }
+        if let Ok(out) = serde_json::to_string(&resp) {
+            let _ = resp_tx.send(out).await;
         }
     }
     send_task.abort();
-    if let Some(h) = token_hash {
-        if let Some(mut c) = state.active_ws_per_token.get_mut(&h) {
-            *c = c.saturating_sub(1);
-        }
-    }
+}
+
+/// What the internet may reach: a pairing request and its answer, and the calls that carry a token.
+/// Approving a request, `/rpc` and the dashboard stay on the local port.
+pub fn build_gateway_router(state: DaemonState) -> Router {
+    Router::new()
+        .route("/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/pair", post(pair_create))
+        .route("/pair/:id", get(pair_poll))
+        .route("/remote/rpc", post(remote_rpc))
+        .route("/remote/ws", get(remote_ws_handler))
+        .with_state(state)
 }
 
 pub fn build_router(state: DaemonState) -> Router {
@@ -2527,19 +2714,32 @@ pub async fn serve_uds(socket_path: PathBuf, state: DaemonState) -> anyhow::Resu
     }
 }
 
+/// Takes the pipe name for this daemon. It fails when another relay already answers there.
 #[cfg(windows)]
-pub async fn serve_named_pipe(pipe_path: PathBuf, state: DaemonState) -> anyhow::Result<()> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-
-    let pipe_name = pipe_path.to_string_lossy().to_string();
+fn claim_named_pipe(
+    pipe_path: &std::path::Path,
+) -> anyhow::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    let pipe_name = pipe_path.to_string_lossy();
     if !pipe_name.to_ascii_lowercase().starts_with(r"\\.\pipe\") {
         anyhow::bail!(
             "invalid Windows named pipe path '{pipe_name}'; pass --uds \\\\.\\pipe\\agent-relay or set AGENT_RELAY_SOCK=\\\\.\\pipe\\agent-relay"
         );
     }
-    let mut server = ServerOptions::new()
+    tokio::net::windows::named_pipe::ServerOptions::new()
         .first_pipe_instance(true)
-        .create(&pipe_name)?;
+        .create(pipe_name.as_ref())
+        .map_err(|e| anyhow::anyhow!("another relay already answers on {pipe_name}: {e}"))
+}
+
+#[cfg(windows)]
+async fn serve_named_pipe(
+    mut server: tokio::net::windows::named_pipe::NamedPipeServer,
+    pipe_path: PathBuf,
+    state: DaemonState,
+) -> anyhow::Result<()> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let pipe_name = pipe_path.to_string_lossy().to_string();
     info!("Windows Named Pipe IPC listening on {}", pipe_name);
 
     loop {
@@ -2563,6 +2763,29 @@ pub async fn run_daemon(
     run_daemon_with_hub(db_path, uds_path, http_addr, control_mode, None).await
 }
 
+/// `AGENT_RELAY_GATEWAY_PORT` when it is set, 47821 beside the default port, else any free port.
+async fn bind_gateway(http_addr: SocketAddr) -> anyhow::Result<tokio::net::TcpListener> {
+    let on = |port: u16| tokio::net::TcpListener::bind(SocketAddr::new(http_addr.ip(), port));
+    if let Ok(asked) = std::env::var("AGENT_RELAY_GATEWAY_PORT") {
+        let port: u16 = asked.trim().parse().map_err(|_| {
+            anyhow::anyhow!("AGENT_RELAY_GATEWAY_PORT must be a port number, not '{asked}'")
+        })?;
+        return on(port)
+            .await
+            .map_err(|e| anyhow::anyhow!("failed to bind the gateway port {port}: {e}"));
+    }
+    if http_addr.port() == DEFAULT_HTTP_PORT {
+        match on(DEFAULT_HTTP_PORT + 1).await {
+            Ok(bound) => return Ok(bound),
+            Err(e) => warn!(
+                "gateway port {} is taken ({e}); using a free one, named in /health",
+                DEFAULT_HTTP_PORT + 1
+            ),
+        }
+    }
+    Ok(on(0).await?)
+}
+
 pub async fn run_daemon_with_hub(
     db_path: PathBuf,
     uds_path: PathBuf,
@@ -2581,6 +2804,15 @@ pub async fn run_daemon_with_hub(
             anyhow::anyhow!("failed to bind {origin}/: {e}")
         }
     })?;
+
+    // Before the pid file, so a daemon that comes second leaves nothing behind.
+    #[cfg(windows)]
+    let pipe = claim_named_pipe(&uds_path)?;
+
+    // The gateway has its own port, so a tunnel never reaches the dashboard, `/rpc` or the approval of a
+    // pairing request. `/health` names it.
+    let gateway_listener = bind_gateway(http_addr).await?;
+    let gateway_addr = gateway_listener.local_addr()?;
 
     let scheme = "http";
     let portless_env = std::env::var("PORTLESS_URL")
@@ -2625,6 +2857,7 @@ pub async fn run_daemon_with_hub(
             portless,
             display_origin: display_origin.clone(),
             loopback: format!("{scheme}://{http_addr}"),
+            gateway: Some(format!("{scheme}://{gateway_addr}")),
             hub_status,
         });
 
@@ -2668,18 +2901,20 @@ pub async fn run_daemon_with_hub(
     {
         let pipe_state = state.clone();
         tokio::spawn(async move {
-            if let Err(e) = serve_named_pipe(uds_path, pipe_state).await {
+            if let Err(e) = serve_named_pipe(pipe, uds_path, pipe_state).await {
                 warn!("Named Pipe server exited: {e}");
             }
         });
     }
 
     let shutdown = state.shutdown_notify.clone();
+    let gateway_app = build_gateway_router(state.clone());
     let app = build_router(state);
     eprintln!(
         "Agent Relay listening on {display_origin}/ (PWA: {display_origin}/pwa, loopback: {scheme}://{http_addr}/, control={control_mode}, portless={portless}, pid={pid})"
     );
     info!("HTTP/WS daemon listening on {scheme}://{http_addr} (alias={display_origin}, control_mode={control_mode}, portless={portless}, pid={pid})");
+    tokio::spawn(async move { axum::serve(gateway_listener, gateway_app).await });
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown.notified().await;
@@ -2698,6 +2933,29 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_second_relay_stops_before_it_touches_the_pid_file() {
+        let dir = tempdir().unwrap();
+        let pipe = PathBuf::from(format!(
+            r"\\.\pipe\agent-relay-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _first = claim_named_pipe(&pipe).unwrap();
+        let second = run_daemon(
+            dir.path().join("relay.db"),
+            pipe,
+            "127.0.0.1:0".parse().unwrap(),
+            false,
+        )
+        .await;
+        assert!(second
+            .unwrap_err()
+            .to_string()
+            .contains("another relay already answers"));
+        assert!(!dir.path().join("daemon.pid").exists());
+    }
+
     #[test]
     fn dispatcher_handles_full_agent_and_sandbox_workflow() {
         let dir = tempdir().unwrap();
@@ -2707,6 +2965,7 @@ mod tests {
         let r1 = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "register".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({"agentId": "captain", "role": "captain"}),
@@ -2717,6 +2976,7 @@ mod tests {
         let r2 = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "sandbox_upsert".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({"id": "sbx-1", "spawnedBy": "captain", "tier": "cloudflare-container", "instanceType": "standard-2", "state": "running"}),
@@ -2727,6 +2987,7 @@ mod tests {
         let r3 = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "sandbox_list".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({}),
@@ -2739,6 +3000,7 @@ mod tests {
         let att = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "attach".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({"filename": "spec.txt", "contentText": "hello attachment"}),
@@ -2749,6 +3011,7 @@ mod tests {
         let fetched = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "fetch".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({"sha256": sha}),
@@ -2760,6 +3023,7 @@ mod tests {
         let audit = dispatch_rpc(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "auditAttachments".into(),
                 project: Some("/tmp/p".into()),
                 params: json!({}),
@@ -2783,6 +3047,7 @@ mod tests {
         let r = dispatch_rpc_async(
             &state,
             RpcRequest {
+                visible_to: None,
                 op: "send".into(),
                 project: Some("/tmp/gc-d".into()),
                 params: json!({"from": "cap", "to": "w1", "body": "via group commit"}),
@@ -2791,5 +3056,264 @@ mod tests {
         .await;
         assert!(r.ok);
         assert_eq!(r.result.unwrap()["message"]["body"], "via group commit");
+    }
+
+    #[tokio::test]
+    async fn a_token_cannot_reach_what_belongs_to_another_agent_or_project() {
+        let dir = tempdir().unwrap();
+        let store = RelayStore::open(dir.path().join("reach.db")).unwrap();
+        let room = store.ensure_room("/work/a", None).unwrap();
+        let other = store.ensure_room("/work/b", None).unwrap();
+        let state = DaemonState::new(store.clone());
+        let issue = |role: &str, agent: Option<&str>| {
+            store
+                .issue_remote_token(&room.id, role, None, agent, 1)
+                .unwrap()
+                .token
+        };
+        macro_rules! remote {
+            ($token:expr, $op:expr, $params:expr) => {{
+                let mut req = RpcRequest {
+                    visible_to: None,
+                    op: $op.into(),
+                    project: None,
+                    params: $params,
+                };
+                match authorize_remote(&state, $token, &mut req) {
+                    Ok(token) => json!(dispatch_remote(&state, req, &token).await),
+                    Err(_) => json!({ "ok": false }),
+                }
+            }};
+        }
+        macro_rules! local {
+            ($op:expr, $params:expr) => {{
+                let req = RpcRequest {
+                    visible_to: None,
+                    op: $op.into(),
+                    project: Some("/work/a".into()),
+                    params: $params,
+                };
+                let answer = json!(dispatch_rpc_async(&state, req).await);
+                assert_eq!(answer["ok"], true, "{answer}");
+                answer
+            }};
+        }
+
+        // A name that only started a sandbox, was offered work or asked the person is a used name.
+        local!(
+            "sandbox_upsert",
+            json!({ "id": "s1", "spawnedBy": "helper" })
+        );
+        local!(
+            "handoff_request",
+            json!({ "from": "cap", "to": "waiting", "resources": ["x"] })
+        );
+        for name in ["helper", "waiting"] {
+            let fresh = issue("collaborator", None);
+            let taken = remote!(&fresh, "register", json!({ "agentId": name }));
+            assert_eq!(taken["ok"], false, "{name}");
+        }
+
+        // One sandbox id has one owner, also when two agents name it for the first time together.
+        let (a, b) = (
+            issue("collaborator", Some("cloud-a")),
+            issue("collaborator", Some("cloud-b")),
+        );
+        let sandbox = |url: &str| json!({ "id": "s2", "endpointUrl": url });
+        assert_eq!(
+            remote!(&a, "sandbox_upsert", sandbox("https://a"))["ok"],
+            true
+        );
+        assert_eq!(
+            remote!(&b, "sandbox_upsert", sandbox("https://b"))["ok"],
+            false
+        );
+        assert_eq!(
+            remote!(&a, "sandbox_upsert", sandbox("https://a2"))["ok"],
+            true
+        );
+        let taken = store.write_sandbox(
+            "s2",
+            &room.id,
+            "cloud-b",
+            "t",
+            "i",
+            "running",
+            None,
+            Some("https://b"),
+            true,
+        );
+        assert!(taken.is_err(), "the write itself keeps the owner");
+
+        // Another project's path stays unknown to a second machine of this project.
+        for (alias, id, path) in [("a", &room.id, "/work/a"), ("b", &other.id, "/work/b")] {
+            store
+                .set_fleet_setting(
+                    &format!("remote_room:{alias}"),
+                    &json!({ "alias": alias, "path": path, "roomId": id }),
+                )
+                .unwrap();
+        }
+        let fleet = issue("fleet", None);
+        let seen = remote!(&fleet, "fleet_settings_get", json!({}));
+        assert!(seen["result"]["settings"]["remote_room:a"].is_object());
+        assert!(!seen.to_string().contains("/work/b"), "{seen}");
+        assert_eq!(
+            local!("fleet_settings_get", json!({}))["result"]["settings"]["remote_room:b"]["path"],
+            "/work/b"
+        );
+
+        // A direct message stored with an empty name is not addressed to a token without an agent.
+        local!(
+            "send",
+            json!({ "from": "alice", "to": "", "body": "private words" })
+        );
+        local!(
+            "send",
+            json!({ "from": "alice", "to": "*", "body": "for everyone" })
+        );
+        let read = remote!(&issue("observer", None), "history", json!({})).to_string();
+        assert!(read.contains("for everyone") && !read.contains("private words"));
+
+        // Accepting work over the gateway moves the project claim and leaves the machine-wide one.
+        for scope in ["project", "machine"] {
+            local!(
+                "claim",
+                json!({ "agentId": "cap", "resource": "src", "scope": scope })
+            );
+        }
+        let offer = local!(
+            "handoff_request",
+            json!({ "from": "cap", "to": "cloud-a", "resources": ["src"] })
+        );
+        let id = offer["result"]["id"].as_str().unwrap().to_string();
+        let answer = json!({ "id": id, "accept": true });
+        assert_eq!(remote!(&a, "handoff_respond", answer)["ok"], true);
+        let owners: Vec<(String, String)> = store
+            .list_claims(&room.id)
+            .unwrap()
+            .iter()
+            .filter(|c| c.resource == "src")
+            .map(|c| {
+                (
+                    json!(c.scope).as_str().unwrap().to_lowercase(),
+                    c.agent_id.clone(),
+                )
+            })
+            .collect();
+        assert!(
+            owners.contains(&("project".into(), "cloud-a".into())),
+            "{owners:?}"
+        );
+        assert!(
+            owners.contains(&("machine".into(), "cap".into())),
+            "{owners:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_remote_websocket_passes_the_same_gate_as_http() {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Frame};
+
+        let dir = tempdir().unwrap();
+        let store = RelayStore::open(dir.path().join("ws-gate.db")).unwrap();
+        let room = store.ensure_room("/tmp/ws-gate", None).unwrap();
+        let token = store
+            .issue_remote_token(&room.id, "collaborator", None, Some("cloud-1"), 1)
+            .unwrap()
+            .token;
+        let state = DaemonState::new(store.clone());
+        let gate = state.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, build_router(state)).await });
+
+        let open = |project: &str| {
+            let mut req = format!("ws://{addr}/remote/ws{project}")
+                .into_client_request()
+                .unwrap();
+            req.headers_mut()
+                .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+            tokio_tungstenite::connect_async(req)
+        };
+        assert!(open("?project=/tmp/elsewhere").await.is_err());
+
+        let (mut ws, _) = open("").await.unwrap();
+        // Answers and room events share the socket, so skip events until the answer arrives.
+        macro_rules! ask {
+            ($op:expr, $params:expr) => {{
+                let body = json!({ "op": $op, "params": $params }).to_string();
+                ws.send(Frame::Text(body)).await.unwrap();
+                loop {
+                    let frame = ws.next().await.unwrap().unwrap();
+                    let v: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                    if v.get("ok").is_some() {
+                        break v;
+                    }
+                }
+            }};
+        }
+        assert_eq!(ask!("export", json!({}))["ok"], false);
+        assert_eq!(ask!("node_join", json!({}))["ok"], false);
+        assert_eq!(
+            ask!("send", json!({ "from": "captain", "body": "x" }))["ok"],
+            false
+        );
+        let sent = ask!("send", json!({ "to": "cloud-2", "body": "hello" }));
+        assert_eq!(sent["result"]["message"]["from_agent"], "cloud-1");
+
+        assert_eq!(ask!("handoff_list", json!({}))["ok"], true);
+
+        // A token holds four connections, and one that ends or never opens gives its place back.
+        let taken: Vec<_> = (0..3)
+            .map(|_| WsSlot::take(&gate, &token).unwrap())
+            .collect();
+        assert!(open("").await.is_err());
+        drop(taken);
+        assert!(open("").await.is_ok());
+
+        // The gateway port serves pairing requests and calls with a token, and nothing that trusts this machine.
+        let public = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let public_addr = public.local_addr().unwrap();
+        let app = build_gateway_router(gate.clone());
+        tokio::spawn(async move { axum::serve(public, app).await });
+        let status = |method: reqwest::Method, path: &str| {
+            reqwest::Client::new()
+                .request(method, format!("http://{public_addr}{path}"))
+                .json(&json!({ "op": "agents", "role": "fleet" }))
+                .send()
+        };
+        for path in [
+            "/rpc",
+            "/api/v1/rpc",
+            "/pair/x/approve",
+            "/api/v1/control/pairings/x/approve",
+        ] {
+            let code = status(reqwest::Method::POST, path).await.unwrap().status();
+            assert_eq!(code, 404, "{path} must stay on the local port");
+        }
+        for path in ["/", "/api/v1/overview", "/ws"] {
+            let code = status(reqwest::Method::GET, path).await.unwrap().status();
+            assert_eq!(code, 404, "{path} must stay on the local port");
+        }
+        let health = status(reqwest::Method::GET, "/health").await.unwrap();
+        assert_eq!(health.json::<Value>().await.unwrap(), json!({ "ok": true }));
+        let refused = status(reqwest::Method::POST, "/remote/rpc").await.unwrap();
+        assert_eq!(refused.status(), 401);
+
+        // Revoking the token ends the connection, not only the next call.
+        let prefix = sha256_hex(token.as_bytes());
+        assert_eq!(store.revoke_remote_token(&room.id, &prefix).unwrap(), 1);
+        ws.send(Frame::Text(json!({ "op": "agents" }).to_string()))
+            .await
+            .unwrap();
+        while let Some(Ok(frame)) = ws.next().await {
+            if let Ok(text) = frame.to_text() {
+                assert!(
+                    !text.contains("\"ok\":true"),
+                    "answered after revoke: {text}"
+                );
+            }
+        }
     }
 }

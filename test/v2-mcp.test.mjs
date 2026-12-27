@@ -104,6 +104,11 @@ test('v2 MCP stdio server: initialize, tools/list, coordination tools, paginatio
 
   const list = await mcp.request('tools/list');
   const names = list.result.tools.map((tool) => tool.name);
+  for (const tool of list.result.tools) {
+    assert.equal(tool.inputSchema?.type, 'object', `${tool.name} needs an input schema`);
+    for (const name of tool.inputSchema.required) assert.ok(tool.inputSchema.properties[name], `${tool.name} requires ${name}`);
+  }
+  assert.deepEqual(list.result.tools.find((tool) => tool.name === 'relay_send').inputSchema.required, ['from', 'to', 'body']);
   assert.ok(names.length >= 44, `Expected >= 44 MCP tools (all v0.9 + v2), got ${names.length}`);
   for (const required of [
     'relay_register', 'relay_agents', 'relay_send', 'relay_inbox', 'relay_ack',
@@ -216,7 +221,7 @@ test('v2 MCP --channel mode pushes notifications/claude/channel over UDS without
   }));
   const mcp = createMcpClient(mcpProc);
   const init = await mcp.request('initialize');
-  assert.equal(init.result.capabilities.experimental.claudeChannel, true);
+  assert.deepEqual(init.result.capabilities.experimental['claude/channel'], {});
 
   // Give UDS subscriber a moment to connect
   await new Promise((r) => setTimeout(r, 120));

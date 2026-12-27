@@ -88,6 +88,8 @@ test('remote on/off, add/room-add, host, persist, dashboard and access report st
   assert.match(host.cloudflared, /cloudflared tunnel/);
   assert.match(host.dockerCompose, /agent-relay/);
   assert.match(host.systemdUnit, /ExecStart=.*daemon --http 127\.0\.0\.1:47820/);
+  assert.match(host.systemdUnit, /AGENT_RELAY_GATEWAY_PORT=47821/);
+  assert.match(host.dockerCompose, /AGENT_RELAY_GATEWAY_PORT: "47821"/);
   const persist = cliJson([...base, 'remote', 'persist', '--port', '47820']);
   assert.match(persist.linuxSystemdUnit, /daemon --http 127\.0\.0\.1:47820/);
   assert.match(persist.macosLaunchdPlist, /agent-relay/);

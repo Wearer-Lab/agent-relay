@@ -43,12 +43,12 @@ test('remote-gateway sends carry the gateway cloud marker, client values are ove
 
 test('remote operations enforce the gateway allowlist and forced-release / bulk-sweep refusal', {skip: SKIP_NO_BIN}, async t => {
   const d = await startDaemon(t);
-  await d.rpc('register', {agentId: 'cloud-1', runner: 'claude'});
   const paired = await d.postJson('/pair', {project: d.project, agentHint: 'cloud-1'});
   const pairingId = paired.data.result.pairingId;
   await d.postJson(`/pair/${pairingId}/approve`, {role: 'collaborator'});
   const token = (await (await d.http(`/pair/${pairingId}`)).json()).result.token;
   const raw = async (op, params = {}) => d.postJson('/remote/rpc', {op, project: d.project, params}, {authorization: `Bearer ${token}`});
+  assert.equal((await raw('register', {agentId: 'cloud-1', runner: 'claude'})).status, 200);
   for (const op of ['fetch', 'export', 'restore', 'prune', 'compact', 'usage', 'retire', 'processes_list', 'status']) {
     const response = await raw(op, {});
     assert.equal(response.status, 403, `${op} must be denied over remote gateway`);

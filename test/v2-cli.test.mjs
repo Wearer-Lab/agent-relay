@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { socketPath } from './support/v2-client.mjs';
 
 const DEFAULT_BIN = path.resolve('target/release', process.platform === 'win32' ? 'agent-relay.exe' : 'agent-relay');
 const BIN = process.env.AGENT_RELAY_BIN || DEFAULT_BIN;
@@ -271,4 +272,22 @@ test('v2 CLI: setup, launch, gate thresholds, and non-destructive v1 state.json 
   assert.equal(mig.agents, 1);
   assert.equal(mig.messages, 1);
   assert.ok(fs.existsSync(`${legacyState}.v1-backup`), 'legacy state.json must be preserved as .v1-backup');
+});
+
+test('a command that starts the relay returns, and the relay stays', { skip: SKIP_NO_BIN }, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-cold-'));
+  const udsPath = socketPath(path.join(root, 'relay.sock'));
+  let relay = 0;
+  t.after(() => {
+    try { process.kill(relay || Number(fs.readFileSync(path.join(root, 'daemon.pid'), 'utf8'))); } catch {}
+    try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); } catch {}
+  });
+  const out = execFileSync(
+    BIN,
+    ['--db', path.join(root, 'relay.db'), '--uds', udsPath, '--project', root, '--auto-spawn', 'launch', 'first'],
+    { encoding: 'utf8', timeout: 60000 },
+  );
+  assert.equal(JSON.parse(out).daemonActive, true);
+  relay = Number(fs.readFileSync(path.join(root, 'daemon.pid'), 'utf8'));
+  process.kill(relay, 0);
 });

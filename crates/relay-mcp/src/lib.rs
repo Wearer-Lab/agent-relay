@@ -67,8 +67,74 @@ impl PageCache {
     }
 }
 
+/// The arguments of each tool, as `name:type` with `!` on those a caller must give. MCP clients drop
+/// what a tool does not declare, and some refuse the whole server when a tool has no `inputSchema`.
+fn tool_arguments(tool: &str) -> &'static str {
+    match tool {
+        "relay_register" | "relay_status" => {
+            "agentId:string! runner:string role:string sessionId:string status:string parentAgentId:string nodeId:string ephemeral:boolean force:boolean"
+        }
+        "relay_leave" | "relay_retire" => "agentId:string!",
+        "relay_send" => {
+            "from:string! to:string! body:string! summary:string messageId:string replyTo:string"
+        }
+        "relay_inbox" => "agentId:string! limit:integer",
+        "relay_ack" => "agentId:string! through:integer! sessionNonce:string",
+        "relay_notified" => "agentId:string! cursor:integer! adapter:string",
+        "relay_outbox" => "agentId:string! limit:integer",
+        "relay_receipt" => "cursor:integer!",
+        "relay_history" => "limit:integer",
+        "relay_followup" => "agentId:string! cursor:integer! note:string",
+        "relay_claim" => "agentId:string! resource:string! scope:string note:string",
+        "relay_claim_narrow" => "agentId:string! parent:string! child:string! scope:string",
+        "relay_release" => "agentId:string! resource:string! scope:string force:boolean",
+        "relay_stale_claims" => "staleHours:integer",
+        "relay_fetch" => "sha256:string! out:string",
+        "relay_group_agents" => "groupId:string",
+        "relay_handoff_request" => "from:string! to:string! resources:array! reason:string",
+        "relay_handoff_respond" => "id:string! responder:string! accept:boolean!",
+        "relay_branch" | "relay_branches" => "agentId:string claim:string note:string",
+        "relay_tasks" => {
+            "action:string id:string parentId:string kind:string title:string state:string owner:string branch:string markdown:string"
+        }
+        "relay_bulletin" => "body:string author:string",
+        "relay_bulletin_ack" => "agentId:string! revision:integer!",
+        "relay_compact" => "retentionDays:integer",
+        "relay_read_page" => "pageId:string! page:integer!",
+        "relay_attach_codex" => "threadId:string!",
+        "relay_ask_human" => {
+            "from:string! title:string! body:string! urgency:string choices:array wait:boolean timeoutSecs:integer"
+        }
+        "relay_notify_human" => "from:string! title:string! body:string!",
+        "relay_spawn_sandbox"
+        | "relay_snapshot_sandbox"
+        | "relay_resume_sandbox"
+        | "relay_kill_sandbox" => {
+            "id:string! spawnedBy:string tier:string instanceType:string snapshotId:string endpointUrl:string target:string command:string"
+        }
+        _ => "",
+    }
+}
+
+fn input_schema(tool: &str) -> Value {
+    let mut properties = serde_json::Map::new();
+    let mut required = Vec::new();
+    for argument in tool_arguments(tool).split_whitespace() {
+        let (name, kind) = argument.split_once(':').unwrap_or((argument, "string"));
+        let schema = match kind.trim_end_matches('!') {
+            "array" => json!({ "type": "array", "items": { "type": "string" } }),
+            plain => json!({ "type": plain }),
+        };
+        properties.insert(name.into(), schema);
+        if kind.ends_with('!') {
+            required.push(name);
+        }
+    }
+    json!({ "type": "object", "properties": properties, "required": required })
+}
+
 pub fn all_tool_definitions() -> Value {
-    json!([
+    let mut tools = json!([
         { "name": "relay_register", "description": "Register agent identity, runner, sessionId, and role (captain|worker|reviewer|human|observer)" },
         { "name": "relay_agents", "description": "List agents in the room with presence and role" },
         { "name": "relay_status", "description": "Update agent status, task, or captain parent link" },
@@ -115,7 +181,12 @@ pub fn all_tool_definitions() -> Value {
         { "name": "relay_snapshot_sandbox", "description": "Snapshot and sleep a sandbox ($0 idle)" },
         { "name": "relay_resume_sandbox", "description": "Resume a snapshotted sandbox" },
         { "name": "relay_kill_sandbox", "description": "Terminate a sandbox" }
-    ])
+    ]);
+    for tool in tools.as_array_mut().into_iter().flatten() {
+        let schema = input_schema(tool["name"].as_str().unwrap_or(""));
+        tool["inputSchema"] = schema;
+    }
+    tools
 }
 
 async fn forward_remote_tool(
@@ -369,7 +440,11 @@ pub async fn run_stdio_mcp(
                 "id": id,
                 "result": {
                     "protocolVersion": "2024-11-05",
-                    "capabilities": { "tools": {}, "experimental": { "claudeChannel": channel_mode } },
+                    // Claude Code listens for channel messages when this entry is an object.
+                    "capabilities": {
+                        "tools": {},
+                        "experimental": if channel_mode { json!({ "claude/channel": {} }) } else { json!({}) }
+                    },
                     "serverInfo": { "name": "agent-relay-v2", "version": env!("CARGO_PKG_VERSION") }
                 }
             }),
@@ -820,7 +895,9 @@ pub fn execute_tool(
         "relay_handoff_respond" => {
             let id = args.get("id").and_then(Value::as_str).unwrap_or("");
             let resp = args.get("responder").and_then(Value::as_str).unwrap_or("");
-            let accept = args.get("accept").and_then(Value::as_bool).unwrap_or(false);
+            let Some(accept) = args.get("accept").and_then(Value::as_bool) else {
+                return json!({ "ok": false, "error": "accept must be true or false" });
+            };
             match store.respond_handoff(id, resp, accept) {
                 Ok(h) => json!({ "ok": true, "handoff": h }),
                 Err(e) => json!({ "ok": false, "error": e.to_string() }),
