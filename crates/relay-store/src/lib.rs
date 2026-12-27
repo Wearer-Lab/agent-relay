@@ -38,6 +38,35 @@ pub struct RelayStore {
     read_idx: Arc<AtomicUsize>,
 }
 
+/// Refuses a claim on a resource that overlaps one another agent holds.
+pub(crate) fn refuse_claim_overlap(
+    conn: &rusqlite::Connection,
+    room_id: &str,
+    scope: ClaimScope,
+    resource: &str,
+    agent_id: &str,
+) -> Result<()> {
+    let storage = |e: rusqlite::Error| RelayError::Storage(e.to_string());
+    let mut stmt = conn
+        .prepare_cached("SELECT resource, agent_id FROM claims WHERE room_id = ?1 AND scope = ?2")
+        .map_err(storage)?;
+    let existing = stmt
+        .query_map(params![room_id, scope.as_str()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(storage)?;
+    for row in existing {
+        let (held, holder) = row.map_err(storage)?;
+        if holder != agent_id && resources_overlap(resource, &held) {
+            return Err(RelayError::ClaimConflict {
+                resource: held,
+                holder,
+            });
+        }
+    }
+    Ok(())
+}
+
 impl RelayStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_readers(path, READ_POOL_SIZE)
@@ -342,6 +371,12 @@ impl RelayStore {
                 .optional()
                 .map_err(|e| RelayError::Storage(e.to_string()))?
             {
+                // The same sender sending again gets its message back. Anyone else learns nothing about it.
+                if existing.room_id != room_id || existing.from_agent != from_agent {
+                    return Err(RelayError::InvalidInput(
+                        "this message id is already used".into(),
+                    ));
+                }
                 return Ok(existing);
             }
         }
@@ -572,27 +607,7 @@ impl RelayStore {
             .transaction()
             .map_err(|e| RelayError::Storage(e.to_string()))?;
 
-        {
-            let mut stmt = tx
-                .prepare_cached(
-                    "SELECT resource, agent_id FROM claims WHERE room_id = ?1 AND scope = ?2",
-                )
-                .map_err(|e| RelayError::Storage(e.to_string()))?;
-            let existing = stmt
-                .query_map(params![room_id, scope.as_str()], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|e| RelayError::Storage(e.to_string()))?;
-            for row in existing {
-                let (other_res, holder) = row.map_err(|e| RelayError::Storage(e.to_string()))?;
-                if holder != agent_id && resources_overlap(&norm, &other_res) {
-                    return Err(RelayError::ClaimConflict {
-                        resource: other_res,
-                        holder,
-                    });
-                }
-            }
-        }
+        refuse_claim_overlap(&tx, room_id, scope, &norm, agent_id)?;
 
         let id = Uuid::new_v4().to_string();
         let now = Utc::now();

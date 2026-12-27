@@ -96,8 +96,7 @@ pub fn same_project_path(a: &str, b: &str) -> bool {
             .to_string()
     };
     let (a, b) = (clean(a), clean(b));
-    let windows = |p: &str| p.as_bytes().get(1) == Some(&b':') || p.starts_with("//");
-    a == b || (windows(&a) && windows(&b) && a.to_lowercase() == b.to_lowercase())
+    a == b || (is_windows_path(&a) && is_windows_path(&b) && a.to_lowercase() == b.to_lowercase())
 }
 
 /// Validate a remote RPC operation and enforce shape-level threat-model rules.
@@ -152,14 +151,32 @@ pub fn scrub_paths(value: &mut Value, project_root: &str) {
     scrub_inner(value, &posix_root, &win_root);
 }
 
+/// Windows spells one folder in any case, so a drive or network root is found in any case.
+fn replace_root(text: &str, root: &str) -> String {
+    if !is_windows_path(root) {
+        return text.replace(root, ".");
+    }
+    let (found_in, wanted) = (text.to_ascii_lowercase(), root.to_ascii_lowercase());
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    while let Some(at) = found_in[from..].find(&wanted) {
+        out.push_str(&text[from..from + at]);
+        out.push('.');
+        from += at + wanted.len();
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+fn is_windows_path(path: &str) -> bool {
+    path.as_bytes().get(1) == Some(&b':') || path.starts_with("//") || path.starts_with("\\\\")
+}
+
 fn scrub_inner(val: &mut Value, posix_root: &str, win_root: &str) {
     match val {
         Value::String(s) => {
-            if s.contains(posix_root) {
-                *s = s.replace(posix_root, ".");
-            }
-            if s.contains(win_root) {
-                *s = s.replace(win_root, ".");
+            for root in [posix_root, win_root] {
+                *s = replace_root(s, root);
             }
         }
         Value::Array(arr) => {
@@ -238,6 +255,9 @@ mod tests {
         let mut v = json!({ "path": "/Users/dev/project/src/lib.rs" });
         scrub_paths(&mut v, "/Users/dev/project");
         assert_eq!(v["path"], "./src/lib.rs");
+        let mut held = json!({ "at": "é c:/Work/App/a.rs, C:\\work\\app\\b.rs" });
+        scrub_paths(&mut held, "C:/work/app");
+        assert_eq!(held["at"], "é ./a.rs, .\\b.rs");
         let mut text = json!({ "body": "happy" });
         scrub_paths(&mut text, "app");
         assert_eq!(text["body"], "happy");

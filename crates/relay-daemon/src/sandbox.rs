@@ -48,7 +48,7 @@ pub fn generate_remote_host_plan(hostname: &str, data_dir: &str) -> Value {
     );
     let cloudflared = format!(
         "cloudflared tunnel route dns agent-relay {hostname}\n\
-         cloudflared tunnel run --url http://127.0.0.1:47820 agent-relay\n"
+         cloudflared tunnel run --url http://127.0.0.1:47821 agent-relay\n"
     );
     json!({
         "hostname": hostname,

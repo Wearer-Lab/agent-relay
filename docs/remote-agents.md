@@ -231,6 +231,8 @@ relay points itself at the hosted URL.
 
 In `v2.0.0`, the remote gateway is compiled directly into `agent-relay daemon` (`/pair`, `/pair/:id`, `/remote/rpc`, `/remote/ws`) with an in-memory `DashMap` one-time pairing handover, constant-time SHA-256 token verification, single-agent binding, and POSIX/Windows path scrubbing.
 
+The gateway has its own port: `47821` when the daemon runs on its default port, else a free one. `gateway` in `/health` names it, and `AGENT_RELAY_GATEWAY_PORT` fixes it. It serves `/health`, `/pair`, `/pair/:id`, `/remote/rpc` and `/remote/ws` only. Point a tunnel there and never at the daemon's own port, which serves `/rpc`, the dashboard and the approval of pairing requests without a token. `agent-relay remote tunnel` does this for you.
+
 Issue a token for one named agent when you start the cloud agent yourself:
 
 ```sh

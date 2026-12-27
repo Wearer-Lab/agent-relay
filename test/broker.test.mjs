@@ -73,7 +73,7 @@ test('separate rooms isolate history and claims, and broadcasts freeze recipient
   assert.equal(replay.message.body, 'frozen recipients');
   const crossRoom = await d.request('send', {from: 'a', to: 'b', body: 'dup in other', messageId: 'broadcast'}, {project: other});
   assert.equal(crossRoom.ok, false);
-  assert.equal(crossRoom.error.code, 'STORAGE_ERROR');
+  assert.equal(crossRoom.error.code, 'INVALID_INPUT');
 });
 
 test('restart retains messages, acknowledgements, notices, claims, tokens and status', {skip: SKIP_NO_BIN}, async t => {

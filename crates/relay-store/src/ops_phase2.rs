@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::ops_ext::REMOTE_TOKEN_TTL_HOURS;
+use crate::ops_ext::{REMOTE_TOKEN_ROLES, REMOTE_TOKEN_TTL_HOURS};
 use crate::{parse_dt, RelayStore};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,6 +345,7 @@ impl RelayStore {
                     SELECT id, state FROM work_items WHERE room_id = ?1 AND parent_id IS NULL
                     UNION ALL
                     SELECT w.id, w.state FROM work_items w JOIN tree t ON w.parent_id = t.id
+                    WHERE w.room_id = ?1
                  )
                  SELECT COUNT(*), SUM(CASE WHEN state = 'done' THEN 1 ELSE 0 END) FROM tree",
                 params![room_id],
@@ -597,6 +598,12 @@ impl RelayStore {
     }
 
     pub fn approve_pairing(&self, pairing_id: &str, role: &str) -> Result<String> {
+        if !REMOTE_TOKEN_ROLES.contains(&role) {
+            return Err(RelayError::InvalidInput(format!(
+                "role must be one of {}",
+                REMOTE_TOKEN_ROLES.join(", ")
+            )));
+        }
         let room_id: String = {
             let conn = self.writer.lock();
             let row: Option<(String, String, String)> = conn

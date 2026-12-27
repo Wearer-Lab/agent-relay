@@ -86,6 +86,27 @@ test('a key without an agent can only read until it registers, and cannot take a
   assert.equal((await call('send', {from: 'cloud-1', to: '*', body: 'x'})).status, 200);
 });
 
+test('a message id, an error and a sandbox tell a remote agent nothing about others', {skip: SKIP_NO_BIN}, async t => {
+  const d = await startDaemon(t);
+  await d.rpc('register', {agentId: 'local-1', runner: 'test'});
+  await d.rpc('send', {from: 'local-1', to: 'local-2', body: 'private', messageId: 'known-id'});
+  await d.rpc('claim', {agentId: 'local-1', resource: `${d.project}/src/a.js`});
+  await d.rpc('sandbox_upsert', {id: 's1', spawnedBy: 'local-1'});
+  const call = caller(d, d.cliJson(['token-issue', '--agent', 'cloud-1']).token);
+  await call('register', {runner: 'claude'});
+  for (const to of ['*', 'local-2']) {
+    const copy = await call('send', {to, body: 'x', messageId: 'known-id'});
+    assert.equal(copy.data.ok, false);
+    assert.ok(!JSON.stringify(copy.data).includes('private'));
+  }
+  const held = await call('claim', {resource: `${d.project}/src`});
+  assert.equal(held.data.ok, false);
+  assert.ok(!JSON.stringify(held.data).toLowerCase().includes(d.project.replaceAll('\\', '/').toLowerCase()), JSON.stringify(held.data));
+  assert.equal((await call('sandbox_upsert', {id: 's1', endpointUrl: 'https://cloud-1.example'})).data.ok, false);
+  assert.equal((await call('sandbox_upsert', {id: 's2'})).data.ok, true);
+  assert.throws(() => d.cliJson(['token-issue', '--role', 'Observer']));
+});
+
 test('a handoff is answered once, by its recipient, with a clear yes or no', {skip: SKIP_NO_BIN}, async t => {
   const d = await startDaemon(t);
   await d.rpc('register', {agentId: 'local-1', runner: 'test'});

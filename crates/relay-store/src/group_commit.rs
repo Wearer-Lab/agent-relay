@@ -220,7 +220,7 @@ impl RelayStore {
 
         {
             let mut lookup_dup = match tx.prepare_cached(
-                "SELECT cursor, body, summary, reply_to, cloud_json FROM messages WHERE room_id = ?1 AND message_id = ?2",
+                "SELECT cursor, body, summary, reply_to, cloud_json, room_id, from_agent, to_target FROM messages WHERE message_id = ?1",
             ) {
                 Ok(s) => s,
                 Err(e) => {
@@ -361,25 +361,41 @@ impl RelayStore {
                             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
                         if req.message_id.is_some() {
-                            if let Ok(Some((cursor, body, summary, reply_to, cloud_str))) =
-                                lookup_dup
-                                    .query_row(params![req.room_id, mid], |r| {
-                                        Ok((
+                            if let Ok(Some((
+                                (cursor, body, summary, reply_to, cloud_str),
+                                (room, from, to_target),
+                            ))) = lookup_dup
+                                .query_row(params![mid], |r| {
+                                    Ok((
+                                        (
                                             r.get::<_, i64>(0)?,
                                             r.get::<_, String>(1)?,
                                             r.get::<_, Option<String>>(2)?,
                                             r.get::<_, Option<String>>(3)?,
                                             r.get::<_, Option<String>>(4)?,
-                                        ))
-                                    })
-                                    .optional()
+                                        ),
+                                        (
+                                            r.get::<_, String>(5)?,
+                                            r.get::<_, String>(6)?,
+                                            r.get::<_, String>(7)?,
+                                        ),
+                                    ))
+                                })
+                                .optional()
                             {
+                                // The same sender sending again gets its message back. Anyone else learns nothing about it.
+                                if room != req.room_id || from != req.from {
+                                    out.push(OpOutcome::Send(Err(RelayError::InvalidInput(
+                                        "this message id is already used".into(),
+                                    ))));
+                                    continue;
+                                }
                                 out.push(OpOutcome::Send(Ok(Message {
                                     cursor,
-                                    room_id: req.room_id.clone(),
+                                    room_id: room,
                                     message_id: mid,
-                                    from_agent: req.from.clone(),
-                                    to_target: req.to.clone(),
+                                    from_agent: from,
+                                    to_target,
                                     kind: MessageKind::Direct,
                                     summary,
                                     body,

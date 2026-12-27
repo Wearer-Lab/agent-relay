@@ -51,12 +51,16 @@ struct TokenBucket {
     last_refill: Instant,
 }
 
+const DEFAULT_HTTP_PORT: u16 = 47820;
+
 #[derive(Clone)]
 pub struct DaemonRuntimeInfo {
     pub pid: u32,
     pub portless: bool,
     pub display_origin: String,
     pub loopback: String,
+    /// Where the gateway listens: the only address a tunnel may point at.
+    pub gateway: Option<String>,
     pub hub_status: Option<Arc<hub_bridge::HubBridgeStatus>>,
 }
 
@@ -67,6 +71,7 @@ impl Default for DaemonRuntimeInfo {
             portless: false,
             display_origin: "http://relay.localhost:47820".to_string(),
             loopback: "http://127.0.0.1:47820".to_string(),
+            gateway: None,
             hub_status: None,
         }
     }
@@ -1411,6 +1416,7 @@ async fn health(State(state): State<DaemonState>) -> impl IntoResponse {
         "portless": state.runtime.portless,
         "displayUrl": state.runtime.display_origin,
         "loopback": state.runtime.loopback,
+        "gateway": state.runtime.gateway,
         "hub": hub,
         "machineId": machine_id,
         "hubConnected": hub_connected,
@@ -2156,6 +2162,21 @@ fn authorize_remote(
             token.agent_id = Some(agent);
         }
         impose_remote_identity(&req.op, &mut req.params, token.agent_id.as_deref())?;
+        // A sandbox is also looked up by its id, and only the agent that started it may change it.
+        if req.op == "sandbox_upsert" {
+            let id = req.params.get("id").and_then(Value::as_str).unwrap_or("");
+            let rows = state.store.list_sandboxes(&token.room_id)?;
+            if id.is_empty()
+                || rows
+                    .iter()
+                    .any(|s| s.id == id && Some(&s.spawned_by) != token.agent_id.as_ref())
+            {
+                return Err(relay_core::RelayError::Unauthorized(format!(
+                    "sandbox '{id}' was started by another agent"
+                ))
+                .into());
+            }
+        }
         // Handoffs are looked up by id alone, so check the id belongs to this room.
         if req.op == "handoff_respond" {
             let id = req.params.get("id").and_then(Value::as_str).unwrap_or("");
@@ -2182,6 +2203,19 @@ fn authorize_remote(
 
 /// Remote gateway endpoint (`/remote/rpc`): CF Access check, then `authorize_remote`, then the call,
 /// with local paths scrubbed from the answer.
+/// Runs a call that passed the gate. Neither its answer nor its error may name a local path.
+async fn dispatch_remote(
+    state: &DaemonState,
+    req: RpcRequest,
+    token: &VerifiedToken,
+) -> RpcResponse {
+    let mut resp = dispatch_rpc_async(state, req).await;
+    for part in [&mut resp.result, &mut resp.error].into_iter().flatten() {
+        scrub_paths(part, &token.project_path);
+    }
+    resp
+}
+
 async fn remote_rpc(
     State(state): State<DaemonState>,
     headers: HeaderMap,
@@ -2207,10 +2241,7 @@ async fn remote_rpc(
             return (denial.status, h, Json(denial.body));
         }
     };
-    let mut resp = dispatch_rpc_async(&state, req).await;
-    if let Some(ref mut result) = resp.result {
-        scrub_paths(result, &token.project_path);
-    }
+    let resp = dispatch_remote(&state, req, &token).await;
     (StatusCode::OK, HeaderMap::new(), Json(resp))
 }
 
@@ -2444,7 +2475,7 @@ async fn handle_ws(
     let (resp_tx, mut resp_rx) = tokio::sync::mpsc::channel::<String>(64);
 
     // Fleet events cover every room on this machine, so a token for one room does not get them.
-    let sees_fleet = !matches!(&remote, Some(r) if r.token.role != "fleet");
+    let sees_fleet = remote.is_none();
     let events_state = state.clone();
     let events_remote = remote.clone();
     let mut send_task = tokio::spawn(async move {
@@ -2487,13 +2518,7 @@ async fn handle_ws(
         let (resp, ended) = match remote {
             None => (dispatch_rpc_async(&state, req).await, false),
             Some(ref remote) => match authorize_remote(&state, &remote.bearer, &mut req) {
-                Ok(token) => {
-                    let mut resp = dispatch_rpc_async(&state, req).await;
-                    if let Some(ref mut result) = resp.result {
-                        scrub_paths(result, &token.project_path);
-                    }
-                    (resp, false)
-                }
+                Ok(token) => (dispatch_remote(&state, req, &token).await, false),
                 Err(denial) => (denial.body, denial.status == StatusCode::UNAUTHORIZED),
             },
         };
@@ -2505,6 +2530,18 @@ async fn handle_ws(
         }
     }
     send_task.abort();
+}
+
+/// What the internet may reach: a pairing request and its answer, and the calls that carry a token.
+/// Approving a request, `/rpc` and the dashboard stay on the local port.
+pub fn build_gateway_router(state: DaemonState) -> Router {
+    Router::new()
+        .route("/health", get(|| async { Json(json!({ "ok": true })) }))
+        .route("/pair", post(pair_create))
+        .route("/pair/:id", get(pair_poll))
+        .route("/remote/rpc", post(remote_rpc))
+        .route("/remote/ws", get(remote_ws_handler))
+        .with_state(state)
 }
 
 pub fn build_router(state: DaemonState) -> Router {
@@ -2719,6 +2756,29 @@ pub async fn run_daemon(
     run_daemon_with_hub(db_path, uds_path, http_addr, control_mode, None).await
 }
 
+/// `AGENT_RELAY_GATEWAY_PORT` when it is set, 47821 beside the default port, else any free port.
+async fn bind_gateway(http_addr: SocketAddr) -> anyhow::Result<tokio::net::TcpListener> {
+    let on = |port: u16| tokio::net::TcpListener::bind(SocketAddr::new(http_addr.ip(), port));
+    if let Ok(asked) = std::env::var("AGENT_RELAY_GATEWAY_PORT") {
+        let port: u16 = asked.trim().parse().map_err(|_| {
+            anyhow::anyhow!("AGENT_RELAY_GATEWAY_PORT must be a port number, not '{asked}'")
+        })?;
+        return on(port)
+            .await
+            .map_err(|e| anyhow::anyhow!("failed to bind the gateway port {port}: {e}"));
+    }
+    if http_addr.port() == DEFAULT_HTTP_PORT {
+        match on(DEFAULT_HTTP_PORT + 1).await {
+            Ok(bound) => return Ok(bound),
+            Err(e) => warn!(
+                "gateway port {} is taken ({e}); using a free one, named in /health",
+                DEFAULT_HTTP_PORT + 1
+            ),
+        }
+    }
+    Ok(on(0).await?)
+}
+
 pub async fn run_daemon_with_hub(
     db_path: PathBuf,
     uds_path: PathBuf,
@@ -2737,6 +2797,11 @@ pub async fn run_daemon_with_hub(
             anyhow::anyhow!("failed to bind {origin}/: {e}")
         }
     })?;
+
+    // The gateway has its own port, so a tunnel never reaches the dashboard, `/rpc` or the approval of a
+    // pairing request. `/health` names it.
+    let gateway_listener = bind_gateway(http_addr).await?;
+    let gateway_addr = gateway_listener.local_addr()?;
 
     let scheme = "http";
     let portless_env = std::env::var("PORTLESS_URL")
@@ -2781,6 +2846,7 @@ pub async fn run_daemon_with_hub(
             portless,
             display_origin: display_origin.clone(),
             loopback: format!("{scheme}://{http_addr}"),
+            gateway: Some(format!("{scheme}://{gateway_addr}")),
             hub_status,
         });
 
@@ -2831,11 +2897,13 @@ pub async fn run_daemon_with_hub(
     }
 
     let shutdown = state.shutdown_notify.clone();
+    let gateway_app = build_gateway_router(state.clone());
     let app = build_router(state);
     eprintln!(
         "Agent Relay listening on {display_origin}/ (PWA: {display_origin}/pwa, loopback: {scheme}://{http_addr}/, control={control_mode}, portless={portless}, pid={pid})"
     );
     info!("HTTP/WS daemon listening on {scheme}://{http_addr} (alias={display_origin}, control_mode={control_mode}, portless={portless}, pid={pid})");
+    tokio::spawn(async move { axum::serve(gateway_listener, gateway_app).await });
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown.notified().await;
@@ -3016,6 +3084,35 @@ mod tests {
         assert!(open("").await.is_err());
         drop(taken);
         assert!(open("").await.is_ok());
+
+        // The gateway port serves pairing requests and calls with a token, and nothing that trusts this machine.
+        let public = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let public_addr = public.local_addr().unwrap();
+        let app = build_gateway_router(gate.clone());
+        tokio::spawn(async move { axum::serve(public, app).await });
+        let status = |method: reqwest::Method, path: &str| {
+            reqwest::Client::new()
+                .request(method, format!("http://{public_addr}{path}"))
+                .json(&json!({ "op": "agents", "role": "fleet" }))
+                .send()
+        };
+        for path in [
+            "/rpc",
+            "/api/v1/rpc",
+            "/pair/x/approve",
+            "/api/v1/control/pairings/x/approve",
+        ] {
+            let code = status(reqwest::Method::POST, path).await.unwrap().status();
+            assert_eq!(code, 404, "{path} must stay on the local port");
+        }
+        for path in ["/", "/api/v1/overview", "/ws"] {
+            let code = status(reqwest::Method::GET, path).await.unwrap().status();
+            assert_eq!(code, 404, "{path} must stay on the local port");
+        }
+        let health = status(reqwest::Method::GET, "/health").await.unwrap();
+        assert_eq!(health.json::<Value>().await.unwrap(), json!({ "ok": true }));
+        let refused = status(reqwest::Method::POST, "/remote/rpc").await.unwrap();
+        assert_eq!(refused.status(), 401);
 
         // Revoking the token ends the connection, not only the next call.
         let prefix = sha256_hex(token.as_bytes());

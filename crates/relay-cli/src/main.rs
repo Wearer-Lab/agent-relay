@@ -2165,9 +2165,14 @@ async fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&relay_daemon::tunnels::generate_persist_manifests(&exe, &data_dir, port))?);
             }
             "tunnel" => {
+                // Only the gateway may be public. The daemon says which port it is.
+                let gateway = probe_health_json(&local_http_origin(port))
+                    .await
+                    .and_then(|h| h.get("gateway")?.as_str()?.rsplit(':').next()?.parse::<u16>().ok())
+                    .ok_or_else(|| anyhow::anyhow!("no running daemon with a gateway on port {port}; start or restart it first"))?;
                 let mut child = relay_daemon::tunnels::spawn_tunnel(
                     relay_daemon::tunnels::TunnelProvider::parse(&provider),
-                    port,
+                    gateway,
                     None,
                 )?;
                 let _ = child.wait();

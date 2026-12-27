@@ -78,6 +78,9 @@ pub struct VerifiedToken {
     pub project_path: String,
 }
 
+/// What a token may do: write as its agent, read only, or join another machine to the fleet.
+pub const REMOTE_TOKEN_ROLES: &[&str] = &["collaborator", "observer", "fleet"];
+
 /// How long a remote token works when nobody says otherwise.
 pub const REMOTE_TOKEN_TTL_HOURS: i64 = 24;
 const REMOTE_TOKEN_MAX_TTL_HOURS: i64 = 24 * 365;
@@ -230,6 +233,7 @@ impl RelayStore {
         let tx = conn
             .transaction()
             .map_err(|e| RelayError::Storage(e.to_string()))?;
+        crate::refuse_claim_overlap(&tx, room_id, scope, &child_norm, agent_id)?;
         let removed = tx
             .execute(
                 "DELETE FROM claims WHERE room_id = ?1 AND scope = ?2 AND resource = ?3 AND agent_id = ?4",
@@ -594,6 +598,13 @@ impl RelayStore {
         agent_id: Option<&str>,
         ttl_hours: i64,
     ) -> Result<IssuedToken> {
+        // The gate gives a role it does not know the rights of a collaborator, so a misspelt one is refused here.
+        if !REMOTE_TOKEN_ROLES.contains(&role) {
+            return Err(RelayError::InvalidInput(format!(
+                "role must be one of {}",
+                REMOTE_TOKEN_ROLES.join(", ")
+            )));
+        }
         if !(1..=REMOTE_TOKEN_MAX_TTL_HOURS).contains(&ttl_hours) {
             return Err(RelayError::InvalidInput(format!(
                 "ttl must be between 1 and {REMOTE_TOKEN_MAX_TTL_HOURS} hours"
@@ -949,12 +960,23 @@ mod ext_tests {
         store.bind_token_agent(&first, "cloud-1").unwrap();
         assert!(store.bind_token_agent(&first, "cloud-2").is_err());
 
-        // A second token may take the name over only once the first stopped working.
+        // A used name stays taken, also once its token stopped working. Only `token-issue --agent` hands it on.
         let second = issue();
         assert!(store.bind_token_agent(&second, "cloud-1").is_err());
         let prefix = &sha256_hex(first.as_bytes())[..12];
         assert_eq!(store.revoke_remote_token(&room.id, prefix).unwrap(), 1);
-        store.bind_token_agent(&second, "cloud-1").unwrap();
+        assert!(store.bind_token_agent(&second, "cloud-1").is_err());
+        let handed_on = store
+            .issue_remote_token(&room.id, "collaborator", None, Some("cloud-1"), 24)
+            .unwrap();
+        store.bind_token_agent(&handed_on.token, "cloud-1").unwrap();
+
+        // An agent that was pruned, or never registered, still owns its messages.
+        store
+            .send_message(&room.id, "local-1", "helper", "x", None, None, None, None)
+            .unwrap();
+        assert!(store.bind_token_agent(&second, "helper").is_err());
+        store.bind_token_agent(&second, "cloud-2").unwrap();
         assert!(store.bind_token_agent("ar_unknown", "cloud-1").is_err());
     }
 

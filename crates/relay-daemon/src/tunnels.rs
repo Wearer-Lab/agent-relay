@@ -22,7 +22,7 @@ impl TunnelProvider {
 }
 
 /// Spawns a managed tunnel process (`tailscale funnel`, `cloudflared tunnel`, or `ngrok http`)
-/// pointing at the unified local `relay-daemon` HTTP/WS port.
+/// pointing at the daemon's gateway port (`gateway` in `/health`), never at its local port.
 pub fn spawn_tunnel(
     provider: TunnelProvider,
     local_port: u16,

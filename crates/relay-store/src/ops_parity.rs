@@ -10,7 +10,6 @@ use serde_json::{json, Value};
 use sysinfo::{Pid, System};
 use uuid::Uuid;
 
-use crate::ops_ext::token_expired;
 use crate::RelayStore;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -687,35 +686,23 @@ impl RelayStore {
             };
         }
 
-        let mut stmt = conn
-            .prepare(
-                "SELECT expires_at, revoked_at FROM remote_tokens
-                 WHERE room_id = ?1 AND agent_id = ?2",
-            )
-            .map_err(storage)?;
-        let earlier: Vec<(Option<String>, Option<String>)> = stmt
-            .query_map(params![room_id, agent_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(storage)?
-            .collect::<std::result::Result<_, _>>()
-            .map_err(storage)?;
-        if earlier
-            .iter()
-            .any(|(expires, revoked)| revoked.is_none() && !token_expired(expires.as_deref()))
-        {
-            return Err(RelayError::Unauthorized(format!(
-                "IDENTITY_TAKEOVER: another working token is bound to agent '{agent_id}'. Revoke it first"
-            )));
-        }
-        let registered: bool = conn
+        // A name that left any trace in this room belongs to whoever used it, also after its agent row was
+        // pruned or its token stopped working. The owner of the machine hands a used name on with
+        // `token-issue --agent`.
+        let used: bool = conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM agents WHERE room_id = ?1 AND agent_id = ?2)",
+                "SELECT EXISTS(SELECT 1 FROM agents WHERE room_id = ?1 AND agent_id = ?2)
+                     OR EXISTS(SELECT 1 FROM messages WHERE room_id = ?1 AND (from_agent = ?2 OR to_target = ?2))
+                     OR EXISTS(SELECT 1 FROM deliveries WHERE room_id = ?1 AND agent_id = ?2)
+                     OR EXISTS(SELECT 1 FROM claims WHERE room_id = ?1 AND agent_id = ?2)
+                     OR EXISTS(SELECT 1 FROM remote_tokens WHERE room_id = ?1 AND agent_id = ?2)",
                 params![room_id, agent_id],
                 |r| r.get(0),
             )
             .map_err(storage)?;
-        if registered && earlier.is_empty() {
+        if used {
             return Err(RelayError::Unauthorized(format!(
-                "IDENTITY_TAKEOVER: agent '{agent_id}' is registered on this machine. Use another id"
+                "IDENTITY_TAKEOVER: '{agent_id}' is already used in this project. Use another id, or ask for a token issued to it"
             )));
         }
         conn.execute(
