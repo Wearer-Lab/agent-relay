@@ -22,9 +22,13 @@ use axum::{Json, Router};
 use chrono::Utc;
 use dashmap::DashMap;
 use futures_util::{SinkExt, StreamExt};
-use relay_core::security::{scrub_paths, validate_remote_op};
+use relay_core::security::{
+    impose_remote_identity, same_project_path, scrub_paths, validate_remote_op, FLEET_REMOTE_OPS,
+    REMOTE_READ_OPS,
+};
 use relay_core::{sha256_hex, AgentRole, ClaimScope, RoomEvent, Urgency};
 use relay_store::group_commit::GroupCommitWriter;
+use relay_store::ops_ext::VerifiedToken;
 use relay_store::RelayStore;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
@@ -678,7 +682,12 @@ pub fn dispatch_rpc(state: &DaemonState, req: RpcRequest) -> RpcResponse {
                 .get("limit")
                 .and_then(Value::as_i64)
                 .unwrap_or(50);
-            match state.store.message_history(&room.id, limit) {
+            // Set by the remote gateway, so a cloud agent reads its own conversations and the broadcasts.
+            let visible_to = req.params.get("visibleTo").and_then(Value::as_str);
+            match state
+                .store
+                .message_history_visible_to(&room.id, visible_to, limit)
+            {
                 Ok(msgs) => ok_resp(json!({ "messages": msgs })),
                 Err(e) => err_resp(e.code(), &e.to_string()),
             }
@@ -2044,9 +2053,133 @@ async fn http_rpc(
     Json(dispatch_rpc_async(&state, req).await)
 }
 
-/// Threat-model-enforced remote gateway endpoint (`/remote/rpc`):
-/// CF Access check, constant-time token verification, token-bucket rate limit (429 + Retry-After),
-/// ALLOWED_REMOTE_OPS, single-agent identity binding, `cloud` marker stamping, and path scrubbing.
+/// Why the remote gateway refused a call.
+struct RemoteDenial {
+    status: StatusCode,
+    retry_after: Option<u64>,
+    body: RpcResponse,
+}
+
+impl RemoteDenial {
+    fn new(status: StatusCode, code: &str, message: &str) -> Self {
+        Self {
+            status,
+            retry_after: None,
+            body: err_resp(code, message),
+        }
+    }
+}
+
+impl From<relay_core::RelayError> for RemoteDenial {
+    fn from(e: relay_core::RelayError) -> Self {
+        Self::new(StatusCode::FORBIDDEN, e.code(), &e.to_string())
+    }
+}
+
+fn bearer_token(headers: &HeaderMap) -> &str {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("")
+}
+
+/// The token's own room when a call names no project or names that room. Any other room is refused.
+fn check_token_project(token: &VerifiedToken, asked: Option<&str>) -> Result<(), RemoteDenial> {
+    match asked {
+        None | Some("" | ".") => Ok(()),
+        Some(p) if same_project_path(p, &token.project_path) => Ok(()),
+        Some(_) => Err(RemoteDenial::new(
+            StatusCode::FORBIDDEN,
+            "ROOM_MISMATCH",
+            "this token is bound to one room: leave the project out",
+        )),
+    }
+}
+
+/// The one gate every remote call passes, over HTTP and over a WebSocket. The room and the acting
+/// agent come from the token and are written into the request, so nothing after this trusts the caller.
+fn authorize_remote(
+    state: &DaemonState,
+    bearer: &str,
+    req: &mut RpcRequest,
+) -> Result<VerifiedToken, RemoteDenial> {
+    let mut token = match state.store.verify_remote_token(bearer) {
+        Ok(Some(v)) => v,
+        _ => {
+            return Err(RemoteDenial::new(
+                StatusCode::UNAUTHORIZED,
+                "UNAUTHORIZED",
+                "invalid, expired or revoked remote token",
+            ))
+        }
+    };
+    if let Some(retry_after) =
+        state.check_rate_limit(&format!("tok:{}", sha256_hex(bearer.as_bytes())), 60.0, 2.0)
+    {
+        return Err(RemoteDenial {
+            retry_after: Some(retry_after),
+            ..RemoteDenial::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "RATE_LIMITED",
+                "per-token rate limit exceeded",
+            )
+        });
+    }
+
+    check_token_project(&token, req.project.as_deref())?;
+    req.project = Some(token.project_path.clone());
+    if req.params.is_null() {
+        req.params = json!({});
+    }
+
+    if !(token.role == "fleet" && FLEET_REMOTE_OPS.contains(&req.op.as_str())) {
+        validate_remote_op(&req.op, &req.params)?;
+        if token.role == "observer" && !REMOTE_READ_OPS.contains(&req.op.as_str()) {
+            return Err(RemoteDenial::new(
+                StatusCode::FORBIDDEN,
+                "UNAUTHORIZED",
+                "an observer token can only read",
+            ));
+        }
+        if req.op == "register" {
+            let named = req.params.get("agentId").and_then(Value::as_str);
+            let agent = named
+                .or(token.agent_id.as_deref())
+                .unwrap_or("")
+                .to_string();
+            state.store.bind_token_agent(bearer, &agent)?;
+            token.agent_id = Some(agent);
+        }
+        impose_remote_identity(&req.op, &mut req.params, token.agent_id.as_deref())?;
+        // Handoffs are looked up by id alone, so check the id belongs to this room.
+        if req.op == "handoff_respond" {
+            let id = req.params.get("id").and_then(Value::as_str).unwrap_or("");
+            let here = state.store.list_handoffs(&token.room_id)?;
+            if !here.iter().any(|h| h["id"] == id) {
+                return Err(
+                    relay_core::RelayError::NotFound(format!("handoff '{id}' not found")).into(),
+                );
+            }
+        }
+    }
+
+    state.record_token_used(bearer);
+    if let Some(obj) = req.params.as_object_mut() {
+        obj.insert(
+            "cloud".into(),
+            json!({ "via": "remote-gateway", "role": token.role }),
+        );
+        obj.insert(
+            "visibleTo".into(),
+            json!(token.agent_id.as_deref().unwrap_or("")),
+        );
+    }
+    Ok(token)
+}
+
+/// Remote gateway endpoint (`/remote/rpc`): CF Access check, then `authorize_remote`, then the call,
+/// with local paths scrubbed from the answer.
 async fn remote_rpc(
     State(state): State<DaemonState>,
     headers: HeaderMap,
@@ -2062,78 +2195,19 @@ async fn remote_rpc(
             )),
         );
     }
-
-    let bearer = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .unwrap_or("");
-
-    let verified = match state.store.verify_remote_token(bearer) {
-        Ok(Some(v)) => v,
-        _ => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                HeaderMap::new(),
-                Json(err_resp("UNAUTHORIZED", "invalid or revoked remote token")),
-            )
+    let token = match authorize_remote(&state, bearer_token(&headers), &mut req) {
+        Ok(token) => token,
+        Err(denial) => {
+            let mut h = HeaderMap::new();
+            if let Some(seconds) = denial.retry_after {
+                h.insert(header::RETRY_AFTER, seconds.into());
+            }
+            return (denial.status, h, Json(denial.body));
         }
     };
-
-    if let Some(retry_after) =
-        state.check_rate_limit(&format!("tok:{}", sha256_hex(bearer.as_bytes())), 60.0, 2.0)
-    {
-        let mut h = HeaderMap::new();
-        h.insert(
-            header::RETRY_AFTER,
-            retry_after.to_string().parse().unwrap(),
-        );
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            h,
-            Json(err_resp("RATE_LIMITED", "per-token rate limit exceeded")),
-        );
-    }
-
-    if let Err(e) = validate_remote_op(&req.op, &req.params) {
-        return (
-            StatusCode::FORBIDDEN,
-            HeaderMap::new(),
-            Json(err_resp(e.code(), &e.to_string())),
-        );
-    }
-
-    // Single-agent identity binding on first register
-    if req.op == "register" {
-        let aid = req
-            .params
-            .get("agentId")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if !aid.is_empty() {
-            if let Err(e) = state.store.bind_token_agent(bearer, aid) {
-                return (
-                    StatusCode::FORBIDDEN,
-                    HeaderMap::new(),
-                    Json(err_resp(e.code(), &e.to_string())),
-                );
-            }
-        }
-    }
-
-    state.record_token_used(bearer);
-
-    if let Some(obj) = req.params.as_object_mut() {
-        obj.insert(
-            "cloud".into(),
-            json!({ "via": "remote-gateway", "role": verified.role }),
-        );
-    }
-
-    let project = req.project.clone().unwrap_or_else(|| ".".into());
     let mut resp = dispatch_rpc_async(&state, req).await;
     if let Some(ref mut result) = resp.result {
-        scrub_paths(result, &project);
+        scrub_paths(result, &token.project_path);
     }
     (StatusCode::OK, HeaderMap::new(), Json(resp))
 }
@@ -2271,37 +2345,55 @@ async fn remote_ws_handler(
     Query(q): Query<ProjectQuery>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let bearer = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .unwrap_or("")
-        .to_string();
-    if state
-        .store
-        .verify_remote_token(&bearer)
-        .ok()
-        .flatten()
-        .is_none()
-    {
+    if !state.verify_cf_access(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let bearer = bearer_token(&headers).to_string();
+    let Some(token) = state.store.verify_remote_token(&bearer).ok().flatten() else {
         return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if let Err(denial) = check_token_project(&token, q.project.as_deref()) {
+        return (denial.status, Json(denial.body)).into_response();
     }
     let hash = sha256_hex(bearer.as_bytes());
-    let mut count = state.active_ws_per_token.entry(hash.clone()).or_insert(0);
+    let mut count = state.active_ws_per_token.entry(hash).or_insert(0);
     if *count >= 4 {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     *count += 1;
     drop(count);
-    let project = q.project.unwrap_or_else(|| ".".into());
-    ws.on_upgrade(move |socket| handle_ws(socket, state, project, Some(hash)))
+    let project = token.project_path.clone();
+    let remote = RemoteSocket { bearer, token };
+    ws.on_upgrade(move |socket| handle_ws(socket, state, project, Some(remote)))
+}
+
+/// A WebSocket opened with a remote token.
+#[derive(Clone)]
+struct RemoteSocket {
+    bearer: String,
+    token: VerifiedToken,
+}
+
+/// One event as this socket may see it. Nothing once the token stopped working, and a remote reader
+/// never gets a local path.
+fn event_text<T: Serialize>(
+    state: &DaemonState,
+    remote: Option<&RemoteSocket>,
+    event: &T,
+) -> Option<String> {
+    let mut value = serde_json::to_value(event).ok()?;
+    if let Some(remote) = remote {
+        state.store.verify_remote_token(&remote.bearer).ok()??;
+        scrub_paths(&mut value, &remote.token.project_path);
+    }
+    Some(value.to_string())
 }
 
 async fn handle_ws(
     socket: WebSocket,
     state: DaemonState,
     project: String,
-    token_hash: Option<String>,
+    remote: Option<RemoteSocket>,
 ) {
     let (mut sender, mut receiver) = socket.split();
     let room = match state.resolve_room(&project) {
@@ -2312,40 +2404,62 @@ async fn handle_ws(
     let mut fleet_rx = state.fleet_bus.subscribe();
     let (resp_tx, mut resp_rx) = tokio::sync::mpsc::channel::<String>(64);
 
-    let send_task = tokio::spawn(async move {
+    // Fleet events cover every room on this machine, so a token for one room does not get them.
+    let sees_fleet = remote.as_ref().map_or(true, |r| r.token.role == "fleet");
+    let events_state = state.clone();
+    let events_remote = remote.clone();
+    let mut send_task = tokio::spawn(async move {
         loop {
-            tokio::select! {
-                Ok(evt) = rx.recv() => {
-                    if let Ok(text) = serde_json::to_string(&evt) {
-                        if sender.send(WsMessage::Text(text)).await.is_err() { break; }
-                    }
+            let text = tokio::select! {
+                Ok(evt) = rx.recv() => event_text(&events_state, events_remote.as_ref(), &evt),
+                Ok(evt) = fleet_rx.recv(), if sees_fleet => {
+                    event_text(&events_state, events_remote.as_ref(), &evt)
                 }
-                Ok(fleet_evt) = fleet_rx.recv() => {
-                    if let Ok(text) = serde_json::to_string(&fleet_evt) {
-                        if sender.send(WsMessage::Text(text)).await.is_err() { break; }
-                    }
-                }
-                Some(direct) = resp_rx.recv() => {
-                    if sender.send(WsMessage::Text(direct)).await.is_err() { break; }
-                }
+                Some(direct) = resp_rx.recv() => Some(direct),
                 else => break,
+            };
+            let Some(text) = text else { break };
+            if sender.send(WsMessage::Text(text)).await.is_err() {
+                break;
             }
         }
     });
 
-    while let Some(Ok(msg)) = receiver.next().await {
-        if let WsMessage::Text(txt) = msg {
-            if let Ok(req) = serde_json::from_str::<RpcRequest>(&txt) {
-                let resp = dispatch_rpc_async(&state, req).await;
-                if let Ok(out) = serde_json::to_string(&resp) {
-                    let _ = resp_tx.send(out).await;
+    loop {
+        // The sending half ends when the token stops working, and that ends the whole connection.
+        let msg = tokio::select! {
+            _ = &mut send_task => break,
+            msg = receiver.next() => msg,
+        };
+        let Some(Ok(msg)) = msg else { break };
+        let WsMessage::Text(txt) = msg else { continue };
+        let Ok(mut req) = serde_json::from_str::<RpcRequest>(&txt) else {
+            continue;
+        };
+        let (resp, ended) = match remote {
+            None => (dispatch_rpc_async(&state, req).await, false),
+            Some(ref remote) => match authorize_remote(&state, &remote.bearer, &mut req) {
+                Ok(token) => {
+                    let mut resp = dispatch_rpc_async(&state, req).await;
+                    if let Some(ref mut result) = resp.result {
+                        scrub_paths(result, &token.project_path);
+                    }
+                    (resp, false)
                 }
-            }
+                Err(denial) => (denial.body, denial.status == StatusCode::UNAUTHORIZED),
+            },
+        };
+        if ended {
+            break;
+        }
+        if let Ok(out) = serde_json::to_string(&resp) {
+            let _ = resp_tx.send(out).await;
         }
     }
     send_task.abort();
-    if let Some(h) = token_hash {
-        if let Some(mut c) = state.active_ws_per_token.get_mut(&h) {
+    if let Some(remote) = remote {
+        let hash = sha256_hex(remote.bearer.as_bytes());
+        if let Some(mut c) = state.active_ws_per_token.get_mut(&hash) {
             *c = c.saturating_sub(1);
         }
     }
@@ -2791,5 +2905,71 @@ mod tests {
         .await;
         assert!(r.ok);
         assert_eq!(r.result.unwrap()["message"]["body"], "via group commit");
+    }
+
+    #[tokio::test]
+    async fn a_remote_websocket_passes_the_same_gate_as_http() {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Frame};
+
+        let dir = tempdir().unwrap();
+        let store = RelayStore::open(dir.path().join("ws-gate.db")).unwrap();
+        let room = store.ensure_room("/tmp/ws-gate", None).unwrap();
+        let token = store
+            .issue_remote_token(&room.id, "collaborator", None, Some("cloud-1"), 1)
+            .unwrap()
+            .token;
+        let state = DaemonState::new(store.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, build_router(state)).await });
+
+        let open = |project: &str| {
+            let mut req = format!("ws://{addr}/remote/ws{project}")
+                .into_client_request()
+                .unwrap();
+            req.headers_mut()
+                .insert("Authorization", format!("Bearer {token}").parse().unwrap());
+            tokio_tungstenite::connect_async(req)
+        };
+        assert!(open("?project=/tmp/elsewhere").await.is_err());
+
+        let (mut ws, _) = open("").await.unwrap();
+        // Answers and room events share the socket, so skip events until the answer arrives.
+        macro_rules! ask {
+            ($op:expr, $params:expr) => {{
+                let body = json!({ "op": $op, "params": $params }).to_string();
+                ws.send(Frame::Text(body)).await.unwrap();
+                loop {
+                    let frame = ws.next().await.unwrap().unwrap();
+                    let v: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                    if v.get("ok").is_some() {
+                        break v;
+                    }
+                }
+            }};
+        }
+        assert_eq!(ask!("export", json!({}))["ok"], false);
+        assert_eq!(ask!("node_join", json!({}))["ok"], false);
+        assert_eq!(
+            ask!("send", json!({ "from": "captain", "body": "x" }))["ok"],
+            false
+        );
+        let sent = ask!("send", json!({ "to": "cloud-2", "body": "hello" }));
+        assert_eq!(sent["result"]["message"]["from_agent"], "cloud-1");
+
+        // Revoking the token ends the connection, not only the next call.
+        let prefix = sha256_hex(token.as_bytes());
+        assert_eq!(store.revoke_remote_token(&room.id, &prefix).unwrap(), 1);
+        ws.send(Frame::Text(json!({ "op": "agents" }).to_string()))
+            .await
+            .unwrap();
+        while let Some(Ok(frame)) = ws.next().await {
+            if let Ok(text) = frame.to_text() {
+                assert!(
+                    !text.contains("\"ok\":true"),
+                    "answered after revoke: {text}"
+                );
+            }
+        }
     }
 }

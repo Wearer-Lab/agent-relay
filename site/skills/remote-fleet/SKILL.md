@@ -47,6 +47,7 @@ Join secondary laptops, Mac minis, or Linux workstations into your primary daemo
 agent-relay daemon --http 127.0.0.1:47820 --control
 
 # On each secondary dev machine over Tailscale:
+# On the primary: agent-relay token-issue --role fleet --ttl-hours 720
 agent-relay node-join --leader ws://<leader-tailscale-host>:47820/remote/ws --token <fleet-token>
 ```
 

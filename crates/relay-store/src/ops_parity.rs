@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use sysinfo::{Pid, System};
 use uuid::Uuid;
 
+use crate::ops_ext::token_expired;
 use crate::RelayStore;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -654,33 +655,74 @@ impl RelayStore {
         Ok(())
     }
 
-    /// Bind a remote bearer token to a single `agent_id` on its first `register` call (threat-model single-agent binding).
+    /// Bind a remote bearer token to a single `agent_id` on its first `register` call.
+    ///
+    /// The first bind may not take over somebody else: an agent that registered on this machine, or
+    /// one that another working token already speaks for.
     pub fn bind_token_agent(&self, raw_token: &str, agent_id: &str) -> Result<()> {
+        let storage = |e: rusqlite::Error| RelayError::Storage(e.to_string());
+        if agent_id.trim().is_empty() {
+            return Err(RelayError::InvalidInput(
+                "register needs an agent id".into(),
+            ));
+        }
         let hash = sha256_hex(raw_token.as_bytes());
         let conn = self.writer.lock();
-        let current: Option<Option<String>> = conn
+        let (room_id, bound): (String, Option<String>) = conn
             .query_row(
-                "SELECT agent_id FROM remote_tokens WHERE token_hash = ?1",
+                "SELECT room_id, agent_id FROM remote_tokens WHERE token_hash = ?1",
                 params![hash],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|e| RelayError::Storage(e.to_string()))?;
-        match current {
-            Some(Some(bound)) if bound != agent_id => {
-                return Err(RelayError::Unauthorized(format!(
+            .map_err(storage)?
+            .ok_or_else(|| RelayError::Unauthorized("unknown remote token".into()))?;
+        if let Some(bound) = bound {
+            return if bound == agent_id {
+                Ok(())
+            } else {
+                Err(RelayError::Unauthorized(format!(
                     "token is bound to agent '{bound}' and cannot impersonate '{agent_id}'"
-                )));
-            }
-            Some(None) => {
-                conn.execute(
-                    "UPDATE remote_tokens SET agent_id = ?1 WHERE token_hash = ?2",
-                    params![agent_id, hash],
-                )
-                .map_err(|e| RelayError::Storage(e.to_string()))?;
-            }
-            _ => {}
+                )))
+            };
         }
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT expires_at, revoked_at FROM remote_tokens
+                 WHERE room_id = ?1 AND agent_id = ?2",
+            )
+            .map_err(storage)?;
+        let earlier: Vec<(Option<String>, Option<String>)> = stmt
+            .query_map(params![room_id, agent_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(storage)?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(storage)?;
+        if earlier
+            .iter()
+            .any(|(expires, revoked)| revoked.is_none() && !token_expired(expires.as_deref()))
+        {
+            return Err(RelayError::Unauthorized(format!(
+                "IDENTITY_TAKEOVER: another working token is bound to agent '{agent_id}'. Revoke it first"
+            )));
+        }
+        let registered: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM agents WHERE room_id = ?1 AND agent_id = ?2)",
+                params![room_id, agent_id],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        if registered && earlier.is_empty() {
+            return Err(RelayError::Unauthorized(format!(
+                "IDENTITY_TAKEOVER: agent '{agent_id}' is registered on this machine. Use another id"
+            )));
+        }
+        conn.execute(
+            "UPDATE remote_tokens SET agent_id = ?1 WHERE token_hash = ?2",
+            params![agent_id, hash],
+        )
+        .map_err(storage)?;
         Ok(())
     }
 

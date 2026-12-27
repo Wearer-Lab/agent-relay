@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::ops_ext::REMOTE_TOKEN_TTL_HOURS;
 use crate::{parse_dt, RelayStore};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,7 +302,7 @@ impl RelayStore {
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let now_str = Utc::now().to_rfc3339();
         let conn = self.writer.lock();
-        conn.execute(
+        let written = conn.execute(
             "INSERT INTO work_items (id, room_id, parent_id, kind, title, state, owner, branch, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
              ON CONFLICT(id) DO UPDATE SET
@@ -310,10 +311,16 @@ impl RelayStore {
                 state = excluded.state,
                 owner = COALESCE(excluded.owner, work_items.owner),
                 branch = COALESCE(excluded.branch, work_items.branch),
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at
+             WHERE work_items.room_id = excluded.room_id",
             params![item_id, room_id, parent_id, kind, title, state, owner, branch, now_str],
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
+        if written == 0 {
+            return Err(RelayError::Unauthorized(format!(
+                "work item '{item_id}' belongs to another project"
+            )));
+        }
         Ok(item_id)
     }
 
@@ -614,7 +621,14 @@ impl RelayStore {
             .map_err(|e| RelayError::Storage(e.to_string()))?;
             rid
         };
-        self.issue_remote_token(&room_id, role, Some(&format!("pairing:{pairing_id}")))
+        let issued = self.issue_remote_token(
+            &room_id,
+            role,
+            Some(&format!("pairing:{pairing_id}")),
+            None,
+            REMOTE_TOKEN_TTL_HOURS,
+        )?;
+        Ok(issued.token)
     }
 
     /// Parse `@mentions` from a message body (for multiplayer human/agent notifications).

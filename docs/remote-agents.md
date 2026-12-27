@@ -231,6 +231,19 @@ relay points itself at the hosted URL.
 
 In `v2.0.0`, the remote gateway is compiled directly into `agent-relay daemon` (`/pair`, `/pair/:id`, `/remote/rpc`, `/remote/ws`) with an in-memory `DashMap` one-time pairing handover, constant-time SHA-256 token verification, single-agent binding, and POSIX/Windows path scrubbing.
 
+Issue a token for one named agent when you start the cloud agent yourself:
+
+```sh
+agent-relay --project <path> token-issue --agent cloud-1 --ttl-hours 24
+```
+
+- The token works in that project only. Leave `project` out of the call.
+- It acts as `cloud-1` only. An operation that names nobody runs as `cloud-1`, and one that names another agent gets `403`.
+- Without `--agent`, the token can only read until its first `register`, which binds it. The name of a local agent is refused with `IDENTITY_TAKEOVER`.
+- It stops working after `--ttl-hours` (24 when you leave it out). v2 does not renew a token on use, and does not have `--always-on` or agent-ID prefixes. An open WebSocket closes at the next event or message after its token expires or is revoked.
+- `--role observer` makes a token that can only read.
+- A `node-join` token needs `--role fleet`. Only that role may call `node_join`, `fleet_sync` and `fleet_settings_get`.
+
 - **Peer-Leader Fleet (`node-join`)**: Secondary dev machines over Tailscale or LAN can join a leader daemon with `agent-relay node-join --leader ws://<leader>:47820/remote/ws --token <token>` and sync `fleet_settings` over an outbound WebSocket.
 - **Always-on Team Cloud (`worker/`)**: For teams that want rooms to stay online when laptops sleep, `worker/team-worker.mjs` and `worker/room-do.mjs` deploy on Cloudflare Workers + Durable Objects SQLite with WebSocket Hibernation, plus local Docker/SSH sandbox execution, opt-in Blaxel/Fly.io Sprites provider adapters, and signed RoomDO Slack/webhook notifications. Lifo, Unkernel, Cloudflare Containers and the outbound egress proxy are experimental/planned in v2.1.1.
 

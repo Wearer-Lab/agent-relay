@@ -74,6 +74,27 @@ pub struct VerifiedToken {
     pub room_id: String,
     pub agent_id: Option<String>,
     pub role: String,
+    /// The project the token was issued for. A remote call always runs here.
+    pub project_path: String,
+}
+
+/// How long a remote token works when nobody says otherwise.
+pub const REMOTE_TOKEN_TTL_HOURS: i64 = 24;
+const REMOTE_TOKEN_MAX_TTL_HOURS: i64 = 24 * 365;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuedToken {
+    pub token: String,
+    pub agent_id: Option<String>,
+    pub expires_at: DateTime<Utc>,
+}
+
+/// A stored expiry that cannot be read counts as expired. A token stored without one never expires.
+pub(crate) fn token_expired(expires_at: Option<&str>) -> bool {
+    expires_at.is_some_and(|raw| {
+        DateTime::parse_from_rfc3339(raw).map_or(true, |at| at.with_timezone(&Utc) <= Utc::now())
+    })
 }
 
 impl RelayStore {
@@ -113,16 +134,29 @@ impl RelayStore {
     }
 
     pub fn message_history(&self, room_id: &str, limit: i64) -> Result<Vec<Message>> {
+        self.message_history_visible_to(room_id, None, limit)
+    }
+
+    /// Room history. With an agent, only broadcasts and the messages that agent sent or received.
+    pub fn message_history_visible_to(
+        &self,
+        room_id: &str,
+        agent_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<Message>> {
         let conn = self.reader();
         let mut stmt = conn
             .prepare(
                 "SELECT cursor, room_id, message_id, from_agent, to_target, kind,
                         summary, body, reply_to, cloud_json, created_at
-                 FROM messages WHERE room_id = ?1 ORDER BY cursor DESC LIMIT ?2",
+                 FROM messages
+                 WHERE room_id = ?1
+                   AND (?3 IS NULL OR kind = 'broadcast' OR from_agent = ?3 OR to_target = ?3)
+                 ORDER BY cursor DESC LIMIT ?2",
             )
             .map_err(|e| RelayError::Storage(e.to_string()))?;
         let rows = stmt
-            .query_map(params![room_id, limit], |row| {
+            .query_map(params![room_id, limit, agent_id], |row| {
                 let kind_str: String = row.get(5)?;
                 let cloud_str: Option<String> = row.get(9)?;
                 Ok(Message {
@@ -557,42 +591,75 @@ impl RelayStore {
         room_id: &str,
         role: &str,
         label: Option<&str>,
-    ) -> Result<String> {
+        agent_id: Option<&str>,
+        ttl_hours: i64,
+    ) -> Result<IssuedToken> {
+        if !(1..=REMOTE_TOKEN_MAX_TTL_HOURS).contains(&ttl_hours) {
+            return Err(RelayError::InvalidInput(format!(
+                "ttl must be between 1 and {REMOTE_TOKEN_MAX_TTL_HOURS} hours"
+            )));
+        }
+        let agent_id = agent_id.map(str::trim);
+        if agent_id == Some("") {
+            return Err(RelayError::InvalidInput("agent id is empty".into()));
+        }
         let raw_token = format!("ar_{}", Uuid::new_v4().simple());
         let hash = sha256_hex(raw_token.as_bytes());
-        let now_str = Utc::now().to_rfc3339();
+        let now = Utc::now();
+        let expires_at = now + chrono::Duration::hours(ttl_hours);
         let conn = self.writer.lock();
         conn.execute(
-            "INSERT INTO remote_tokens (token_hash, room_id, role, label, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![hash, room_id, role, label, now_str],
+            "INSERT INTO remote_tokens (token_hash, room_id, agent_id, role, label, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                hash,
+                room_id,
+                agent_id,
+                role,
+                label,
+                now.to_rfc3339(),
+                expires_at.to_rfc3339()
+            ],
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
-        Ok(raw_token)
+        Ok(IssuedToken {
+            token: raw_token,
+            agent_id: agent_id.map(ToString::to_string),
+            expires_at,
+        })
     }
 
+    /// The room, agent and role a token stands for. Nothing for a token that is unknown, revoked,
+    /// expired or issued for a room that no longer exists.
     pub fn verify_remote_token(&self, raw_token: &str) -> Result<Option<VerifiedToken>> {
         let hash = sha256_hex(raw_token.as_bytes());
         let conn = self.reader();
-        let row: Option<(String, String, Option<String>, String)> = conn
+        let row: Option<(String, Option<String>, VerifiedToken)> = conn
             .query_row(
-                "SELECT token_hash, room_id, agent_id, role
-                 FROM remote_tokens WHERE token_hash = ?1 AND revoked_at IS NULL",
+                "SELECT t.token_hash, t.expires_at, t.room_id, t.agent_id, t.role, r.project_path
+                 FROM remote_tokens t JOIN rooms r ON r.id = t.room_id
+                 WHERE t.token_hash = ?1 AND t.revoked_at IS NULL",
                 params![hash],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        VerifiedToken {
+                            room_id: r.get(2)?,
+                            agent_id: r.get(3)?,
+                            role: r.get(4)?,
+                            project_path: r.get(5)?,
+                        },
+                    ))
+                },
             )
             .optional()
             .map_err(|e| RelayError::Storage(e.to_string()))?;
-        if let Some((stored_hash, room_id, agent_id, role)) = row {
-            if verify_token_constant_time(raw_token, &stored_hash) {
-                return Ok(Some(VerifiedToken {
-                    room_id,
-                    agent_id,
-                    role,
-                }));
-            }
-        }
-        Ok(None)
+        Ok(row.and_then(|(stored_hash, expires_at, verified)| {
+            (verify_token_constant_time(raw_token, &stored_hash)
+                && !token_expired(expires_at.as_deref()))
+            .then_some(verified)
+        }))
     }
 
     pub fn upsert_fleet_node(
@@ -797,11 +864,18 @@ mod ext_tests {
 
         // Remote token constant-time verification
         let tok = store
-            .issue_remote_token(&room.id, "collaborator", Some("ci"))
+            .issue_remote_token(&room.id, "collaborator", Some("ci"), Some("cloud-1"), 1)
             .unwrap();
-        let verified = store.verify_remote_token(&tok).unwrap().unwrap();
+        let verified = store.verify_remote_token(&tok.token).unwrap().unwrap();
         assert_eq!(verified.room_id, room.id);
         assert_eq!(verified.role, "collaborator");
+        assert_eq!(verified.agent_id.as_deref(), Some("cloud-1"));
+        assert_eq!(verified.project_path, room.project_path);
+        for ttl in [0, -1, 9000] {
+            assert!(store
+                .issue_remote_token(&room.id, "collaborator", None, None, ttl)
+                .is_err());
+        }
 
         // Fleet node & settings
         store
@@ -815,5 +889,92 @@ mod ext_tests {
             store.get_fleet_settings().unwrap()["default_model"],
             "claude-opus-4"
         );
+    }
+
+    #[test]
+    fn a_remote_token_stops_working_when_it_expires() {
+        let dir = tempdir().unwrap();
+        let store = RelayStore::open(dir.path().join("expiry.db")).unwrap();
+        let room = store.ensure_room("/tmp/expiry", None).unwrap();
+        let tok = store
+            .issue_remote_token(&room.id, "collaborator", None, Some("cloud-1"), 24)
+            .unwrap()
+            .token;
+        let set_expiry = |value: Option<&str>| {
+            store
+                .writer
+                .lock()
+                .execute("UPDATE remote_tokens SET expires_at = ?1", params![value])
+                .unwrap();
+        };
+        assert!(store.verify_remote_token(&tok).unwrap().is_some());
+        for past in ["2026-01-01T00:00:00Z", "not a date"] {
+            set_expiry(Some(past));
+            assert!(store.verify_remote_token(&tok).unwrap().is_none(), "{past}");
+        }
+        // A token stored before expiry existed keeps working until it is revoked.
+        set_expiry(None);
+        assert!(store.verify_remote_token(&tok).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_first_bind_cannot_take_over_another_agent() {
+        let dir = tempdir().unwrap();
+        let store = RelayStore::open(dir.path().join("bind.db")).unwrap();
+        let room = store.ensure_room("/tmp/bind", None).unwrap();
+        let issue = || {
+            store
+                .issue_remote_token(&room.id, "collaborator", None, None, 24)
+                .unwrap()
+                .token
+        };
+        store
+            .register_agent(
+                &room.id,
+                "local-1",
+                None,
+                None,
+                AgentRole::Worker,
+                None,
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        let first = issue();
+        let taken = store.bind_token_agent(&first, "local-1").unwrap_err();
+        assert!(taken.to_string().contains("IDENTITY_TAKEOVER"));
+        assert!(store.bind_token_agent(&first, " ").is_err());
+        store.bind_token_agent(&first, "cloud-1").unwrap();
+        store.bind_token_agent(&first, "cloud-1").unwrap();
+        assert!(store.bind_token_agent(&first, "cloud-2").is_err());
+
+        // A second token may take the name over only once the first stopped working.
+        let second = issue();
+        assert!(store.bind_token_agent(&second, "cloud-1").is_err());
+        let prefix = &sha256_hex(first.as_bytes())[..12];
+        assert_eq!(store.revoke_remote_token(&room.id, prefix).unwrap(), 1);
+        store.bind_token_agent(&second, "cloud-1").unwrap();
+        assert!(store.bind_token_agent("ar_unknown", "cloud-1").is_err());
+    }
+
+    #[test]
+    fn work_items_and_sandboxes_of_another_room_cannot_be_overwritten() {
+        let dir = tempdir().unwrap();
+        let store = RelayStore::open(dir.path().join("rooms.db")).unwrap();
+        let a = store.ensure_room("/tmp/room-a", None).unwrap();
+        let b = store.ensure_room("/tmp/room-b", None).unwrap();
+        let write = |room: &str, title: &str| {
+            store.upsert_work_item(room, Some("w1"), None, "task", title, "open", None, None)
+        };
+        write(&a.id, "mine").unwrap();
+        assert!(write(&b.id, "theirs").is_err());
+        write(&a.id, "mine again").unwrap();
+        let sandbox = |room: &str| {
+            store.upsert_sandbox("s1", room, "x", "docker", "small", "running", None, None)
+        };
+        sandbox(&a.id).unwrap();
+        assert!(sandbox(&b.id).is_err());
+        sandbox(&a.id).unwrap();
     }
 }

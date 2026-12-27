@@ -9,6 +9,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use futures_util::StreamExt;
 use relay_core::{AgentRole, ClaimScope, Urgency};
+use relay_store::ops_ext::REMOTE_TOKEN_TTL_HOURS;
 use relay_store::RelayStore;
 use serde_json::{json, Value};
 use sysinfo::{Disks, System};
@@ -927,6 +928,12 @@ enum Commands {
         role: String,
         #[arg(long)]
         label: Option<String>,
+        /// Agent this token acts as. Without it, the first register decides
+        #[arg(long)]
+        agent: Option<String>,
+        /// Hours until the token stops working
+        #[arg(long, default_value_t = REMOTE_TOKEN_TTL_HOURS)]
+        ttl_hours: i64,
     },
     /// Escalate a decision/blocker to the human inbox
     AskHuman {
@@ -1875,11 +1882,14 @@ async fn main() -> anyhow::Result<()> {
             let room = store.ensure_room(&cli.project, None)?;
             println!("{}", serde_json::to_string_pretty(&store.export_room(&room.id)?)?);
         }
-        Commands::TokenIssue { role, label } => {
+        Commands::TokenIssue { role, label, agent, ttl_hours } => {
             let store = RelayStore::open_cli(&cli.db)?;
             let room = store.ensure_room(&cli.project, None)?;
-            let token = store.issue_remote_token(&room.id, &role, label.as_deref())?;
-            println!("{}", json!({ "ok": true, "token": token, "role": role, "roomId": room.id }));
+            let issued = store.issue_remote_token(&room.id, &role, label.as_deref(), agent.as_deref(), ttl_hours)?;
+            println!("{}", json!({
+                "ok": true, "token": issued.token, "role": role, "roomId": room.id,
+                "agentId": issued.agent_id, "expiresAt": issued.expires_at
+            }));
         }
         Commands::AskHuman { from, urgency, title, body } => {
             let store = RelayStore::open_cli(&cli.db)?;

@@ -721,17 +721,23 @@ impl RelayStore {
         let conn = self.writer.lock();
         let now = Utc::now();
         let now_str = now.to_rfc3339();
-        conn.execute(
+        let written = conn.execute(
             "INSERT INTO sandboxes (id, room_id, spawned_by, tier, instance_type, state, snapshot_id, endpoint_url, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
              ON CONFLICT(id) DO UPDATE SET
                 state = excluded.state,
                 snapshot_id = COALESCE(excluded.snapshot_id, sandboxes.snapshot_id),
                 endpoint_url = COALESCE(excluded.endpoint_url, sandboxes.endpoint_url),
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at
+             WHERE sandboxes.room_id = excluded.room_id",
             params![id, room_id, spawned_by, tier, instance_type, state, snapshot_id, endpoint_url, now_str],
         )
         .map_err(|e| RelayError::Storage(e.to_string()))?;
+        if written == 0 {
+            return Err(RelayError::Unauthorized(format!(
+                "sandbox '{id}' belongs to another project"
+            )));
+        }
 
         Ok(SandboxRecord {
             id: id.to_string(),
