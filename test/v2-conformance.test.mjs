@@ -44,12 +44,16 @@ async function waitForHealth(baseUrl) {
   throw new Error('Daemon failed to become healthy');
 }
 
+// Every child talks to the relay of its own test, never to one that already runs on this computer.
+const ownRelay = (udsPath) => { process.env.AGENT_RELAY_SOCK = udsPath; };
+
 test('Agent Relay v2 end-to-end conformance across Phases 1–10', { skip: SKIP_NO_BIN }, async (t) => {
   assert.ok(fs.existsSync(BIN), `Release binary must exist at ${BIN}`);
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-e2e-'));
   const dbPath = path.join(tmp, 'relay.db');
   const udsPath = socketPath(path.join(tmp, 'relay.sock'));
+  ownRelay(udsPath);
   const port = await freePort();
   const host = `127.0.0.1:${port}`;
   const baseUrl = ['http', '://', host].join('');
@@ -212,7 +216,7 @@ test('Agent Relay v2 end-to-end conformance across Phases 1–10', { skip: SKIP_
   assert.ok(fs.existsSync(path.join(setupDir, 'config.toml')));
 
   // MCP stdio tools/list check
-  const mcpProc = spawn(BIN, ['--db', dbPath, '--project', tmp, 'mcp'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const mcpProc = spawn(BIN, ['--db', dbPath, '--uds', udsPath, '--project', tmp, 'mcp'], { stdio: ['pipe', 'pipe', 'ignore'] });
   const mcpResp = await new Promise((resolve) => {
     let out = '';
     mcpProc.stdout.on('data', (d) => {
@@ -380,6 +384,7 @@ test('Phase 5: Dashboard bearer-secret auth enforced across /api/v1/* read route
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-v2-auth-'));
   const dbPath = path.join(tmp, 'relay.db');
   const udsPath = socketPath(path.join(tmp, 'relay.sock'));
+  ownRelay(udsPath);
   const port = await freePort();
   const host = `127.0.0.1:${port}`;
   const baseUrl = ['http', '://', host].join('');

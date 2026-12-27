@@ -212,11 +212,12 @@ agent-relay remote host --out ./host     # writes the plan for a small always-on
 the broker and the gateway, a compose file, and the Cloudflare steps that put
 the URL in front of it — and prints what to run. It does not start a host. It
 is a **Linux** plan: the units are systemd, the compose file is Docker, and
-the `cloudflared` binary it downloads is the amd64 one. The compose file runs
-the gateway in the broker's network namespace, so the gateway reaches the
-broker on `127.0.0.1` the same way the systemd units do on one machine. The
-plan's broker and gateway were started locally from those commands and came
-up; they were then stopped. Nothing is left running.
+the `cloudflared` binary it downloads is the amd64 one. The tunnel is
+tied to the relay it serves. Its systemd unit stops with the daemon, and it
+starts only when port 47821 gives the gateway's own `/health` answer. In the
+compose file the tunnel runs in the daemon's network namespace. So a tunnel
+never leads to another program that holds the port. The two units and the
+compose file are checked as text. They were not started on a Linux host.
 
 Afterwards, the local agents talk to the host instead of to this machine:
 
