@@ -2714,19 +2714,32 @@ pub async fn serve_uds(socket_path: PathBuf, state: DaemonState) -> anyhow::Resu
     }
 }
 
+/// Takes the pipe name for this daemon. It fails when another relay already answers there.
 #[cfg(windows)]
-pub async fn serve_named_pipe(pipe_path: PathBuf, state: DaemonState) -> anyhow::Result<()> {
-    use tokio::net::windows::named_pipe::ServerOptions;
-
-    let pipe_name = pipe_path.to_string_lossy().to_string();
+fn claim_named_pipe(
+    pipe_path: &std::path::Path,
+) -> anyhow::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    let pipe_name = pipe_path.to_string_lossy();
     if !pipe_name.to_ascii_lowercase().starts_with(r"\\.\pipe\") {
         anyhow::bail!(
             "invalid Windows named pipe path '{pipe_name}'; pass --uds \\\\.\\pipe\\agent-relay or set AGENT_RELAY_SOCK=\\\\.\\pipe\\agent-relay"
         );
     }
-    let mut server = ServerOptions::new()
+    tokio::net::windows::named_pipe::ServerOptions::new()
         .first_pipe_instance(true)
-        .create(&pipe_name)?;
+        .create(pipe_name.as_ref())
+        .map_err(|e| anyhow::anyhow!("another relay already answers on {pipe_name}: {e}"))
+}
+
+#[cfg(windows)]
+async fn serve_named_pipe(
+    mut server: tokio::net::windows::named_pipe::NamedPipeServer,
+    pipe_path: PathBuf,
+    state: DaemonState,
+) -> anyhow::Result<()> {
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    let pipe_name = pipe_path.to_string_lossy().to_string();
     info!("Windows Named Pipe IPC listening on {}", pipe_name);
 
     loop {
@@ -2791,6 +2804,10 @@ pub async fn run_daemon_with_hub(
             anyhow::anyhow!("failed to bind {origin}/: {e}")
         }
     })?;
+
+    // Before the pid file, so a daemon that comes second leaves nothing behind.
+    #[cfg(windows)]
+    let pipe = claim_named_pipe(&uds_path)?;
 
     // The gateway has its own port, so a tunnel never reaches the dashboard, `/rpc` or the approval of a
     // pairing request. `/health` names it.
@@ -2884,7 +2901,7 @@ pub async fn run_daemon_with_hub(
     {
         let pipe_state = state.clone();
         tokio::spawn(async move {
-            if let Err(e) = serve_named_pipe(uds_path, pipe_state).await {
+            if let Err(e) = serve_named_pipe(pipe, uds_path, pipe_state).await {
                 warn!("Named Pipe server exited: {e}");
             }
         });
@@ -2915,6 +2932,29 @@ pub async fn run_daemon_with_hub(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_second_relay_stops_before_it_touches_the_pid_file() {
+        let dir = tempdir().unwrap();
+        let pipe = PathBuf::from(format!(
+            r"\\.\pipe\agent-relay-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _first = claim_named_pipe(&pipe).unwrap();
+        let second = run_daemon(
+            dir.path().join("relay.db"),
+            pipe,
+            "127.0.0.1:0".parse().unwrap(),
+            false,
+        )
+        .await;
+        assert!(second
+            .unwrap_err()
+            .to_string()
+            .contains("another relay already answers"));
+        assert!(!dir.path().join("daemon.pid").exists());
+    }
 
     #[test]
     fn dispatcher_handles_full_agent_and_sandbox_workflow() {
